@@ -1,0 +1,17 @@
+[
+  {
+    "why": "hard tasks, every model",
+    "reps": [1],
+    "tasks": ["collector", "gate", "pqueue"],
+    "configs": [
+      ["haiku", "low"], ["neon", "low"], ["astra", "low"], ["helium", "low"], ["sonnet", "low"], ["haiku", "high"],
+      ["neon", "high"], ["astra", "high"], ["helium", "high"], ["sonnet", "high"], ["astra", "medium"], ["opus", "medium"]
+    ]
+  },
+  {
+    "why": "standard tasks, the cheapest models",
+    "reps": [1],
+    "tasks": ["replog", "rwlock", "transfer", "wal", "saga", "orderbook"],
+    "configs": [["helium", "low"], ["haiku", "low"], ["neon", "low"]]
+  }
+]
