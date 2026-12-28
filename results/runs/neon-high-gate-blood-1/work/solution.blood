@@ -1,0 +1,558 @@
+namespace solution
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Tid { T1, T2, T3, T4, T5, T6 }
+
+pub fn tid_code(t: Tid) -> u8 {
+    match t {
+        .T1 => 1,
+        .T2 => 2,
+        .T3 => 3,
+        .T4 => 4,
+        .T5 => 5,
+        .T6 => 6,
+    }
+}
+
+pub fn tid_index(t: Tid) -> u8 {
+    tid_code(t) - 1
+}
+
+pub fn tid_from_code(code: u8) -> Option<Tid> {
+    match code {
+        1 => .Some(.T1),
+        2 => .Some(.T2),
+        3 => .Some(.T3),
+        4 => .Some(.T4),
+        5 => .Some(.T5),
+        6 => .Some(.T6),
+        _ => .None,
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Mode { Read, Write }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Held { None, Read, Write }
+
+fn held_of(m: Mode) -> Held {
+    match m {
+        .Read => .Read,
+        .Write => .Write,
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum FinishKind { Done, GaveUp }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum WaitOutcome { Stale, Woke, Cancel }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Word { Lock, Thread(Tid) }
+
+pub fn word_index(w: Word) -> u8 {
+    match w {
+        .Lock => 0,
+        .Thread(t) => tid_code(t),
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Op {
+    Load(Word),
+    Cas { word: Word, old: u32, next: u32 },
+    Add { word: Word, delta: u32 },
+    Wait { word: Word, expected: u32 },
+    Wake { word: Word, count: u32 },
+    Done,
+    GaveUp,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Fault {
+    None,
+    AllowWriteWithRead,
+    SkipCancelWake,
+    SwapWaitLoadOrder,
+    ReaderBarge,
+    ReaderWaitsOnRead,
+    BusySpin,
+    WakeWhenFree,
+    SkipUnlockWake,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct WakeSet {
+    pub bits: u8,
+}
+
+fn wake_empty() -> WakeSet {
+    WakeSet { bits: 0 }
+}
+
+fn wake_add(ws: WakeSet, t: Tid) -> WakeSet {
+    let mask: u8 = 1u8 << tid_index(t)
+    WakeSet { bits: ws.bits | mask }
+}
+
+fn wake_pop(ws: WakeSet) -> Option<(Tid, WakeSet)> {
+    for i in 0u8..6u8 {
+        let mask: u8 = 1u8 << i
+        if (ws.bits & mask) != 0 {
+            let .Some(t) = tid_from_code(i + 1) else { return .None }
+            let rest = WakeSet { bits: ws.bits & (~mask) }
+            return .Some((t, rest))
+        }
+    }
+    .None
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Entry {
+    pub tid: Tid,
+    pub mode: Mode,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct LockState {
+    pub readers: u8,
+    pub writer: bool,
+    pub len: u8,
+    pub queue: [Option<Entry>; 6],
+}
+
+pub fn decode_lock(raw: u32) -> LockState {
+    let readers: u8 = (raw & 7u32).to_u8()
+    let writer = ((raw >> 3u32) & 1u32) != 0
+    let queue: [Option<Entry>; 6] = [.None, .None, .None, .None, .None, .None]
+    let len: u8 = 0
+    for i in 0u8..6u8 {
+        let shift: u32 = 4u32 + 4u32 * i.to_u32()
+        let nib: u32 = (raw >> shift) & 15u32
+        let code: u8 = (nib & 7u32).to_u8()
+        if tid_from_code(code) is .Some(tid) {
+            let mode: Mode = if ((nib >> 3u32) & 1u32) != 0 { .Write } else { .Read }
+            queue[len.to_u64()] = .Some(Entry { tid, mode })
+            len += 1
+        }
+    }
+    LockState { readers, writer, len, queue }
+}
+
+pub fn encode_lock(st: LockState) -> u32 {
+    let out: u32 = (st.readers & 7u8).to_u32() | (if st.writer { 8u32 } else { 0u32 })
+    for i in 0u8..st.len {
+        if st.queue[i.to_u64()] is .Some(e) {
+            let mode_bit: u32 = if e.mode == .Write { 8u32 } else { 0u32 }
+            let nib: u32 = tid_code(e.tid).to_u32() | mode_bit
+            let shift: u32 = 4u32 + 4u32 * i.to_u32()
+            out = out | (nib << shift)
+        }
+    }
+    out
+}
+
+fn queue_contains(st: LockState, tid: Tid) -> bool {
+    for i in 0u8..st.len {
+        if st.queue[i.to_u64()] is .Some(e) {
+            if e.tid == tid { return true }
+        }
+    }
+    false
+}
+
+fn queue_push(mut st: LockState, e: Entry) {
+    if st.len < 6 {
+        st.queue[st.len.to_u64()] = .Some(e)
+        st.len += 1
+    }
+}
+
+fn queue_pop_head(mut st: LockState) -> Option<Entry> {
+    if st.len == 0 { return .None }
+    let head = st.queue[0]
+    for i in 1u8..st.len {
+        st.queue[(i - 1).to_u64()] = st.queue[i.to_u64()]
+    }
+    st.len -= 1
+    st.queue[st.len.to_u64()] = .None
+    head
+}
+
+fn queue_remove(mut st: LockState, tid: Tid) -> bool {
+    let found: Option<u8> = .None
+    for i in 0u8..st.len {
+        if st.queue[i.to_u64()] is .Some(e) {
+            if e.tid == tid {
+                found = .Some(i)
+                break
+            }
+        }
+    }
+    let .Some(pos) = found else { return false }
+    for i in (pos + 1)..st.len {
+        st.queue[(i - 1).to_u64()] = st.queue[i.to_u64()]
+    }
+    st.len -= 1
+    st.queue[st.len.to_u64()] = .None
+    true
+}
+
+fn drain_eligible(mut st: LockState) -> WakeSet {
+    let wakes = wake_empty()
+    if st.writer || st.len == 0 { return wakes }
+    if st.queue[0] is .Some(head) {
+        match head.mode {
+            .Write => {
+                if st.readers == 0 {
+                    let _ = queue_pop_head(mut st)
+                    st.writer = true
+                    wakes = wake_add(wakes, head.tid)
+                }
+            },
+            .Read => {
+                while st.len > 0 {
+                    if st.queue[0] is .Some(cur) {
+                        if cur.mode != .Read { break }
+                        let _ = queue_pop_head(mut st)
+                        st.readers += 1
+                        wakes = wake_add(wakes, cur.tid)
+                    } else {
+                        break
+                    }
+                }
+            },
+        }
+    }
+    wakes
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Phase {
+    Uninit,
+    Idle { tid: Tid, held: Held },
+    LockLoad { tid: Tid, mode: Mode },
+    LockTryAcquire { tid: Tid, mode: Mode, expected: u32, opt_seq: Option<u32> },
+    LockLoadSeq { tid: Tid, mode: Mode, seen_lock: u32 },
+    LockEnqueue { tid: Tid, mode: Mode, expected: u32, seq: u32 },
+    LockWait { tid: Tid, mode: Mode },
+    LockRecheckSeq { tid: Tid, mode: Mode },
+    LockRecheckLock { tid: Tid, mode: Mode, seq: u32 },
+    LockRecheckLockFirst { tid: Tid, mode: Mode },
+    LockRecheckSeqSecond { tid: Tid, mode: Mode },
+    CancelLoad { tid: Tid, mode: Mode },
+    CancelCas { tid: Tid, mode: Mode, expected: u32, wakes: WakeSet },
+    UnlockLoad { tid: Tid, mode: Mode },
+    UnlockCas { tid: Tid, mode: Mode, expected: u32, wakes: WakeSet },
+    WakingAdd { tid: Tid, current: Tid, rest: WakeSet, finish: FinishKind },
+    WakingWake { tid: Tid, current: Tid, rest: WakeSet, finish: FinishKind },
+    SpuriousWake { tid: Tid },
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Machine {
+    pub phase: Phase,
+}
+
+pub fn new() -> Machine {
+    Machine { phase: .Uninit }
+}
+
+fn can_fast_acquire(st: LockState, mode: Mode, fault: Fault) -> bool {
+    match mode {
+        .Read => match fault {
+            .ReaderBarge => !st.writer,
+            .ReaderWaitsOnRead => !st.writer && st.readers == 0 && st.len == 0,
+            _ => !st.writer && st.len == 0,
+        },
+        .Write => match fault {
+            .AllowWriteWithRead => !st.writer && st.len == 0,
+            _ => !st.writer && st.readers == 0 && st.len == 0,
+        },
+    }
+}
+
+fn try_lock_from_state(mut m: Machine, tid: Tid, mode: Mode, raw: u32, opt_seq: Option<u32>, fault: Fault) -> Op {
+    let st = decode_lock(raw)
+    if can_fast_acquire(st, mode, fault) {
+        let next = st
+        match mode {
+            .Read => { next.readers += 1 },
+            .Write => { next.writer = true },
+        }
+        m.phase = .LockTryAcquire { tid, mode, expected: raw, opt_seq }
+        return .Cas { word: .Lock, old: raw, next: encode_lock(next) }
+    }
+    if fault == .BusySpin && mode == .Write {
+        m.phase = .LockLoad { tid, mode }
+        return .Load(.Lock)
+    }
+    match opt_seq {
+        .None => {
+            m.phase = .LockLoadSeq { tid, mode, seen_lock: raw }
+            .Load(.Thread(tid))
+        },
+        .Some(seq) => {
+            let next = st
+            queue_push(mut next, Entry { tid, mode })
+            m.phase = .LockEnqueue { tid, mode, expected: raw, seq }
+            .Cas { word: .Lock, old: raw, next: encode_lock(next) }
+        },
+    }
+}
+
+fn start_waking(mut m: Machine, tid: Tid, wakes: WakeSet, finish: FinishKind, fault: Fault) -> Op {
+    match wake_pop(wakes) {
+        .Some((target, rest)) => {
+            m.phase = .WakingAdd { tid, current: target, rest, finish }
+            .Add { word: .Thread(target), delta: 1 }
+        },
+        .None => {
+            if fault == .WakeWhenFree && finish == .Done {
+                m.phase = .SpuriousWake { tid }
+                return .Wake { word: .Lock, count: 1 }
+            }
+            m.phase = .Idle { tid, held: .None }
+            match finish {
+                .Done => .Done,
+                .GaveUp => .GaveUp,
+            }
+        },
+    }
+}
+
+fn try_cancel_from_state(mut m: Machine, tid: Tid, mode: Mode, raw: u32, fault: Fault) -> Op {
+    let st = decode_lock(raw)
+    if !queue_contains(st, tid) {
+        m.phase = .Idle { tid, held: held_of(mode) }
+        return .Done
+    }
+    let next = st
+    let _ = queue_remove(mut next, tid)
+    let wakes = if fault == .SkipCancelWake { wake_empty() } else { drain_eligible(mut next) }
+    m.phase = .CancelCas { tid, mode, expected: raw, wakes }
+    .Cas { word: .Lock, old: raw, next: encode_lock(next) }
+}
+
+fn try_unlock_from_state(mut m: Machine, tid: Tid, mode: Mode, raw: u32, fault: Fault) -> Op {
+    let st = decode_lock(raw)
+    let next = st
+    match mode {
+        .Write => { next.writer = false },
+        .Read => {
+            if next.readers > 0 { next.readers -= 1 }
+        },
+    }
+    let wakes = if fault == .SkipUnlockWake && mode == .Read { wake_empty() } else { drain_eligible(mut next) }
+    m.phase = .UnlockCas { tid, mode, expected: raw, wakes }
+    .Cas { word: .Lock, old: raw, next: encode_lock(next) }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Input {
+    Init(Tid),
+    Lock(Mode),
+    Unlock,
+    Val(u32),
+    WaitRes(WaitOutcome),
+}
+
+fn parse_u32(s: str) -> u32 {
+    let v = try { std.num.parse_u64(s)? } catch {
+        std.Malformed {} => 0,
+        std.Overflow {} => 0,
+    }
+    v.to_u32()
+}
+
+pub fn parse_input(line: str) -> Input {
+    if line == "lock_read" { return .Lock(.Read) }
+    if line == "lock_write" { return .Lock(.Write) }
+    if line == "unlock" { return .Unlock }
+    if line == "stale" { return .WaitRes(.Stale) }
+    if line == "woke" { return .WaitRes(.Woke) }
+    if line == "cancel" { return .WaitRes(.Cancel) }
+    if line.starts_with("thread ") {
+        let parts = line.split(" ")
+        if parts.len() >= 2 {
+            let code = parse_u32(parts[1]).to_u8()
+            if tid_from_code(code) is .Some(tid) {
+                return .Init(tid)
+            }
+        }
+    }
+    .Val(parse_u32(line))
+}
+
+pub fn format_op(op: Op) -> str {
+    match op {
+        .Load(w) => "load ${word_index(w)}",
+        .Cas { word, old, next } => "cas ${word_index(word)} $old $next",
+        .Add { word, delta } => "add ${word_index(word)} $delta",
+        .Wait { word, expected } => "wait ${word_index(word)} $expected",
+        .Wake { word, count } => "wake ${word_index(word)} $count",
+        .Done => "done",
+        .GaveUp => "gave_up",
+    }
+}
+
+pub fn step_with_fault(mut m: Machine, input: Input, fault: Fault) -> Op {
+    match m.phase {
+        .Uninit => match input {
+            .Init(tid) => {
+                m.phase = .Idle { tid, held: .None }
+                .Done
+            },
+            _ => .Done,
+        },
+        .Idle { tid, held } => match input {
+            .Lock(mode) => {
+                m.phase = .LockLoad { tid, mode }
+                .Load(.Lock)
+            },
+            .Unlock => {
+                let mode: Mode = if held == .Write { .Write } else { .Read }
+                m.phase = .UnlockLoad { tid, mode }
+                .Load(.Lock)
+            },
+            _ => .Done,
+        },
+        .LockLoad { tid, mode } => match input {
+            .Val(raw) => try_lock_from_state(mut m, tid, mode, raw, .None, fault),
+            _ => .Done,
+        },
+        .LockTryAcquire { tid, mode, expected, opt_seq } => match input {
+            .Val(seen) => {
+                if seen == expected {
+                    m.phase = .Idle { tid, held: held_of(mode) }
+                    return .Done
+                }
+                try_lock_from_state(mut m, tid, mode, seen, opt_seq, fault)
+            },
+            _ => .Done,
+        },
+        .LockLoadSeq { tid, mode, seen_lock } => match input {
+            .Val(seq) => try_lock_from_state(mut m, tid, mode, seen_lock, .Some(seq), fault),
+            _ => .Done,
+        },
+        .LockEnqueue { tid, mode, expected, seq } => match input {
+            .Val(seen) => {
+                if seen == expected {
+                    m.phase = .LockWait { tid, mode }
+                    return .Wait { word: .Thread(tid), expected: seq }
+                }
+                try_lock_from_state(mut m, tid, mode, seen, .Some(seq), fault)
+            },
+            _ => .Done,
+        },
+        .LockWait { tid, mode } => match input {
+            .WaitRes(.Cancel) => {
+                m.phase = .CancelLoad { tid, mode }
+                .Load(.Lock)
+            },
+            .WaitRes(_) => {
+                if fault == .SwapWaitLoadOrder && mode == .Write {
+                    m.phase = .LockRecheckLockFirst { tid, mode }
+                    return .Load(.Lock)
+                }
+                m.phase = .LockRecheckSeq { tid, mode }
+                .Load(.Thread(tid))
+            },
+            _ => .Done,
+        },
+        .LockRecheckSeq { tid, mode } => match input {
+            .Val(seq) => {
+                m.phase = .LockRecheckLock { tid, mode, seq }
+                .Load(.Lock)
+            },
+            _ => .Done,
+        },
+        .LockRecheckLock { tid, mode, seq } => match input {
+            .Val(raw) => {
+                let st = decode_lock(raw)
+                if !queue_contains(st, tid) {
+                    m.phase = .Idle { tid, held: held_of(mode) }
+                    return .Done
+                }
+                m.phase = .LockWait { tid, mode }
+                .Wait { word: .Thread(tid), expected: seq }
+            },
+            _ => .Done,
+        },
+        .LockRecheckLockFirst { tid, mode } => match input {
+            .Val(raw) => {
+                let st = decode_lock(raw)
+                if !queue_contains(st, tid) {
+                    m.phase = .Idle { tid, held: held_of(mode) }
+                    return .Done
+                }
+                m.phase = .LockRecheckSeqSecond { tid, mode }
+                .Load(.Thread(tid))
+            },
+            _ => .Done,
+        },
+        .LockRecheckSeqSecond { tid, mode } => match input {
+            .Val(seq) => {
+                m.phase = .LockWait { tid, mode }
+                .Wait { word: .Thread(tid), expected: seq }
+            },
+            _ => .Done,
+        },
+        .CancelLoad { tid, mode } => match input {
+            .Val(raw) => try_cancel_from_state(mut m, tid, mode, raw, fault),
+            _ => .Done,
+        },
+        .CancelCas { tid, mode, expected, wakes } => match input {
+            .Val(seen) => {
+                if seen == expected {
+                    return start_waking(mut m, tid, wakes, .GaveUp, fault)
+                }
+                try_cancel_from_state(mut m, tid, mode, seen, fault)
+            },
+            _ => .Done,
+        },
+        .UnlockLoad { tid, mode } => match input {
+            .Val(raw) => try_unlock_from_state(mut m, tid, mode, raw, fault),
+            _ => .Done,
+        },
+        .UnlockCas { tid, mode, expected, wakes } => match input {
+            .Val(seen) => {
+                if seen == expected {
+                    return start_waking(mut m, tid, wakes, .Done, fault)
+                }
+                try_unlock_from_state(mut m, tid, mode, seen, fault)
+            },
+            _ => .Done,
+        },
+        .WakingAdd { tid, current, rest, finish } => match input {
+            .Val(_) => {
+                m.phase = .WakingWake { tid, current, rest, finish }
+                .Wake { word: .Thread(current), count: 1 }
+            },
+            _ => .Done,
+        },
+        .WakingWake { tid, rest, finish, .. } => match input {
+            .Val(_) => start_waking(mut m, tid, rest, finish, fault),
+            _ => .Done,
+        },
+        .SpuriousWake { tid } => match input {
+            .Val(_) => {
+                m.phase = .Idle { tid, held: .None }
+                .Done
+            },
+            _ => .Done,
+        },
+    }
+}
+
+pub fn answer_with_fault(mut m: Machine, line: str, fault: Fault) -> str {
+    let input = parse_input(line)
+    let op = step_with_fault(mut m, input, fault)
+    format_op(op)
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    answer_with_fault(mut m, line, .None)
+}

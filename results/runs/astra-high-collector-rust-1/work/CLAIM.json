@@ -1,0 +1,25 @@
+{
+  "rules": {
+    "R1": {
+      "status": "tested",
+      "how": "The world traces from all holders before each free, rejects double frees and tracks reclamation since each read or allocation observed its answer, even across slot reuse."
+    },
+    "R2": {
+      "status": "tested",
+      "how": "The world adds pending observations to the roots at each collection start and requires a free for each garbage allocation by the end of the following collection."
+    },
+    "R3": {
+      "status": "tested",
+      "how": "The world records field values throughout each read and checks every successful field change against the issuing request, requiring exactly one change per write."
+    },
+    "R4": {
+      "status": "tested",
+      "how": "The world counts operations through done on every app request under randomized preemption and round-robin schedules and enforces the 40-step limit."
+    },
+    "R5": {
+      "status": "tested",
+      "how": "The world checks both collector step limits under busy round-robin schedules and schedules that give apps time only on pause, with separate faults for spinning and endless pauses."
+    }
+  },
+  "bugs": []
+}

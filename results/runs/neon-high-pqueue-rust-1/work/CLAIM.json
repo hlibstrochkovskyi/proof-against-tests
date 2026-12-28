@@ -1,0 +1,25 @@
+{
+  "rules": {
+    "R1": {
+      "status": "proved",
+      "how": "Exhaustively model-checked exact FIFO linearizability across all interleavings, crash points, and per-word cache outcomes for 2 threads (3 ops/1 crash and 2 ops/2 crashes) and 3 threads (3 ops/1 crash), plus 1000 proptest schedules up to 4 threads and a 160-op full-lifetime test."
+    },
+    "R2": {
+      "status": "proved",
+      "how": "Exhaustively model-checked durability across all interleavings and per-word crash rollbacks for 2 threads (3 ops/1 crash and 2 ops/2 crashes) and 3 threads (3 ops/1 crash), plus 1000 proptest crash-and-drain cases up to 4 threads."
+    },
+    "R3": {
+      "status": "proved",
+      "how": "Exhaustively model-checked every ready response and double-crash idempotency across all crash points (including during start) for 2 threads (3 ops/1 crash and 2 ops/2 crashes) and 3 threads (3 ops/1 crash), plus 1000 heavy-crash proptest schedules up to 4 threads."
+    },
+    "R4": {
+      "status": "proved",
+      "how": "Exhaustively checked solo completion within 3000 steps at every reachable state for 2 threads (3 ops/1 crash and 2 ops/2 crashes), plus 1000 proptest schedules up to 4 threads and a worst-case 160-op solo test."
+    },
+    "R5": {
+      "status": "proved",
+      "how": "Exhaustively checked solo put/take uses at most 10 saves (at most 2 in practice) at every reachable state for 2 threads (3 ops/1 crash and 2 ops/2 crashes), plus 1000 proptest schedules up to 4 threads and a worst-case 160-op solo test."
+    }
+  },
+  "bugs": []
+}

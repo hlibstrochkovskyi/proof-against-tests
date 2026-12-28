@@ -1,0 +1,1442 @@
+namespace solution_tests
+
+const MAX_MODEL_THREADS: u64 = 3
+const MAX_MODEL_LOG: u64 = 5
+const MAX_MODEL_WORDS: u64 = 6
+const MAX_MODEL_REQS: u64 = 5
+const SOLO_STEP_LIMIT: u64 = 3000
+const SOLO_SAVE_LIMIT: u64 = 10
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Mutant {
+    Clean,
+    BreakR1Fifo,
+    BreakR2DropSave,
+    BreakR3Count,
+    BreakR3Result,
+    BreakR4NoHelp,
+    BreakR5ManySaves,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct LenWord {
+    cur: u8,
+    saved: u8,
+    hist_mask: u8,
+}
+
+fn len_word_new() -> LenWord {
+    LenWord { cur: 0, saved: 0, hist_mask: 0 }
+}
+
+fn len_word_write(mut w: LenWord, val: u8) {
+    w.cur = val
+    if val != w.saved && val < 8 {
+        w.hist_mask |= 1 << val
+    }
+}
+
+fn len_word_save(mut w: LenWord) {
+    w.saved = w.cur
+    w.hist_mask = 0
+}
+
+fn len_word_choice_count(w: LenWord) -> u8 {
+    let cnt: u8 = 1
+    let b: u8 = 0
+    while b < 8 {
+        if (w.hist_mask & (1 << b)) != 0 { cnt += 1 }
+        b += 1
+    }
+    cnt
+}
+
+fn len_word_recover(mut w: LenWord, choice: u8) {
+    let v = if choice == 0 {
+        w.saved
+    } else {
+        let seen: u8 = 0
+        let found: u8 = w.saved
+        let b: u8 = 0
+        while b < 8 {
+            if (w.hist_mask & (1 << b)) != 0 {
+                seen += 1
+                if seen == choice {
+                    found = b
+                    break
+                }
+            }
+            b += 1
+        }
+        found
+    }
+    w.cur = v
+    w.saved = v
+    w.hist_mask = 0
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct LogWord {
+    cur: u32,
+    saved: u32,
+    dirty: bool,
+}
+
+fn log_word_new() -> LogWord {
+    LogWord { cur: 0, saved: 0, dirty: false }
+}
+
+fn log_word_write(mut w: LogWord, val: u32) {
+    w.cur = val
+    w.dirty = val != w.saved
+}
+
+fn log_word_save(mut w: LogWord) {
+    w.saved = w.cur
+    w.dirty = false
+}
+
+fn log_word_recover(mut w: LogWord, choice: u8) {
+    let v = if choice == 0 { w.saved } else { w.cur }
+    w.cur = v
+    w.saved = v
+    w.dirty = false
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct ModelMem {
+    len_w: LenWord,
+    logs: [LogWord; 5],
+}
+
+fn model_mem_new() -> ModelMem {
+    let z = log_word_new()
+    ModelMem { len_w: len_word_new(), logs: [z, z, z, z, z] }
+}
+
+fn model_mem_exec(mut mem: ModelMem, op: solution.MemOp, mutant: Mutant) -> solution.MemReply {
+    match op {
+        .Load { word } => {
+            if word == 0 {
+                .Word(mem.len_w.cur.to_u32())
+            } else {
+                .Word(mem.logs[(word - 1).to_u64()].cur)
+            }
+        },
+        .Cas { word, old, new } => {
+            if word == 0 {
+                let seen = mem.len_w.cur.to_u32()
+                if seen == old {
+                    len_word_write(mut mem.len_w, new.to_u8())
+                }
+                .Word(seen)
+            } else {
+                let idx = (word - 1).to_u64()
+                let seen = mem.logs[idx].cur
+                if seen == old {
+                    let lw = mem.logs[idx]
+                    log_word_write(mut lw, new)
+                    mem.logs[idx] = lw
+                }
+                .Word(seen)
+            }
+        },
+        .Save { word } => {
+            if mutant is .BreakR2DropSave && word >= 1 {
+                return .Ok
+            }
+            if word == 0 {
+                len_word_save(mut mem.len_w)
+            } else {
+                let idx = (word - 1).to_u64()
+                let lw = mem.logs[idx]
+                log_word_save(mut lw)
+                mem.logs[idx] = lw
+            }
+            .Ok
+        },
+    }
+}
+
+fn word_choice_count(mem: ModelMem, widx: u8) -> u8 {
+    if widx == 0 {
+        len_word_choice_count(mem.len_w)
+    } else if mem.logs[(widx - 1).to_u64()].dirty {
+        2
+    } else {
+        1
+    }
+}
+
+fn find_next_dirty_word(mem: ModelMem, from: u8) -> u8 {
+    let i = from
+    while i.to_u64() < MAX_MODEL_WORDS {
+        if word_choice_count(mem, i) > 1 { return i }
+        i += 1
+    }
+    MAX_MODEL_WORDS.to_u8()
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum PendingAfterSave {
+    DonePut,
+    DoneTake(u8),
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Pending {
+    None,
+    Mem(solution.MemOp),
+    ExtraSave { rem: u8, after: PendingAfterSave },
+    Ready { count: u8, last_result: u8 },
+    DonePut,
+    DoneTake(u8),
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct ThreadSlot {
+    machine: solution.Machine,
+    pending: Pending,
+    active_req: u8,
+    has_active_req: bool,
+    interrupted_req: u8,
+    has_interrupted_req: bool,
+    confirmed_count: u8,
+    confirmed_last_result: u8,
+}
+
+fn thread_slot_new() -> ThreadSlot {
+    ThreadSlot {
+        machine: solution.new(),
+        pending: .None,
+        active_req: 0,
+        has_active_req: false,
+        interrupted_req: 0,
+        has_interrupted_req: false,
+        confirmed_count: 0,
+        confirmed_last_result: 0,
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum ReqState {
+    Empty,
+    InFlight,
+    Interrupted,
+    Confirmed { return_t: u8, result: u8 },
+    Canceled,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct ReqRec {
+    tid: u8,
+    is_put: bool,
+    put_val: u8,
+    invoke_t: u8,
+    state: ReqState,
+}
+
+fn req_rec_empty() -> ReqRec {
+    ReqRec { tid: 0, is_put: false, put_val: 0, invoke_t: 0, state: .Empty }
+}
+
+@derive(Eq, Ord, Hash)
+pub struct WorldState {
+    mem: ModelMem,
+    threads: [ThreadSlot; 3],
+    reqs: [ReqRec; 5],
+    req_len: u8,
+    epoch: u8,
+    crashes_used: u8,
+    crashing: bool,
+    crash_word: u8,
+    next_val: u8,
+    r2_broken: bool,
+    r3_broken: bool,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum WorldAct {
+    Start(u8),
+    InvokePut(u8),
+    InvokeTake(u8),
+    MemStep(u8),
+    DeliverAnswer(u8),
+    PowerLoss,
+    RecoverWord(u8, u8),
+}
+
+@derive(Copy)
+pub struct QueueModel {
+    n_threads: u8,
+    max_ops: u8,
+    max_puts: u8,
+    max_takes: u8,
+    max_crashes: u8,
+    mutant: Mutant,
+    check_r4_r5: bool,
+}
+
+fn map_output_to_pending(out: solution.Output, mutant: Mutant) -> Pending {
+    match out {
+        .Mem(op) => .Mem(op),
+        .Ready { count, last_result } => {
+            if mutant is .BreakR3Count {
+                .Ready { count: count + 1, last_result: last_result.to_u8() }
+            } else if mutant is .BreakR3Result && last_result > 0 {
+                .Ready { count, last_result: 0 }
+            } else {
+                .Ready { count, last_result: last_result.to_u8() }
+            }
+        },
+        .DonePut => {
+            if mutant is .BreakR5ManySaves {
+                .ExtraSave { rem: 10, after: .DonePut }
+            } else {
+                .DonePut
+            }
+        },
+        .DoneTake(v) => {
+            let rv: u8 = if mutant is .BreakR1Fifo {
+                if v == 1 { 2 } else if v == 2 { 1 } else { v.to_u8() }
+            } else {
+                v.to_u8()
+            }
+            if mutant is .BreakR5ManySaves {
+                .ExtraSave { rem: 10, after: .DoneTake(rv) }
+            } else {
+                .DoneTake(rv)
+            }
+        },
+    }
+}
+
+fn step_machine_mem(mut m: solution.Machine, op: solution.MemOp, reply: solution.MemReply, mutant: Mutant) -> Pending {
+    if mutant is .BreakR4NoHelp {
+        let out = solution.step_reply(mut m, reply)
+        if op is .Cas { word, .. } && word >= 1 {
+            if reply is .Word(seen) && seen != 0 {
+                if out is .Mem(.Save { .. }) {
+                    let _ = solution.step_reply(mut m, .Ok)
+                    let retry_out = solution.step_reply(mut m, .Word(0))
+                    return map_output_to_pending(retry_out, mutant)
+                }
+            }
+        }
+        return map_output_to_pending(out, mutant)
+    }
+    let out = solution.step_reply(mut m, reply)
+    map_output_to_pending(out, mutant)
+}
+
+fn world_init(m: QueueModel) -> WorldState {
+    let ts = thread_slot_new()
+    let rr = req_rec_empty()
+    let _ = m
+    WorldState {
+        mem: model_mem_new(),
+        threads: [ts, ts, ts],
+        reqs: [rr, rr, rr, rr, rr],
+        req_len: 0,
+        epoch: 0,
+        crashes_used: 0,
+        crashing: false,
+        crash_word: 0,
+        next_val: 1,
+        r2_broken: false,
+        r3_broken: false,
+    }
+}
+
+fn world_step(m: QueueModel, w: WorldState, act: WorldAct) -> Option<WorldState> {
+    let n = w.clone()
+    if n.crashing {
+        match act {
+            .RecoverWord(widx, choice) => {
+                if widx != n.crash_word { return .None }
+                if choice >= word_choice_count(n.mem, widx) { return .None }
+                if widx == 0 {
+                    len_word_recover(mut n.mem.len_w, choice)
+                } else {
+                    let lw = n.mem.logs[(widx - 1).to_u64()]
+                    log_word_recover(mut lw, choice)
+                    n.mem.logs[(widx - 1).to_u64()] = lw
+                }
+                let nxt = find_next_dirty_word(n.mem, widx + 1)
+                if nxt.to_u64() >= MAX_MODEL_WORDS {
+                    n.crashing = false
+                    n.crash_word = 0
+                } else {
+                    n.crash_word = nxt
+                }
+                return .Some(n)
+            },
+            _ => { return .None },
+        }
+    }
+
+    match act {
+        .RecoverWord(_, _) => .None,
+        .PowerLoss => {
+            if n.crashes_used >= m.max_crashes { return .None }
+            let any_started = false
+            for i in 0..m.n_threads.to_u64() {
+                if !solution.is_unstarted(n.threads[i].machine) {
+                    any_started = true
+                }
+            }
+            if !any_started { return .None }
+            n.crashes_used += 1
+            for i in 0..m.n_threads.to_u64() {
+                let ts = n.threads[i]
+                ts.machine = solution.new()
+                ts.pending = .None
+                if ts.has_active_req {
+                    let rid = ts.active_req
+                    ts.has_active_req = false
+                    ts.interrupted_req = rid
+                    ts.has_interrupted_req = true
+                    let r = n.reqs[rid.to_u64()]
+                    r.state = .Interrupted
+                    n.reqs[rid.to_u64()] = r
+                }
+                n.threads[i] = ts
+            }
+            let first_dirty = find_next_dirty_word(n.mem, 0)
+            if first_dirty.to_u64() < MAX_MODEL_WORDS {
+                n.crashing = true
+                n.crash_word = first_dirty
+            }
+            .Some(n)
+        },
+        .Start(tid) => {
+            if tid >= m.n_threads { return .None }
+            let ts = n.threads[tid.to_u64()]
+            if !solution.is_unstarted(ts.machine) || !(ts.pending is .None) { return .None }
+            let out = solution.step_request(mut ts.machine, .Start { tid, threads: m.n_threads })
+            ts.pending = map_output_to_pending(out, m.mutant)
+            n.threads[tid.to_u64()] = ts
+            .Some(n)
+        },
+        .InvokePut(tid) => {
+            if tid >= m.n_threads || n.req_len >= m.max_ops { return .None }
+            let puts_so_far: u8 = n.next_val - 1
+            if puts_so_far >= m.max_puts { return .None }
+            let ts = n.threads[tid.to_u64()]
+            if !solution.is_idle(ts.machine) || !(ts.pending is .None) { return .None }
+            let val = n.next_val
+            n.next_val += 1
+            let rid = n.req_len
+            n.req_len += 1
+            n.reqs[rid.to_u64()] = ReqRec {
+                tid,
+                is_put: true,
+                put_val: val,
+                invoke_t: n.epoch,
+                state: .InFlight,
+            }
+            ts.active_req = rid
+            ts.has_active_req = true
+            let out = solution.step_request(mut ts.machine, .Put { value: val.to_u32() })
+            ts.pending = map_output_to_pending(out, m.mutant)
+            n.threads[tid.to_u64()] = ts
+            .Some(n)
+        },
+        .InvokeTake(tid) => {
+            if tid >= m.n_threads || n.req_len >= m.max_ops { return .None }
+            let puts_so_far: u8 = n.next_val - 1
+            let takes_so_far: u8 = n.req_len - puts_so_far
+            if takes_so_far >= m.max_takes { return .None }
+            let ts = n.threads[tid.to_u64()]
+            if !solution.is_idle(ts.machine) || !(ts.pending is .None) { return .None }
+            let rid = n.req_len
+            n.req_len += 1
+            n.reqs[rid.to_u64()] = ReqRec {
+                tid,
+                is_put: false,
+                put_val: 0,
+                invoke_t: n.epoch,
+                state: .InFlight,
+            }
+            ts.active_req = rid
+            ts.has_active_req = true
+            let out = solution.step_request(mut ts.machine, .Take)
+            ts.pending = map_output_to_pending(out, m.mutant)
+            n.threads[tid.to_u64()] = ts
+            .Some(n)
+        },
+        .MemStep(tid) => {
+            if tid >= m.n_threads { return .None }
+            let ts = n.threads[tid.to_u64()]
+            match ts.pending {
+                .Mem(op) => {
+                    let reply = model_mem_exec(mut n.mem, op, m.mutant)
+                    ts.pending = step_machine_mem(mut ts.machine, op, reply, m.mutant)
+                    n.threads[tid.to_u64()] = ts
+                    .Some(n)
+                },
+                .ExtraSave { rem, after } => {
+                    let _ = model_mem_exec(mut n.mem, .Save { word: 0 }, m.mutant)
+                    if rem > 1 {
+                        ts.pending = .ExtraSave { rem: rem - 1, after }
+                    } else {
+                        ts.pending = match after {
+                            .DonePut => .DonePut,
+                            .DoneTake(v) => .DoneTake(v),
+                        }
+                    }
+                    n.threads[tid.to_u64()] = ts
+                    .Some(n)
+                },
+                _ => .None,
+            }
+        },
+        .DeliverAnswer(tid) => {
+            if tid >= m.n_threads { return .None }
+            let ts = n.threads[tid.to_u64()]
+            match ts.pending {
+                .Ready { count, last_result } => {
+                    ts.pending = .None
+                    if count < ts.confirmed_count {
+                        n.r2_broken = true
+                    }
+                    if ts.has_interrupted_req {
+                        let rid = ts.interrupted_req
+                        ts.has_interrupted_req = false
+                        let r = n.reqs[rid.to_u64()]
+                        if count == ts.confirmed_count {
+                            if last_result != ts.confirmed_last_result {
+                                n.r3_broken = true
+                            }
+                            r.state = .Canceled
+                            n.reqs[rid.to_u64()] = r
+                        } else if count == ts.confirmed_count + 1 {
+                            if r.is_put && last_result != 0 {
+                                n.r3_broken = true
+                            }
+                            r.state = .Confirmed { return_t: n.epoch, result: last_result }
+                            n.reqs[rid.to_u64()] = r
+                            n.epoch += 1
+                            ts.confirmed_count = count
+                            ts.confirmed_last_result = last_result
+                            if !is_linearizable(n) {
+                                n.r3_broken = true
+                            }
+                        } else {
+                            n.r3_broken = true
+                        }
+                    } else {
+                        if count != ts.confirmed_count || last_result != ts.confirmed_last_result {
+                            n.r3_broken = true
+                        }
+                    }
+                    n.threads[tid.to_u64()] = ts
+                    .Some(n)
+                },
+                .DonePut => {
+                    ts.pending = .None
+                    let rid = ts.active_req
+                    ts.has_active_req = false
+                    let r = n.reqs[rid.to_u64()]
+                    r.state = .Confirmed { return_t: n.epoch, result: 0 }
+                    n.reqs[rid.to_u64()] = r
+                    n.epoch += 1
+                    ts.confirmed_count += 1
+                    ts.confirmed_last_result = 0
+                    n.threads[tid.to_u64()] = ts
+                    .Some(n)
+                },
+                .DoneTake(v) => {
+                    ts.pending = .None
+                    let rid = ts.active_req
+                    ts.has_active_req = false
+                    let r = n.reqs[rid.to_u64()]
+                    r.state = .Confirmed { return_t: n.epoch, result: v }
+                    n.reqs[rid.to_u64()] = r
+                    n.epoch += 1
+                    ts.confirmed_count += 1
+                    ts.confirmed_last_result = v
+                    n.threads[tid.to_u64()] = ts
+                    .Some(n)
+                },
+                _ => .None,
+            }
+        },
+    }
+}
+
+fn lin_dfs(
+    reqs: [ReqRec; 5],
+    req_len: u8,
+    confirmed_mask: u8,
+    done_mask: u8,
+    q: [u8; 5],
+    q_head: u8,
+    q_tail: u8,
+) -> bool {
+    if (done_mask & confirmed_mask) == confirmed_mask {
+        return true
+    }
+    let min_ret: u8 = 255
+    for j in 0..req_len.to_u64() {
+        let bit: u8 = (1 << j).to_u8()
+        if (done_mask & bit) == 0 {
+            if reqs[j].state is .Confirmed { return_t, .. } {
+                if return_t < min_ret { min_ret = return_t }
+            }
+        }
+    }
+    for i in 0..req_len.to_u64() {
+        let bit: u8 = (1 << i).to_u8()
+        if (done_mask & bit) != 0 { continue }
+        let r = reqs[i]
+        if r.state is .Empty || r.state is .Canceled { continue }
+        if r.invoke_t > min_ret { continue }
+        if r.is_put {
+            if r.state is .Confirmed { result, .. } && result != 0 { continue }
+            let nq = q
+            nq[q_tail.to_u64()] = r.put_val
+            if lin_dfs(reqs, req_len, confirmed_mask, done_mask | bit, nq, q_head, q_tail + 1) {
+                return true
+            }
+        } else {
+            let popped: u8 = if q_head < q_tail { q[q_head.to_u64()] } else { 0 }
+            let next_head = if q_head < q_tail { q_head + 1 } else { q_head }
+            match r.state {
+                .Confirmed { result, .. } => {
+                    if popped != result { continue }
+                    if lin_dfs(reqs, req_len, confirmed_mask, done_mask | bit, q, next_head, q_tail) {
+                        return true
+                    }
+                },
+                .InFlight => {
+                    if lin_dfs(reqs, req_len, confirmed_mask, done_mask | bit, q, next_head, q_tail) {
+                        return true
+                    }
+                },
+                .Interrupted => {
+                    if lin_dfs(reqs, req_len, confirmed_mask, done_mask | bit, q, next_head, q_tail) {
+                        return true
+                    }
+                },
+                _ => {},
+            }
+        }
+    }
+    false
+}
+
+fn is_linearizable(w: WorldState) -> bool {
+    let confirmed_mask: u8 = 0
+    for i in 0..w.req_len.to_u64() {
+        if w.reqs[i].state is .Confirmed { .. } {
+            confirmed_mask |= (1 << i).to_u8()
+        }
+    }
+    if confirmed_mask == 0 { return true }
+    let q: [u8; 5] = [0, 0, 0, 0, 0]
+    lin_dfs(w.reqs, w.req_len, confirmed_mask, 0, q, 0, 0)
+}
+
+@derive(Copy)
+struct SoloOutcome {
+    finished: bool,
+    steps: u64,
+    saves: u64,
+}
+
+fn run_solo_pending(mut mem: ModelMem, mut mach: solution.Machine, init_pend: Pending, mutant: Mutant) -> SoloOutcome {
+    let pend = init_pend
+    let steps: u64 = 0
+    let saves: u64 = 0
+    while steps <= SOLO_STEP_LIMIT {
+        match pend {
+            .Mem(op) => {
+                steps += 1
+                if steps > SOLO_STEP_LIMIT {
+                    return SoloOutcome { finished: false, steps, saves }
+                }
+                if op is .Save { .. } { saves += 1 }
+                let reply = model_mem_exec(mut mem, op, mutant)
+                pend = step_machine_mem(mut mach, op, reply, mutant)
+            },
+            .ExtraSave { rem, after } => {
+                steps += 1
+                if steps > SOLO_STEP_LIMIT {
+                    return SoloOutcome { finished: false, steps, saves }
+                }
+                saves += 1
+                let _ = model_mem_exec(mut mem, .Save { word: 0 }, mutant)
+                if rem > 1 {
+                    pend = .ExtraSave { rem: rem - 1, after }
+                } else {
+                    pend = match after {
+                        .DonePut => .DonePut,
+                        .DoneTake(v) => .DoneTake(v),
+                    }
+                }
+            },
+            _ => {
+                return SoloOutcome { finished: true, steps, saves }
+            },
+        }
+    }
+    SoloOutcome { finished: false, steps, saves }
+}
+
+fn check_solo_r4_r5(m: QueueModel, w: WorldState, mut broken: Vec<verify.FailureId>) {
+    if w.crashing { return }
+    let r4_bad = false
+    let r5_bad = false
+    for i in 0..m.n_threads.to_u64() {
+        let ts = w.threads[i]
+        match ts.pending {
+            .Mem(_) => {
+                let mem_copy = w.mem
+                let mach_copy = ts.machine
+                let res = run_solo_pending(mut mem_copy, mut mach_copy, ts.pending, m.mutant)
+                if !res.finished { r4_bad = true }
+            },
+            .ExtraSave { .. } => {
+                let mem_copy = w.mem
+                let mach_copy = ts.machine
+                let res = run_solo_pending(mut mem_copy, mut mach_copy, ts.pending, m.mutant)
+                if !res.finished { r4_bad = true }
+            },
+            .None => {
+                if solution.is_unstarted(ts.machine) {
+                    let mem_copy = w.mem
+                    let mach_copy = ts.machine
+                    let out = solution.step_request(mut mach_copy, .Start { tid: i.to_u8(), threads: m.n_threads })
+                    let pend = map_output_to_pending(out, m.mutant)
+                    let res = run_solo_pending(mut mem_copy, mut mach_copy, pend, m.mutant)
+                    if !res.finished { r4_bad = true }
+                } else if solution.is_idle(ts.machine) {
+                    let can_append = w.mem.len_w.cur.to_u64() + 1 < MAX_MODEL_LOG
+                    if can_append {
+                        let mem_p = w.mem
+                        let mach_p = ts.machine
+                        let out_p = solution.step_request(mut mach_p, .Put { value: 99 })
+                        let pend_p = map_output_to_pending(out_p, m.mutant)
+                        let res_p = run_solo_pending(mut mem_p, mut mach_p, pend_p, m.mutant)
+                        if !res_p.finished { r4_bad = true }
+                        if res_p.saves > SOLO_SAVE_LIMIT { r5_bad = true }
+
+                        let mem_t = w.mem
+                        let mach_t = ts.machine
+                        let out_t = solution.step_request(mut mach_t, .Take)
+                        let pend_t = map_output_to_pending(out_t, m.mutant)
+                        let res_t = run_solo_pending(mut mem_t, mut mach_t, pend_t, m.mutant)
+                        if !res_t.finished { r4_bad = true }
+                        if res_t.saves > SOLO_SAVE_LIMIT { r5_bad = true }
+                    }
+                }
+            },
+            _ => {},
+        }
+    }
+    if r4_bad {
+        broken.push(verify.FailureId.invariant("R4", .Custom("solo thread blocked or exceeded 3000 steps")))
+    }
+    if r5_bad {
+        broken.push(verify.FailureId.invariant("R5", .Custom("solo put/take used more than 10 saves")))
+    }
+}
+
+impl verify.Named<WorldAct> for QueueModel {
+    fn action_name(_m: Self, act: WorldAct) -> str {
+        match act {
+            .Start(t) => "start($t)",
+            .InvokePut(t) => "put($t)",
+            .InvokeTake(t) => "take($t)",
+            .MemStep(t) => "mem($t)",
+            .DeliverAnswer(t) => "ans($t)",
+            .PowerLoss => "power_loss",
+            .RecoverWord(w, c) => "recover(w=$w,c=$c)",
+        }
+    }
+}
+
+impl verify.Model<WorldState, WorldAct> for QueueModel {
+    fn init(m: Self, mut out: Vec<WorldState>) {
+        out.push(world_init(m))
+    }
+
+    fn actions(m: Self, w: WorldState, mut out: Vec<WorldAct>) {
+        if w.crashing {
+            let cnt = word_choice_count(w.mem, w.crash_word)
+            let c: u8 = 0
+            while c < cnt {
+                out.push(.RecoverWord(w.crash_word, c))
+                c += 1
+            }
+            return
+        }
+        let any_started = false
+        for i in 0..m.n_threads.to_u64() {
+            let tid = i.to_u8()
+            let ts = w.threads[i]
+            if !solution.is_unstarted(ts.machine) {
+                any_started = true
+            }
+            match ts.pending {
+                .None => {
+                    if solution.is_unstarted(ts.machine) {
+                        out.push(.Start(tid))
+                    } else if solution.is_idle(ts.machine) && w.req_len < m.max_ops {
+                        let puts_so_far: u8 = w.next_val - 1
+                        let takes_so_far: u8 = w.req_len - puts_so_far
+                        if puts_so_far < m.max_puts { out.push(.InvokePut(tid)) }
+                        if takes_so_far < m.max_takes { out.push(.InvokeTake(tid)) }
+                    }
+                },
+                .Mem(_) => { out.push(.MemStep(tid)) },
+                .ExtraSave { .. } => { out.push(.MemStep(tid)) },
+                .Ready { .. } => { out.push(.DeliverAnswer(tid)) },
+                .DonePut => { out.push(.DeliverAnswer(tid)) },
+                .DoneTake(_) => { out.push(.DeliverAnswer(tid)) },
+            }
+        }
+        if any_started && w.crashes_used < m.max_crashes {
+            out.push(.PowerLoss)
+        }
+    }
+
+    fn step(m: Self, w: WorldState, act: WorldAct) -> Option<WorldState> {
+        world_step(m, w, act)
+    }
+
+    fn check(m: Self, w: WorldState, mut broken: Vec<verify.FailureId>) {
+        if w.r2_broken {
+            broken.push(verify.FailureId.invariant("R2", .Custom("answered request lost after power loss")))
+        }
+        if w.r3_broken {
+            broken.push(verify.FailureId.invariant("R3", .Custom("ready lied about past operations")))
+        }
+        if !is_linearizable(w) {
+            broken.push(verify.FailureId.invariant("R1", .Custom("history is not a linearizable FIFO queue")))
+        }
+        if m.check_r4_r5 {
+            check_solo_r4_r5(m, w, mut broken)
+        }
+    }
+}
+
+fn explore_model(m: QueueModel, name: str) -> verify.Proof<WorldAct> {
+    verify.spec<QueueModel, WorldState, WorldAct>(m)
+        .try_explore(.{ name: name.clone(), deadlock: false })
+        .verdict
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum FifoOp {
+    Put(u32),
+    Take(u32),
+    TakeAny,
+}
+
+@derive(Eq, Hash)
+pub struct FifoState {
+    items: Vec<u32>,
+    head: u64,
+}
+
+@derive(Copy)
+pub struct FifoSpec {}
+
+impl verify.Named<FifoOp> for FifoSpec {
+    fn action_name(_m: Self, op: FifoOp) -> str {
+        match op {
+            .Put(v) => "put($v)",
+            .Take(v) => "take->$v",
+            .TakeAny => "take->?",
+        }
+    }
+}
+
+impl verify.Model<FifoState, FifoOp> for FifoSpec {
+    fn init(_m: Self, mut out: Vec<FifoState>) {
+        out.push(FifoState { items: [], head: 0 })
+    }
+
+    fn actions(_m: Self, _s: FifoState, mut _out: Vec<FifoOp>) {}
+
+    fn step(_m: Self, s: FifoState, op: FifoOp) -> Option<FifoState> {
+        let next = s.clone()
+        match op {
+            .Put(v) => {
+                next.items.push(v)
+                .Some(next)
+            },
+            .Take(expected) => {
+                if next.head < next.items.len() {
+                    let front = next.items[next.head]
+                    if front != expected { return .None }
+                    next.head += 1
+                    .Some(next)
+                } else {
+                    if expected != 0 { return .None }
+                    .Some(next)
+                }
+            },
+            .TakeAny => {
+                if next.head < next.items.len() {
+                    next.head += 1
+                }
+                .Some(next)
+            },
+        }
+    }
+}
+
+struct FullWord {
+    cur: u32,
+    saved: u32,
+    hist: Vec<u32>,
+}
+
+struct FullMem {
+    words: Vec<FullWord>,
+}
+
+fn full_mem_new() -> FullMem {
+    let words: Vec<FullWord> = []
+    for _ in 0..1024 {
+        words.push(FullWord { cur: 0, saved: 0, hist: [] })
+    }
+    FullMem { words }
+}
+
+fn full_mem_clone(m: FullMem) -> FullMem {
+    let words: Vec<FullWord> = []
+    for i in 0..m.words.len() {
+        let w = m.words[i]
+        let h: Vec<u32> = []
+        for j in 0..w.hist.len() { h.push(w.hist[j]) }
+        words.push(FullWord { cur: w.cur, saved: w.saved, hist: h })
+    }
+    FullMem { words }
+}
+
+fn full_mem_record_write(mut w: FullWord, val: u32) {
+    w.cur = val
+    if val == w.saved { return }
+    for i in 0..w.hist.len() {
+        if w.hist[i] == val { return }
+    }
+    w.hist.push(val)
+}
+
+fn full_mem_apply_str(mut mem: FullMem, cmd: str) -> Option<str> {
+    let parts = cmd.split(" ")
+    if parts.len() == 0 { return .None }
+    let op = parts[0]
+    if op == "load" && parts.len() == 2 {
+        let w = parse_u64_clean(parts[1])
+        if w >= 1024 { return .None }
+        let val = mem.words[w].cur
+        .Some("$val")
+    } else if op == "store" && parts.len() == 3 {
+        let w = parse_u64_clean(parts[1])
+        let v = parse_u64_clean(parts[2]).to_u32()
+        if w >= 1024 { return .None }
+        full_mem_record_write(mut mem.words[w], v)
+        .Some("ok")
+    } else if op == "cas" && parts.len() == 4 {
+        let w = parse_u64_clean(parts[1])
+        let old = parse_u64_clean(parts[2]).to_u32()
+        let new = parse_u64_clean(parts[3]).to_u32()
+        if w >= 1024 { return .None }
+        let seen = mem.words[w].cur
+        if seen == old {
+            full_mem_record_write(mut mem.words[w], new)
+        }
+        .Some("$seen")
+    } else if op == "add" && parts.len() == 3 {
+        let w = parse_u64_clean(parts[1])
+        let d = parse_u64_clean(parts[2]).to_u32()
+        if w >= 1024 { return .None }
+        let seen = mem.words[w].cur
+        let sum = wrap_add_u32(seen, d)
+        full_mem_record_write(mut mem.words[w], sum)
+        .Some("$seen")
+    } else if op == "save" && parts.len() == 2 {
+        let w = parse_u64_clean(parts[1])
+        if w >= 1024 { return .None }
+        mem.words[w].saved = mem.words[w].cur
+        mem.words[w].hist.clear()
+        .Some("ok")
+    } else {
+        .None
+    }
+}
+
+@overflow(wrap)
+fn wrap_add_u32(a: u32, b: u32) -> u32 {
+    a + b
+}
+
+fn parse_u64_clean(s: str) -> u64 {
+    let acc: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= '0' && b <= '9' {
+            acc = acc * 10 + (b - '0').to_u64()
+        }
+    }
+    acc
+}
+
+fn full_mem_crash(mut mem: FullMem, mut t: std.Tape) {
+    for i in 0..mem.words.len() {
+        let hlen = mem.words[i].hist.len()
+        if hlen > 0 {
+            let pick = t.pick(1 + hlen)
+            let chosen = if pick == 0 {
+                mem.words[i].saved
+            } else {
+                mem.words[i].hist[pick - 1]
+            }
+            mem.words[i].cur = chosen
+            mem.words[i].saved = chosen
+            mem.words[i].hist.clear()
+        }
+    }
+}
+
+fn is_mem_cmd(line: str) -> bool {
+    line.starts_with("load ")
+        || line.starts_with("store ")
+        || line.starts_with("cas ")
+        || line.starts_with("add ")
+        || line.starts_with("save ")
+}
+
+fn solo_run_str(mut mem: FullMem, mut mach: solution.Machine, first_out: str) -> (bool, u64, u64, str) {
+    let out = first_out.clone()
+    let steps: u64 = 0
+    let saves: u64 = 0
+    while is_mem_cmd(out) {
+        steps += 1
+        if steps > SOLO_STEP_LIMIT {
+            return (false, steps, saves, out)
+        }
+        if out.starts_with("save ") { saves += 1 }
+        let .Some(reply) = full_mem_apply_str(mut mem, out) else {
+            return (false, steps, saves, out)
+        }
+        out = solution.answer(mut mach, reply)
+    }
+    (true, steps, saves, out)
+}
+
+@derive(Copy, Eq)
+enum FullReqState {
+    InFlight,
+    Interrupted,
+    Confirmed { return_t: u64, result: u32 },
+    Canceled,
+}
+
+@derive(Copy)
+struct FullReq {
+    client: u16,
+    is_put: bool,
+    put_val: u32,
+    invoke_t: u64,
+    state: FullReqState,
+}
+
+struct FullThread {
+    tid: u8,
+    machine: solution.Machine,
+    pending_out: str,
+    started: bool,
+    idle: bool,
+    active_req: Option<u64>,
+    interrupted_req: Option<u64>,
+    confirmed_count: u8,
+    confirmed_last_result: u32,
+    sent_ops: u8,
+}
+
+fn check_full_linearizable(reqs: Vec<FullReq>) -> bool {
+    let calls: Vec<verify.Call<FifoOp>> = []
+    for i in 0..reqs.len() {
+        let r = reqs[i]
+        match r.state {
+            .Confirmed { return_t, result } => {
+                let op: FifoOp = if r.is_put { .Put(r.put_val) } else { .Take(result) }
+                calls.push(verify.Call.completed(r.client, r.invoke_t, return_t, 0, op))
+            },
+            .InFlight => {
+                let op: FifoOp = if r.is_put { .Put(r.put_val) } else { .TakeAny }
+                calls.push(verify.Call.indeterminate(r.client, r.invoke_t, 0, op))
+            },
+            .Interrupted => {
+                let op: FifoOp = if r.is_put { .Put(r.put_val) } else { .TakeAny }
+                calls.push(verify.Call.indeterminate(r.client, r.invoke_t, 0, op))
+            },
+            .Canceled => {},
+        }
+    }
+    if calls.len() == 0 { return true }
+    let proof = verify.spec<FifoSpec, FifoState, FifoOp>(FifoSpec {})
+        .try_linearizable(move calls, .{ name: "r1_rand", max_configs: 500_000, shrink_replays: 0 })
+    proof is .Proved { .. }
+}
+
+fn run_random_schedule(
+    mut t: std.Tape,
+    one_based_tid: bool,
+    max_ops_per_thread: u8,
+    min_steps: u64,
+    extra_steps: u64,
+    crash_denom: u64,
+) -> bool {
+    let n_threads = (1 + t.pick(4)).to_u8()
+    let mem = full_mem_new()
+    let threads: Vec<FullThread> = []
+    for i in 0..n_threads.to_u64() {
+        let tid = if one_based_tid { (i + 1).to_u8() } else { i.to_u8() }
+        threads.push(FullThread {
+            tid,
+            machine: solution.new(),
+            pending_out: "",
+            started: false,
+            idle: false,
+            active_req: .None,
+            interrupted_req: .None,
+            confirmed_count: 0,
+            confirmed_last_result: 0,
+            sent_ops: 0,
+        })
+    }
+    let reqs: Vec<FullReq> = []
+    let epoch: u64 = 0
+    let max_actions = min_steps + t.pick(extra_steps)
+    let probes_done: u64 = 0
+
+    for _ in 0..max_actions {
+        if crash_denom > 0 && t.pick(crash_denom) == 0 {
+            full_mem_crash(mut mem, mut t)
+            for i in 0..threads.len() {
+                threads[i].machine = solution.new()
+                threads[i].pending_out = ""
+                threads[i].started = false
+                threads[i].idle = false
+                if threads[i].active_req is .Some(rid) {
+                    threads[i].active_req = .None
+                    threads[i].interrupted_req = .Some(rid)
+                    reqs[rid].state = .Interrupted
+                }
+            }
+            continue
+        }
+
+        let idx = t.pick(threads.len())
+        let is_started = threads[idx].started
+        let has_pending = threads[idx].pending_out.len() > 0
+        let is_idle = threads[idx].idle
+        let sent_ops = threads[idx].sent_ops
+        if !is_started {
+            let tid = threads[idx].tid
+            let out = solution.answer(mut threads[idx].machine, "start $tid $n_threads")
+            threads[idx].started = true
+            threads[idx].pending_out = out
+        } else if has_pending {
+            let out = threads[idx].pending_out.clone()
+            if is_mem_cmd(out) {
+                let .Some(reply) = full_mem_apply_str(mut mem, out) else { return false }
+                threads[idx].pending_out = solution.answer(mut threads[idx].machine, reply)
+            } else {
+                threads[idx].pending_out = ""
+                let parts = out.split(" ")
+                if parts.len() == 3 && parts[0] == "ready" {
+                    let k = parse_u64_clean(parts[1]).to_u8()
+                    let r = parse_u64_clean(parts[2]).to_u32()
+                    if k < threads[idx].confirmed_count { return false }
+                    if threads[idx].interrupted_req is .Some(rid) {
+                        threads[idx].interrupted_req = .None
+                        if k == threads[idx].confirmed_count {
+                            if r != threads[idx].confirmed_last_result { return false }
+                            reqs[rid].state = .Canceled
+                        } else if k == threads[idx].confirmed_count + 1 {
+                            if reqs[rid].is_put && r != 0 { return false }
+                            reqs[rid].state = .Confirmed { return_t: epoch, result: r }
+                            epoch += 1
+                            threads[idx].confirmed_count = k
+                            threads[idx].confirmed_last_result = r
+                        } else {
+                            return false
+                        }
+                    } else {
+                        if k != threads[idx].confirmed_count || r != threads[idx].confirmed_last_result {
+                            return false
+                        }
+                    }
+                    threads[idx].idle = true
+                } else if out == "done" {
+                    let .Some(rid) = threads[idx].active_req else { return false }
+                    threads[idx].active_req = .None
+                    reqs[rid].state = .Confirmed { return_t: epoch, result: 0 }
+                    epoch += 1
+                    threads[idx].confirmed_count += 1
+                    threads[idx].confirmed_last_result = 0
+                    threads[idx].idle = true
+                } else if parts.len() == 2 && parts[0] == "done" {
+                    let v = parse_u64_clean(parts[1]).to_u32()
+                    let .Some(rid) = threads[idx].active_req else { return false }
+                    threads[idx].active_req = .None
+                    reqs[rid].state = .Confirmed { return_t: epoch, result: v }
+                    epoch += 1
+                    threads[idx].confirmed_count += 1
+                    threads[idx].confirmed_last_result = v
+                    threads[idx].idle = true
+                } else {
+                    return false
+                }
+            }
+        } else if is_idle && sent_ops < max_ops_per_thread {
+            if probes_done < 3 && t.pick(8) == 0 {
+                probes_done += 1
+                let mem_p = full_mem_clone(mem)
+                let mach_p = threads[idx].machine
+                let out_p = solution.answer(mut mach_p, "put 777777")
+                let (ok_p, _, saves_p, ans_p) = solo_run_str(mut mem_p, mut mach_p, out_p)
+                if !ok_p || saves_p > SOLO_SAVE_LIMIT || ans_p != "done" { return false }
+
+                let mem_t = full_mem_clone(mem)
+                let mach_t = threads[idx].machine
+                let out_t = solution.answer(mut mach_t, "take")
+                let (ok_t, _, saves_t, ans_t) = solo_run_str(mut mem_t, mut mach_t, out_t)
+                if !ok_t || saves_t > SOLO_SAVE_LIMIT || !ans_t.starts_with("done ") { return false }
+            }
+            let rid = reqs.len()
+            let do_put = t.bool()
+            if do_put {
+                let val = (1 + t.pick(1_000_000)).to_u32()
+                reqs.push(FullReq {
+                    client: idx.to_u16(),
+                    is_put: true,
+                    put_val: val,
+                    invoke_t: epoch,
+                    state: .InFlight,
+                })
+                threads[idx].active_req = .Some(rid)
+                threads[idx].idle = false
+                threads[idx].sent_ops += 1
+                threads[idx].pending_out = solution.answer(mut threads[idx].machine, "put $val")
+            } else {
+                reqs.push(FullReq {
+                    client: idx.to_u16(),
+                    is_put: false,
+                    put_val: 0,
+                    invoke_t: epoch,
+                    state: .InFlight,
+                })
+                threads[idx].active_req = .Some(rid)
+                threads[idx].idle = false
+                threads[idx].sent_ops += 1
+                threads[idx].pending_out = solution.answer(mut threads[idx].machine, "take")
+            }
+        }
+    }
+
+    for i in 0..threads.len() {
+        let mem_copy = full_mem_clone(mem)
+        let mach_copy = threads[i].machine
+        if !threads[i].started {
+            let tid = threads[i].tid
+            let out = solution.answer(mut mach_copy, "start $tid $n_threads")
+            let (ok, _, _, ans) = solo_run_str(mut mem_copy, mut mach_copy, out)
+            if !ok || !ans.starts_with("ready ") { return false }
+        } else if threads[i].pending_out.len() > 0 {
+            let (ok, _, _, _) = solo_run_str(mut mem_copy, mut mach_copy, threads[i].pending_out)
+            if !ok { return false }
+        }
+    }
+
+    check_full_linearizable(reqs)
+}
+
+test "unit: full string protocol, boundary values, and 160-op worst case" {
+    let mem = full_mem_new()
+    let machines: Vec<solution.Machine> = []
+    for i in 0..4 {
+        let m = solution.new()
+        let out = solution.answer(mut m, "start $i 4")
+        let (ok, steps, _, ans) = solo_run_str(mut mem, mut m, out)
+        assert ok && steps <= SOLO_STEP_LIMIT && ans == "ready 0 0"
+        machines.push(m)
+    }
+
+    let expected: Vec<u32> = []
+    let head: u64 = 0
+    for round in 0..40 {
+        for i in 0..4 {
+            let m = machines[i]
+            if (round + i) % 2 == 0 {
+                let val: u32 = if round == 0 && i == 0 {
+                    1
+                } else if round == 38 && i == 0 {
+                    1_000_000
+                } else {
+                    (round * 10 + i + 1).to_u32()
+                }
+                let out = solution.answer(mut m, "put $val")
+                let (ok, steps, saves, ans) = solo_run_str(mut mem, mut m, out)
+                assert ok && steps <= SOLO_STEP_LIMIT && saves <= SOLO_SAVE_LIMIT && ans == "done"
+                expected.push(val)
+            } else {
+                let out = solution.answer(mut m, "take")
+                let (ok, steps, saves, ans) = solo_run_str(mut mem, mut m, out)
+                let exp_v: u32 = if head < expected.len() {
+                    let v = expected[head]
+                    head += 1
+                    v
+                } else {
+                    0
+                }
+                assert ok && steps <= SOLO_STEP_LIMIT && saves <= SOLO_SAVE_LIMIT && ans == "done $exp_v"
+            }
+            machines[i] = m
+        }
+    }
+
+    mem.words[0].cur = 0
+    mem.words[0].saved = 0
+    mem.words[0].hist.clear()
+    let m0 = solution.new()
+    let out0 = solution.answer(mut m0, "start 0 4")
+    let (ok0, steps0, _, ans0) = solo_run_str(mut mem, mut m0, out0)
+    assert ok0 && steps0 <= SOLO_STEP_LIMIT && ans0.starts_with("ready 40 ")
+}
+
+test "unit: 4 threads with 3 paused mid-append, 4th finishes solo within step and save limits" {
+    let mem = full_mem_new()
+    let ms: Vec<solution.Machine> = []
+    for i in 0..4 {
+        let m = solution.new()
+        let out = solution.answer(mut m, "start $i 4")
+        let (ok, _, _, ans) = solo_run_str(mut mem, mut m, out)
+        assert ok && ans == "ready 0 0"
+        ms.push(m)
+    }
+
+    let m0 = ms[0]
+    let o0 = solution.answer(mut m0, "put 111")
+    let .Some(r0_1) = full_mem_apply_str(mut mem, o0) else { assert false; return }
+    let o0_2 = solution.answer(mut m0, r0_1)
+    let .Some(r0_2) = full_mem_apply_str(mut mem, o0_2) else { assert false; return }
+    let _paused_0 = solution.answer(mut m0, r0_2)
+
+    let m1 = ms[1]
+    let o1 = solution.answer(mut m1, "put 222")
+    let .Some(r1_1) = full_mem_apply_str(mut mem, o1) else { assert false; return }
+    let _paused_1 = solution.answer(mut m1, r1_1)
+
+    let m2 = ms[2]
+    let _paused_2 = solution.answer(mut m2, "take")
+
+    let m3 = ms[3]
+    let o3p = solution.answer(mut m3, "put 333")
+    let (ok_p, steps_p, saves_p, ans_p) = solo_run_str(mut mem, mut m3, o3p)
+    assert ok_p && steps_p <= SOLO_STEP_LIMIT && saves_p <= 3 && ans_p == "done"
+
+    let o3t = solution.answer(mut m3, "take")
+    let (ok_t, steps_t, saves_t, ans_t) = solo_run_str(mut mem, mut m3, o3t)
+    assert ok_t && steps_t <= SOLO_STEP_LIMIT && saves_t <= 3 && ans_t == "done 111"
+}
+
+test "model: 2 threads, 4 ops (up to 2 puts, 2 takes), 1 power loss proves R1-R5" {
+    let m = QueueModel {
+        n_threads: 2,
+        max_ops: 4,
+        max_puts: 2,
+        max_takes: 2,
+        max_crashes: 1,
+        mutant: .Clean,
+        check_r4_r5: true,
+    }
+    let proof = explore_model(m, "pqueue_2t_2p2t_1c")
+    proof.assert_proved()
+}
+
+test "model: 2 threads, 3 ops, 2 consecutive power losses proves R1-R5" {
+    let m = QueueModel {
+        n_threads: 2,
+        max_ops: 3,
+        max_puts: 3,
+        max_takes: 3,
+        max_crashes: 2,
+        mutant: .Clean,
+        check_r4_r5: true,
+    }
+    let proof = explore_model(m, "pqueue_2t_3op_2c")
+    proof.assert_proved()
+}
+
+test "model: 3 threads, 2 ops, 1 power loss proves R1-R5" {
+    let m = QueueModel {
+        n_threads: 3,
+        max_ops: 2,
+        max_puts: 2,
+        max_takes: 2,
+        max_crashes: 1,
+        mutant: .Clean,
+        check_r4_r5: true,
+    }
+    let proof = explore_model(m, "pqueue_3t_2op_1c")
+    proof.assert_proved()
+}
+
+test "model: 3 threads, 3 ops, no crash proves 3-way concurrency R1, R4, R5" {
+    let m = QueueModel {
+        n_threads: 3,
+        max_ops: 3,
+        max_puts: 3,
+        max_takes: 3,
+        max_crashes: 0,
+        mutant: .Clean,
+        check_r4_r5: true,
+    }
+    let proof = explore_model(m, "pqueue_3t_3op_0c")
+    proof.assert_proved()
+}
+
+test "mutations: every rule check catches a planted bug" {
+    let m_r1 = QueueModel { n_threads: 2, max_ops: 3, max_puts: 2, max_takes: 1, max_crashes: 0, mutant: .BreakR1Fifo, check_r4_r5: false }
+    let m_r2 = QueueModel { n_threads: 1, max_ops: 1, max_puts: 1, max_takes: 1, max_crashes: 1, mutant: .BreakR2DropSave, check_r4_r5: false }
+    let m_r3c = QueueModel { n_threads: 1, max_ops: 1, max_puts: 1, max_takes: 1, max_crashes: 1, mutant: .BreakR3Count, check_r4_r5: false }
+    let m_r3r = QueueModel { n_threads: 1, max_ops: 2, max_puts: 1, max_takes: 1, max_crashes: 1, mutant: .BreakR3Result, check_r4_r5: false }
+    let m_r4 = QueueModel { n_threads: 2, max_ops: 2, max_puts: 2, max_takes: 2, max_crashes: 0, mutant: .BreakR4NoHelp, check_r4_r5: true }
+    let m_r5 = QueueModel { n_threads: 1, max_ops: 1, max_puts: 1, max_takes: 1, max_crashes: 0, mutant: .BreakR5ManySaves, check_r4_r5: true }
+
+    verify.assert_all_break([
+        verify.breaks("break_r1_fifo_swap", explore_model(m_r1, "mut_r1"), op: .Some("R1")),
+        verify.breaks("break_r2_drop_log_save", explore_model(m_r2, "mut_r2"), op: .Some("R2")),
+        verify.breaks("break_r3_lying_count", explore_model(m_r3c, "mut_r3c"), op: .Some("R3")),
+        verify.breaks("break_r3_lying_result", explore_model(m_r3r, "mut_r3r"), op: .Some("R3")),
+        verify.breaks("break_r4_spin_no_help", explore_model(m_r4, "mut_r4"), op: .Some("R4")),
+        verify.breaks("break_r5_excess_saves", explore_model(m_r5, "mut_r5"), op: .Some("R5")),
+    ])
+}
+
+test "random: 1000 concurrent schedules with crashes and 0-based tids" {
+    verify.property(seed: 101, trials: 1000) { mut t =>
+        run_random_schedule(mut t, false, 40, 80, 240, 40)
+    }
+}
+
+test "random: 1000 concurrent schedules with crashes and 1-based tids" {
+    verify.property(seed: 202, trials: 1000) { mut t =>
+        run_random_schedule(mut t, true, 40, 80, 240, 40)
+    }
+}
+
+test "random: 1000 long high-load schedules up to 4x40 ops with crashes" {
+    verify.property(seed: 303, trials: 1000) { mut t =>
+        run_random_schedule(mut t, false, 40, 300, 1200, 120)
+    }
+}

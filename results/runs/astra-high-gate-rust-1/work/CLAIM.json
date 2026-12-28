@@ -1,0 +1,29 @@
+{
+  "rules": {
+    "R1": {
+      "status": "tested",
+      "how": "Checked holder conflicts after every transition in exhaustive runs for IDs 1 through N with N up to three, plus 2,000 random six-thread schedules and directed cases."
+    },
+    "R2": {
+      "status": "tested",
+      "how": "Checked every quiescent state with sleepers for a conflicting holder, including races between cancellation, release and wake."
+    },
+    "R3": {
+      "status": "tested",
+      "how": "Recorded conflicting sleepers at each arrival and rejected grants until each predecessor acquired or heard cancel, including across spurious wakes."
+    },
+    "R4": {
+      "status": "tested",
+      "how": "Checked solo reader completion without a visible writer, counting a releasing writer as visible until its first atomic operation, and exercised all 720 release orders of six readers."
+    },
+    "R5": {
+      "status": "tested",
+      "how": "Ran each runnable thread alone for up to 60 steps from every explored state through three threads and probed sampled states with six threads."
+    },
+    "R6": {
+      "status": "tested",
+      "how": "Rejected wait or wake outputs whenever all other threads were idle, including repeated acquisitions after draining full queues."
+    }
+  },
+  "bugs": []
+}

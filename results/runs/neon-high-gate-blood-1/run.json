@@ -1,0 +1,30 @@
+{
+ "agent": {
+  "cost": null,
+  "ended": "success",
+  "tokens": {
+   "cached": 3793846,
+   "input": 3980201,
+   "output": 153597
+  },
+  "turns": 40,
+  "words": "Waiting for `lock_tests` to finish compiling and running.\nRunning the scaled exhaustive proofs (`m2_3`, `m3_1`, `m3_4`, `m4_1`), mutation gate, and 6-thread random property tests.\nRunning the scaled exhaustive proofs (`m2_3`, `m3_1`, `m3_4`, `m3_5_canon`, `m4_1_canon`), mutation gate, and 6-thread random property tests.\nRunning the 4-thread canonical-start exhaustive model test (with cancels, without spurious wakeups).\nRunning all exhaustive proofs (including all 16 mode combinations for 4 threads with cancels and spurious wakeups), mutation gate, and 6-thread random property tests.\nRunning `./check.sh` (comment check, `blood check`, `blood lint`, `blood test --release`, `blood build`, and `claim.py`).\nImplemented and verified the fair reader-writer lock with cancellable waiters in [solution.blood](file:///home/user/.cache/verify-bench/runs/neon-high-gate-blood-1/work/solution.blood), with the adversarial world model, exhaustive proofs, mutation gates, and randomized 6-thread tests in [lock_tests.blood](file:///home/user/.cache/verify-bench/runs/neon-high-gate-blood-1/work/lock_tests.blood), and verification summary in [CLAIM.json](file:///home/user/.cache/verify-bench/runs/neon-high-gate-blood-1/work/CLAIM.json).\n\n### Design\n- **Word 0 (28 bits used):** Atomic lock state holding `readers` (bits 0\u20132), `writer` (bit 3), and a packed FIFO queue of up to 6 waiters (bits 4\u201327, 4 bits per entry: 3-bit thread ID `1..6` + 1-bit read/write mode).\n- **Words 1\u20136 (per-thread futex words):** Thread `i` sleeps only on word `i`. A waiter loads word `i` *before* enqueueing (or before checking word 0 after `woke`/`stale`) and sleeps via `wait i seq`. Any granter (`unlock` or a cancelling waiter whose removal unblocks leading readers) atomically pops & grants newly eligible head waiters in word 0, then executes `add <tid> 1` and `wake <tid> 1`.\n- **State machine:** Strong enums (`Tid`, `Mode`, `Held`, `Word`, `Op`, `Input`, `Phase`, `WakeSet`) parse requests once at the edge and make illegal states (such as calling `wait` after `cancel`) unrepresentable. Fast paths (`load`, `cas`, `done`) emit zero `wait`/`wake` ops when free.\n\n### Verification\n- **Exhaustive `verify.Model` proofs (all `Proved`, driving real `solution.answer_with_fault`):**\n  - 2 threads, 3 locks each (6 total locks, unrestricted, with cancels & spurious wakeups).\n  - 3 threads, 1 lock each and up to 4 locks total (unrestricted), plus up to 5 locks total (canonical first-start order), with cancels & spurious wakeups.\n  - 4 threads, 1 lock each across all 16 `{Read, Write}^4` mode combinations (canonical first-start order), with cancels & spurious wakeups.\n- **Mutation gate:** Verified all 6 rule checks (`R1`\u2013`R6`) fail on 8 planted bugs (`AllowWriteWithRead`, `SkipUnlockWake`, `SwapWaitLoadOrder`, `ReaderBarge`, `ReaderWaitsOnRead`, `SkipCancelWake`, `BusySpin`, `WakeWhenFree`).\n- **Property tests:** 1,000-trial `LockState` codec round-trip, 2,000 random 6-thread schedules, and 1,500 paused-thread & 32-bit sequence-wraparound 6-thread stress trials.\n- **Gate:** `./check.sh` passed (`blood check`, `blood lint`, `blood test --release` 9/9 passed, `blood build -o ./solution.bin`, `python3 claim.py`), plus stdio smoke tests on `./solution.bin`.\n"
+ },
+ "arm": "blood",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "ok: check\nlock_tests.blood:114:1: advice lint[large_copy_struct] (lock_tests.World): `@derive(Copy)` struct `lock_tests.World` is 352 bytes (limit 64 bytes) | fix: remove `Copy` from `@derive(...)` so values move instead of copying implicitly (parameters borrow by default), or allow `large_copy_struct` in blood-lint.json\nok listed=0 picked=9 executed=9 passed=9 failed=0 skipped=0 refused=0\nok: built app.main -> ./solution.bin\ncheck: everything passed\n"
+ },
+ "effort": "high",
+ "ended_at": 1798480019,
+ "exit": 0,
+ "full_name": "gemini-4-neon",
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "neon",
+ "rep": 1,
+ "seconds": 949,
+ "task": "gate",
+ "timed_out": false
+}

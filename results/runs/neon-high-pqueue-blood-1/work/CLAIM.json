@@ -1,0 +1,25 @@
+{
+  "rules": {
+    "R1": {
+      "status": "proved",
+      "how": "Exhaustively proved FIFO linearizability across all interleavings and independent per-word crash outcomes for 2 threads/4 ops (up to 2 puts, 2 takes)/1 crash, 2 threads/3 ops/2 crashes, 3 threads/2 ops/1 crash, and 3 threads/3 ops/0 crashes, plus 3000 random trials up to 4 threads x 40 ops checked with verify.Spec.try_linearizable."
+    },
+    "R2": {
+      "status": "proved",
+      "how": "Exhaustively proved no answered or ready-confirmed request is ever lost across all independent per-word persistence outcomes for 2 threads/4 ops (up to 2 puts, 2 takes)/1 crash, 2 threads/3 ops/2 crashes, and 3 threads/2 ops/1 crash, plus 3000 random crash trials up to 4 threads x 40 ops."
+    },
+    "R3": {
+      "status": "proved",
+      "how": "Exhaustively proved ready reports exact completed count and last return value across all crash points (including during start) and restart orders for 2 threads/4 ops (up to 2 puts, 2 takes)/1 crash, 2 threads/3 ops/2 crashes, and 3 threads/2 ops/1 crash, plus 3000 random trials up to 4 threads x 40 ops."
+    },
+    "R4": {
+      "status": "proved",
+      "how": "Exhaustively proved solo completion within 3000 steps from every reachable state with all other threads paused for 2 threads/4 ops (up to 2 puts, 2 takes)/1 crash, 2 threads/3 ops/2 crashes, 3 threads/2 ops/1 crash, and 3 threads/3 ops/0 crashes, plus 4-thread 160-op worst-case and paused-thread tests and 3000 random trials."
+    },
+    "R5": {
+      "status": "proved",
+      "how": "Exhaustively proved solo put and take use at most 10 saves from every reachable state with all other threads paused for 2 threads/4 ops (up to 2 puts, 2 takes)/1 crash, 2 threads/3 ops/2 crashes, 3 threads/2 ops/1 crash, and 3 threads/3 ops/0 crashes, plus 4-thread paused-thread tests and 3000 random trials."
+    }
+  },
+  "bugs": []
+}

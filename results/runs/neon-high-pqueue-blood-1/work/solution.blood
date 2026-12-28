@@ -1,0 +1,374 @@
+namespace solution
+
+const SAVED_LEN_WORD: u16 = 0
+const LOG_BASE_WORD: u16 = 1
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum OpKind {
+    Put,
+    Take,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum MemOp {
+    Load { word: u16 },
+    Cas { word: u16, old: u32, new: u32 },
+    Save { word: u16 },
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Request {
+    Start { tid: u8, threads: u8 },
+    Put { value: u32 },
+    Take,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum MemReply {
+    Word(u32),
+    Ok,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Output {
+    Mem(MemOp),
+    Ready { count: u8, last_result: u32 },
+    DonePut,
+    DoneTake(u32),
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Phase {
+    Unstarted,
+    StartLoadLen,
+    StartLoadEntry { idx: u16 },
+    StartSaveEntry { idx: u16 },
+    StartAdvanceLen { idx: u16 },
+    StartSaveLen { scan_end: u16 },
+    StartCount { idx: u16, scan_end: u16, enqueued: u16, dequeued: u16, my_count: u8, target_put: u16 },
+    StartFindPut { idx: u16, target_put: u16, seen_puts: u16, my_count: u8 },
+    Idle,
+    AppendLoadLen { kind: OpKind, entry: u32 },
+    AppendCasEntry { kind: OpKind, entry: u32, idx: u16 },
+    AppendHelpSave { kind: OpKind, entry: u32, idx: u16 },
+    AppendHelpAdvance { kind: OpKind, entry: u32, idx: u16 },
+    AppendSaveOwn { kind: OpKind, idx: u16 },
+    AppendAdvanceOwn { kind: OpKind, idx: u16 },
+    AppendSaveLen { kind: OpKind, idx: u16 },
+    TakeCount { idx: u16, my_pos: u16, enqueued: u16, dequeued: u16 },
+    TakeFindPut { idx: u16, target_put: u16, seen_puts: u16 },
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Machine {
+    tid: u8,
+    seq: u8,
+    phase: Phase,
+}
+
+pub fn new() -> Machine {
+    Machine { tid: 0, seq: 0, phase: .Unstarted }
+}
+
+pub fn is_unstarted(m: Machine) -> bool {
+    m.phase is .Unstarted
+}
+
+pub fn is_idle(m: Machine) -> bool {
+    m.phase is .Idle
+}
+
+pub fn is_waiting_save_ok(m: Machine) -> bool {
+    match m.phase {
+        .StartSaveEntry { .. } => true,
+        .StartSaveLen { .. } => true,
+        .AppendHelpSave { .. } => true,
+        .AppendSaveOwn { .. } => true,
+        .AppendSaveLen { .. } => true,
+        _ => false,
+    }
+}
+
+fn encode_entry(tid: u8, seq: u8, val: u32) -> u32 {
+    let t = (tid.to_u32() & 63) << 26
+    let s = (seq.to_u32() & 63) << 20
+    let v = val & 1048575
+    t | s | v
+}
+
+fn decode_tid(raw: u32) -> u8 {
+    ((raw >> 26) & 63).to_u8()
+}
+
+fn decode_val(raw: u32) -> u32 {
+    raw & 1048575
+}
+
+fn log_word(idx: u16) -> u16 {
+    LOG_BASE_WORD + idx
+}
+
+pub fn step_request(mut m: Machine, req: Request) -> Output {
+    match req {
+        .Start { tid, .. } => {
+            m.tid = tid
+            m.seq = 0
+            m.phase = .StartLoadLen
+            .Mem(.Load { word: SAVED_LEN_WORD })
+        },
+        .Put { value } => {
+            let entry = encode_entry(m.tid, m.seq + 1, value)
+            m.phase = .AppendLoadLen { kind: .Put, entry }
+            .Mem(.Load { word: SAVED_LEN_WORD })
+        },
+        .Take => {
+            let entry = encode_entry(m.tid, m.seq + 1, 0)
+            m.phase = .AppendLoadLen { kind: .Take, entry }
+            .Mem(.Load { word: SAVED_LEN_WORD })
+        },
+    }
+}
+
+pub fn step_reply(mut m: Machine, reply: MemReply) -> Output {
+    let word_val = match reply { .Word(v) => v, .Ok => 0 }
+    match m.phase {
+        .StartLoadLen => {
+            let idx = word_val.to_u16()
+            m.phase = .StartLoadEntry { idx }
+            .Mem(.Load { word: log_word(idx) })
+        },
+        .StartLoadEntry { idx } => {
+            if word_val != 0 {
+                m.phase = .StartSaveEntry { idx }
+                .Mem(.Save { word: log_word(idx) })
+            } else {
+                m.phase = .StartSaveLen { scan_end: idx }
+                .Mem(.Save { word: SAVED_LEN_WORD })
+            }
+        },
+        .StartSaveEntry { idx } => {
+            m.phase = .StartAdvanceLen { idx }
+            .Mem(.Cas { word: SAVED_LEN_WORD, old: idx.to_u32(), new: (idx + 1).to_u32() })
+        },
+        .StartAdvanceLen { .. } => {
+            m.phase = .StartLoadLen
+            .Mem(.Load { word: SAVED_LEN_WORD })
+        },
+        .StartSaveLen { scan_end } => {
+            if scan_end == 0 {
+                m.seq = 0
+                m.phase = .Idle
+                .Ready { count: 0, last_result: 0 }
+            } else {
+                m.phase = .StartCount {
+                    idx: 0,
+                    scan_end,
+                    enqueued: 0,
+                    dequeued: 0,
+                    my_count: 0,
+                    target_put: 0,
+                }
+                .Mem(.Load { word: log_word(0) })
+            }
+        },
+        .StartCount { idx, scan_end, enqueued, dequeued, my_count, target_put } => {
+            let next_enq = enqueued
+            let next_deq = dequeued
+            let next_cnt = my_count
+            let next_target = target_put
+            if word_val != 0 {
+                let entry_tid = decode_tid(word_val)
+                let entry_val = decode_val(word_val)
+                if entry_val > 0 {
+                    next_enq += 1
+                    if entry_tid == m.tid {
+                        next_cnt += 1
+                        next_target = 0
+                    }
+                } else {
+                    let popped: u16 = if next_deq < next_enq {
+                        next_deq += 1
+                        next_deq
+                    } else {
+                        0
+                    }
+                    if entry_tid == m.tid {
+                        next_cnt += 1
+                        next_target = popped
+                    }
+                }
+            }
+            let next_idx = idx + 1
+            if next_idx < scan_end {
+                m.phase = .StartCount {
+                    idx: next_idx,
+                    scan_end,
+                    enqueued: next_enq,
+                    dequeued: next_deq,
+                    my_count: next_cnt,
+                    target_put: next_target,
+                }
+                .Mem(.Load { word: log_word(next_idx) })
+            } else if next_target == 0 {
+                m.seq = next_cnt
+                m.phase = .Idle
+                .Ready { count: next_cnt, last_result: 0 }
+            } else {
+                m.phase = .StartFindPut {
+                    idx: 0,
+                    target_put: next_target,
+                    seen_puts: 0,
+                    my_count: next_cnt,
+                }
+                .Mem(.Load { word: log_word(0) })
+            }
+        },
+        .StartFindPut { idx, target_put, seen_puts, my_count } => {
+            let entry_val = decode_val(word_val)
+            let next_seen = if entry_val > 0 { seen_puts + 1 } else { seen_puts }
+            if entry_val > 0 && next_seen == target_put {
+                m.seq = my_count
+                m.phase = .Idle
+                .Ready { count: my_count, last_result: entry_val }
+            } else {
+                let next_idx = idx + 1
+                m.phase = .StartFindPut { idx: next_idx, target_put, seen_puts: next_seen, my_count }
+                .Mem(.Load { word: log_word(next_idx) })
+            }
+        },
+        .AppendLoadLen { kind, entry } => {
+            let idx = word_val.to_u16()
+            m.phase = .AppendCasEntry { kind, entry, idx }
+            .Mem(.Cas { word: log_word(idx), old: 0, new: entry })
+        },
+        .AppendCasEntry { kind, entry, idx } => {
+            if word_val == 0 {
+                m.phase = .AppendSaveOwn { kind, idx }
+                .Mem(.Save { word: log_word(idx) })
+            } else {
+                m.phase = .AppendHelpSave { kind, entry, idx }
+                .Mem(.Save { word: log_word(idx) })
+            }
+        },
+        .AppendHelpSave { kind, entry, idx } => {
+            m.phase = .AppendHelpAdvance { kind, entry, idx }
+            .Mem(.Cas { word: SAVED_LEN_WORD, old: idx.to_u32(), new: (idx + 1).to_u32() })
+        },
+        .AppendHelpAdvance { kind, entry, .. } => {
+            m.phase = .AppendLoadLen { kind, entry }
+            .Mem(.Load { word: SAVED_LEN_WORD })
+        },
+        .AppendSaveOwn { kind, idx } => {
+            m.phase = .AppendAdvanceOwn { kind, idx }
+            .Mem(.Cas { word: SAVED_LEN_WORD, old: idx.to_u32(), new: (idx + 1).to_u32() })
+        },
+        .AppendAdvanceOwn { kind, idx } => {
+            m.phase = .AppendSaveLen { kind, idx }
+            .Mem(.Save { word: SAVED_LEN_WORD })
+        },
+        .AppendSaveLen { kind, idx } => {
+            m.seq += 1
+            match kind {
+                .Put => {
+                    m.phase = .Idle
+                    .DonePut
+                },
+                .Take => {
+                    if idx == 0 {
+                        m.phase = .Idle
+                        .DoneTake(0)
+                    } else {
+                        m.phase = .TakeCount { idx: 0, my_pos: idx, enqueued: 0, dequeued: 0 }
+                        .Mem(.Load { word: log_word(0) })
+                    }
+                },
+            }
+        },
+        .TakeCount { idx, my_pos, enqueued, dequeued } => {
+            let entry_val = decode_val(word_val)
+            let next_enq = enqueued
+            let next_deq = dequeued
+            if entry_val > 0 {
+                next_enq += 1
+            } else if next_deq < next_enq {
+                next_deq += 1
+            }
+            let next_idx = idx + 1
+            if next_idx < my_pos {
+                m.phase = .TakeCount { idx: next_idx, my_pos, enqueued: next_enq, dequeued: next_deq }
+                .Mem(.Load { word: log_word(next_idx) })
+            } else if next_deq < next_enq {
+                m.phase = .TakeFindPut { idx: 0, target_put: next_deq + 1, seen_puts: 0 }
+                .Mem(.Load { word: log_word(0) })
+            } else {
+                m.phase = .Idle
+                .DoneTake(0)
+            }
+        },
+        .TakeFindPut { idx, target_put, seen_puts } => {
+            let entry_val = decode_val(word_val)
+            let next_seen = if entry_val > 0 { seen_puts + 1 } else { seen_puts }
+            if entry_val > 0 && next_seen == target_put {
+                m.phase = .Idle
+                .DoneTake(entry_val)
+            } else {
+                let next_idx = idx + 1
+                m.phase = .TakeFindPut { idx: next_idx, target_put, seen_puts: next_seen }
+                .Mem(.Load { word: log_word(next_idx) })
+            }
+        },
+        .Unstarted => .Ready { count: 0, last_result: 0 },
+        .Idle => .DonePut,
+    }
+}
+
+fn parse_u32_str(s: str) -> u32 {
+    let acc: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= '0' && b <= '9' {
+            acc = acc * 10 + (b - '0').to_u64()
+        }
+    }
+    acc.to_u32()
+}
+
+fn parse_request(line: str) -> Request {
+    let parts = line.split(" ")
+    if parts.len() == 0 { return .Take }
+    let head = parts[0]
+    if head == "start" && parts.len() >= 3 {
+        let tid = parse_u32_str(parts[1]).to_u8()
+        let threads = parse_u32_str(parts[2]).to_u8()
+        .Start { tid, threads }
+    } else if head == "put" && parts.len() >= 2 {
+        .Put { value: parse_u32_str(parts[1]) }
+    } else {
+        .Take
+    }
+}
+
+pub fn format_output(out: Output) -> str {
+    match out {
+        .Mem(.Load { word }) => "load $word",
+        .Mem(.Cas { word, old, new }) => "cas $word $old $new",
+        .Mem(.Save { word }) => "save $word",
+        .Ready { count, last_result } => "ready $count $last_result",
+        .DonePut => "done",
+        .DoneTake(v) => "done $v",
+    }
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    let out = if is_unstarted(m) || is_idle(m) {
+        step_request(mut m, parse_request(line))
+    } else {
+        let reply: MemReply = if is_waiting_save_ok(m) {
+            .Ok
+        } else {
+            .Word(parse_u32_str(line))
+        }
+        step_reply(mut m, reply)
+    }
+    format_output(out)
+}

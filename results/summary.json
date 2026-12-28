@@ -305,6 +305,102 @@
  {
   "arm": "rust",
   "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested",
+   "R5": "tested",
+   "R6": "tested"
+  },
+  "cost": 1.4636943999999998,
+  "effort": "high",
+  "ended": "success",
+  "episodes": 20065,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 345,
+   "tests": 675
+  },
+  "minutes": 8.5,
+  "model": "astra",
+  "name": "astra-high-gate-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "gate",
+  "timed_out": false,
+  "tokens": {
+   "cached": 1047836,
+   "input": 1092476,
+   "output": 17186
+  },
+  "turns": 36
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested",
+   "R5": "tested"
+  },
+  "cost": 1.5839196,
+  "effort": "high",
+  "ended": "success",
+  "episodes": 23350,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 419,
+   "tests": 808
+  },
+  "minutes": 8.7,
+  "model": "astra",
+  "name": "astra-high-collector-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "collector",
+  "timed_out": false,
+  "tokens": {
+   "cached": 1130959,
+   "input": 1179296,
+   "output": 18621
+  },
+  "turns": 39
+ },
+ {
+  "arm": "rust",
+  "broken": {},
   "bugs": [
    {
     "found_by": "random test",
@@ -4130,6 +4226,149 @@
    "output": 152302
   },
   "turns": 26
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "proved",
+   "R6": "proved"
+  },
+  "cost": 3.4320969,
+  "effort": "high",
+  "ended": "success",
+  "episodes": 21546,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 517,
+   "tests": 902
+  },
+  "minutes": 15.8,
+  "model": "neon",
+  "name": "neon-high-gate-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true
+  },
+  "solved": true,
+  "states": 5907,
+  "task": "gate",
+  "timed_out": false,
+  "tokens": {
+   "cached": 3793846,
+   "input": 3980201,
+   "output": 153597
+  },
+  "turns": 40
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "proved"
+  },
+  "cost": 2.66599635,
+  "effort": "high",
+  "ended": "success",
+  "episodes": 21041,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 450,
+   "tests": 1707
+  },
+  "minutes": 10.9,
+  "model": "neon",
+  "name": "neon-high-pqueue-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "pqueue",
+  "timed_out": false,
+  "tokens": {
+   "cached": 1781709,
+   "input": 1916939,
+   "output": 132870
+  },
+  "turns": 25
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "proved"
+  },
+  "cost": 4.130736,
+  "effort": "high",
+  "ended": "success",
+  "episodes": 21041,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 352,
+   "tests": 1351
+  },
+  "minutes": 18.1,
+  "model": "neon",
+  "name": "neon-high-pqueue-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": true,
+  "states": 128,
+  "task": "pqueue",
+  "timed_out": false,
+  "tokens": {
+   "cached": 4874800,
+   "input": 5092717,
+   "output": 183051
+  },
+  "turns": 44
  },
  {
   "arm": "rust",

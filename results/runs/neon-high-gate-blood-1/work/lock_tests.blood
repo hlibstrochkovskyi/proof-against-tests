@@ -1,0 +1,957 @@
+namespace lock_tests
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum ProtoOp {
+    Load(u8),
+    Store { word: u8, val: u32 },
+    Cas { word: u8, old: u32, next: u32 },
+    Add { word: u8, delta: u32 },
+    Wait { word: u8, expected: u32 },
+    Wake { word: u8, count: u32 },
+    Done,
+    GaveUp,
+}
+
+fn parse_u8_word(s: str) -> Option<u8> {
+    let v = try { std.num.parse_u64(s)? } catch {
+        std.Malformed {} => return .None,
+        std.Overflow {} => return .None,
+    }
+    if v >= 8 { return .None }
+    .Some(v.to_u8())
+}
+
+fn parse_u32_strict(s: str) -> Option<u32> {
+    let v = try { std.num.parse_u64(s)? } catch {
+        std.Malformed {} => return .None,
+        std.Overflow {} => return .None,
+    }
+    if v > 4294967295u64 { return .None }
+    .Some(v.to_u32())
+}
+
+fn parse_proto_op(line: str) -> Option<ProtoOp> {
+    if line == "done" { return .Some(.Done) }
+    if line == "gave_up" { return .Some(.GaveUp) }
+    let parts = line.split(" ")
+    if parts.len() == 2 && parts[0] == "load" {
+        let .Some(w) = parse_u8_word(parts[1]) else { return .None }
+        return .Some(.Load(w))
+    }
+    if parts.len() == 3 {
+        let .Some(w) = parse_u8_word(parts[1]) else { return .None }
+        let .Some(v) = parse_u32_strict(parts[2]) else { return .None }
+        if parts[0] == "store" { return .Some(.Store { word: w, val: v }) }
+        if parts[0] == "add" { return .Some(.Add { word: w, delta: v }) }
+        if parts[0] == "wait" { return .Some(.Wait { word: w, expected: v }) }
+        if parts[0] == "wake" { return .Some(.Wake { word: w, count: v }) }
+        return .None
+    }
+    if parts.len() == 4 && parts[0] == "cas" {
+        let .Some(w) = parse_u8_word(parts[1]) else { return .None }
+        let .Some(old) = parse_u32_strict(parts[2]) else { return .None }
+        let .Some(next) = parse_u32_strict(parts[3]) else { return .None }
+        return .Some(.Cas { word: w, old, next })
+    }
+    .None
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum ReqKind { LockRead, LockWrite, UnlockRead, UnlockWrite }
+
+fn is_lock_req(r: ReqKind) -> bool {
+    match r {
+        .LockRead => true,
+        .LockWrite => true,
+        .UnlockRead => false,
+        .UnlockWrite => false,
+    }
+}
+
+fn req_conflicts_with_held(r: ReqKind, h: solution.Held) -> bool {
+    match (r, h) {
+        (.LockWrite, .Read) => true,
+        (.LockWrite, .Write) => true,
+        (.LockRead, .Write) => true,
+        _ => false,
+    }
+}
+
+fn reqs_conflict(a: ReqKind, b: ReqKind) -> bool {
+    match (a, b) {
+        (.LockWrite, .LockWrite) => true,
+        (.LockWrite, .LockRead) => true,
+        (.LockRead, .LockWrite) => true,
+        _ => false,
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum TState {
+    Idle { held: solution.Held },
+    Running {
+        req: ReqKind,
+        pending: ProtoOp,
+        saw_cancel: bool,
+        must_wait: u8,
+        solo_free: bool,
+    },
+    Sleeping {
+        req: ReqKind,
+        word: u8,
+        must_wait: u8,
+    },
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct ThreadSlot {
+    pub machine: solution.Machine,
+    pub state: TState,
+    pub locks_left: u8,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct World {
+    pub mem: [u32; 8],
+    pub threads: [ThreadSlot; 6],
+    pub n: u8,
+    pub total_locks_left: u8,
+    pub proto_err: bool,
+    pub r3_err: bool,
+    pub r6_err: bool,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Act {
+    StartRead(u8),
+    StartWrite(u8),
+    StartUnlock(u8),
+    Step(u8),
+    StepWake { tid: u8, wake_mask: u8 },
+    SpuriousWake(u8),
+    Cancel(u8),
+}
+
+@derive(Copy)
+pub struct LockModel {
+    pub n: u8,
+    pub locks_per_thread: u8,
+    pub total_locks: u8,
+    pub fault: solution.Fault,
+    pub allow_spurious: bool,
+    pub allow_cancel: bool,
+    pub canonical_start: bool,
+    pub mode_mask: Option<u8>,
+}
+
+fn bit_of(i: u8) -> u8 {
+    1u8 << i
+}
+
+fn init_world(n: u8, locks_per_thread: u8, total_locks: u8, fault: solution.Fault) -> World {
+    let empty_slot = ThreadSlot {
+        machine: solution.new(),
+        state: .Idle { held: .None },
+        locks_left: 0,
+    }
+    let threads: [ThreadSlot; 6] = [
+        empty_slot, empty_slot, empty_slot, empty_slot, empty_slot, empty_slot,
+    ]
+    let proto_err = false
+    for i in 0u8..n {
+        let m = solution.new()
+        let resp = solution.answer_with_fault(mut m, "thread ${i + 1}", fault)
+        if resp != "done" { proto_err = true }
+        threads[i.to_u64()] = ThreadSlot {
+            machine: m,
+            state: .Idle { held: .None },
+            locks_left: locks_per_thread,
+        }
+    }
+    World {
+        mem: [0, 0, 0, 0, 0, 0, 0, 0],
+        threads,
+        n,
+        total_locks_left: total_locks,
+        proto_err,
+        r3_err: false,
+        r6_err: false,
+    }
+}
+
+fn clear_must_wait_for(mut w: World, target: u8) {
+    let keep: u8 = ~(bit_of(target))
+    for i in 0u8..w.n {
+        match w.threads[i.to_u64()].state {
+            .Running { req, pending, saw_cancel, must_wait, solo_free } => {
+                w.threads[i.to_u64()].state = .Running {
+                    req,
+                    pending,
+                    saw_cancel,
+                    must_wait: must_wait & keep,
+                    solo_free,
+                }
+            },
+            .Sleeping { req, word, must_wait } => {
+                w.threads[i.to_u64()].state = .Sleeping {
+                    req,
+                    word,
+                    must_wait: must_wait & keep,
+                }
+            },
+            .Idle { .. } => {},
+        }
+    }
+}
+
+fn clear_all_solo_free(mut w: World, except: u8) {
+    for i in 0u8..w.n {
+        if i == except { continue }
+        if w.threads[i.to_u64()].state is .Running { req, pending, saw_cancel, must_wait, .. } {
+            w.threads[i.to_u64()].state = .Running {
+                req,
+                pending,
+                saw_cancel,
+                must_wait,
+                solo_free: false,
+            }
+        }
+    }
+}
+
+fn all_others_free(w: World, tid: u8) -> bool {
+    for i in 0u8..w.n {
+        if i == tid { continue }
+        match w.threads[i.to_u64()].state {
+            .Idle { held: .None } => {},
+            _ => return false,
+        }
+    }
+    true
+}
+
+priv fn apply_answer(
+    mut w: World,
+    tid: u8,
+    req: ReqKind,
+    saw_cancel: bool,
+    must_wait: u8,
+    solo_free: bool,
+    input_line: str,
+    fault: solution.Fault,
+) {
+    let m = w.threads[tid.to_u64()].machine
+    let out = solution.answer_with_fault(mut m, input_line, fault)
+    w.threads[tid.to_u64()].machine = m
+    let .Some(op) = parse_proto_op(out) else {
+        w.proto_err = true
+        w.threads[tid.to_u64()].state = .Idle { held: .None }
+        return
+    }
+    match op {
+        .Done => {
+            let new_held: solution.Held = match req {
+                .LockRead => .Read,
+                .LockWrite => .Write,
+                .UnlockRead => .None,
+                .UnlockWrite => .None,
+            }
+            if is_lock_req(req) {
+                if must_wait != 0 { w.r3_err = true }
+                clear_must_wait_for(mut w, tid)
+            }
+            w.threads[tid.to_u64()].state = .Idle { held: new_held }
+        },
+        .GaveUp => {
+            if !saw_cancel || !is_lock_req(req) {
+                w.proto_err = true
+            }
+            w.threads[tid.to_u64()].state = .Idle { held: .None }
+        },
+        .Wait { .. } => {
+            if saw_cancel { w.proto_err = true }
+            if solo_free { w.r6_err = true }
+            w.threads[tid.to_u64()].state = .Running {
+                req,
+                pending: op,
+                saw_cancel,
+                must_wait,
+                solo_free,
+            }
+        },
+        .Wake { .. } => {
+            if solo_free { w.r6_err = true }
+            w.threads[tid.to_u64()].state = .Running {
+                req,
+                pending: op,
+                saw_cancel,
+                must_wait,
+                solo_free,
+            }
+        },
+        _ => {
+            w.threads[tid.to_u64()].state = .Running {
+                req,
+                pending: op,
+                saw_cancel,
+                must_wait,
+                solo_free,
+            }
+        },
+    }
+}
+
+fn start_request(mut w: World, tid: u8, req: ReqKind, fault: solution.Fault) {
+    let solo = all_others_free(w, tid)
+    clear_all_solo_free(mut w, tid)
+    let must_wait: u8 = 0
+    if is_lock_req(req) {
+        w.threads[tid.to_u64()].locks_left -= 1
+        if w.total_locks_left > 0 { w.total_locks_left -= 1 }
+        for i in 0u8..w.n {
+            if i == tid { continue }
+            if w.threads[i.to_u64()].state is .Sleeping { req: other_req, .. } {
+                if reqs_conflict(other_req, req) {
+                    must_wait = must_wait | bit_of(i)
+                }
+            }
+        }
+    }
+    let line = match req {
+        .LockRead => "lock_read",
+        .LockWrite => "lock_write",
+        .UnlockRead => "unlock",
+        .UnlockWrite => "unlock",
+    }
+    apply_answer(mut w, tid, req, false, must_wait, solo, line, fault)
+}
+
+fn sleepers_on_word(w: World, word: u8) -> u8 {
+    let mask: u8 = 0
+    for i in 0u8..w.n {
+        if w.threads[i.to_u64()].state is .Sleeping { word: sw, .. } {
+            if sw == word {
+                mask = mask | bit_of(i)
+            }
+        }
+    }
+    mask
+}
+
+fn popcount_u8(x: u8) -> u8 {
+    let c: u8 = 0
+    for i in 0u8..8u8 {
+        if (x & (1u8 << i)) != 0 { c += 1 }
+    }
+    c
+}
+
+fn wake_threads_mask(mut w: World, mask: u8, fault: solution.Fault) -> u32 {
+    let count: u32 = 0
+    for i in 0u8..w.n {
+        if (mask & bit_of(i)) != 0 {
+            if w.threads[i.to_u64()].state is .Sleeping { req, must_wait, .. } {
+                count += 1
+                apply_answer(mut w, i, req, false, must_wait, false, "woke", fault)
+            }
+        }
+    }
+    count
+}
+
+fn step_running(mut w: World, tid: u8, wake_override: Option<u8>, fault: solution.Fault) -> bool {
+    let .Running { req, pending, saw_cancel, must_wait, solo_free } = w.threads[tid.to_u64()].state else {
+        return false
+    }
+    match pending {
+        .Load(word) => {
+            let val = w.mem[word.to_u64()]
+            apply_answer(mut w, tid, req, saw_cancel, must_wait, solo_free, "$val", fault)
+            true
+        },
+        .Store { word, val } => {
+            w.mem[word.to_u64()] = val
+            apply_answer(mut w, tid, req, saw_cancel, must_wait, solo_free, "ok", fault)
+            true
+        },
+        .Cas { word, old, next } => {
+            let seen = w.mem[word.to_u64()]
+            if seen == old {
+                w.mem[word.to_u64()] = next
+            }
+            apply_answer(mut w, tid, req, saw_cancel, must_wait, solo_free, "$seen", fault)
+            true
+        },
+        .Add { word, delta } => {
+            let seen = w.mem[word.to_u64()]
+            w.mem[word.to_u64()] = seen.wrapping_add(delta)
+            apply_answer(mut w, tid, req, saw_cancel, must_wait, solo_free, "$seen", fault)
+            true
+        },
+        .Wait { word, expected } => {
+            if w.mem[word.to_u64()] != expected {
+                apply_answer(mut w, tid, req, saw_cancel, must_wait, solo_free, "stale", fault)
+            } else {
+                w.threads[tid.to_u64()].state = .Sleeping { req, word, must_wait }
+            }
+            true
+        },
+        .Wake { word, count } => {
+            let mask = match wake_override {
+                .Some(m) => m,
+                .None => {
+                    let all_mask = sleepers_on_word(w, word)
+                    if count == 0 {
+                        0u8
+                    } else if popcount_u8(all_mask).to_u32() <= count {
+                        all_mask
+                    } else {
+                        let chosen: u8 = 0
+                        let left = count
+                        for i in 0u8..w.n {
+                            if left == 0 { break }
+                            if (all_mask & bit_of(i)) != 0 {
+                                chosen = chosen | bit_of(i)
+                                left -= 1
+                            }
+                        }
+                        chosen
+                    }
+                },
+            }
+            let woken = wake_threads_mask(mut w, mask, fault)
+            apply_answer(mut w, tid, req, saw_cancel, must_wait, solo_free, "$woken", fault)
+            true
+        },
+        _ => false,
+    }
+}
+
+fn solo_runs_to_stop(w: World, tid: u8, fault: solution.Fault, must_finish_done: bool) -> bool {
+    let copy = w
+    for _ in 0u8..60u8 {
+        if copy.proto_err { return false }
+        match copy.threads[tid.to_u64()].state {
+            .Idle { .. } => return true,
+            .Sleeping { .. } => return !must_finish_done,
+            .Running { .. } => {
+                if !step_running(mut copy, tid, .None, fault) { return false }
+            },
+        }
+    }
+    if copy.proto_err { return false }
+    match copy.threads[tid.to_u64()].state {
+        .Idle { .. } => true,
+        .Sleeping { .. } => !must_finish_done,
+        .Running { .. } => false,
+    }
+}
+
+fn has_any_writer_activity(w: World) -> bool {
+    for i in 0u8..w.n {
+        match w.threads[i.to_u64()].state {
+            .Idle { held: .Write } => return true,
+            .Running { req, .. } => {
+                if req == .LockWrite || req == .UnlockWrite { return true }
+            },
+            .Sleeping { req, .. } => {
+                if req == .LockWrite { return true }
+            },
+            .Idle { .. } => {},
+        }
+    }
+    false
+}
+
+fn check_world(w: World, fault: solution.Fault, mut broken: Vec<verify.FailureId>) {
+    if w.proto_err {
+        broken.push(verify.FailureId.invariant("proto", verify.FailureKind.Custom("protocol violation")))
+    }
+
+    let write_holders: u8 = 0
+    let read_holders: u8 = 0
+    let running_count: u8 = 0
+    let sleeping_count: u8 = 0
+    for i in 0u8..w.n {
+        match w.threads[i.to_u64()].state {
+            .Idle { held: .Write } => { write_holders += 1 },
+            .Idle { held: .Read } => { read_holders += 1 },
+            .Idle { held: .None } => {},
+            .Running { .. } => { running_count += 1 },
+            .Sleeping { .. } => { sleeping_count += 1 },
+        }
+    }
+
+    if write_holders > 1 || (write_holders == 1 && read_holders > 0) {
+        broken.push(verify.FailureId.invariant("R1", verify.FailureKind.Custom("exclusion broken")))
+    }
+
+    if running_count == 0 && sleeping_count > 0 {
+        let has_conflict = false
+        for s in 0u8..w.n {
+            if w.threads[s.to_u64()].state is .Sleeping { req, .. } {
+                for h in 0u8..w.n {
+                    if w.threads[h.to_u64()].state is .Idle { held } {
+                        if req_conflicts_with_held(req, held) {
+                            has_conflict = true
+                        }
+                    }
+                }
+            }
+        }
+        if !has_conflict {
+            broken.push(verify.FailureId.invariant("R2", verify.FailureKind.Custom("sleeping without conflicting holder")))
+        }
+    }
+
+    if w.r3_err {
+        broken.push(verify.FailureId.invariant("R3", verify.FailureKind.Custom("FCFS violated")))
+    }
+
+    if !has_any_writer_activity(w) {
+        let r4_bad = false
+        for i in 0u8..w.n {
+            match w.threads[i.to_u64()].state {
+                .Sleeping { req: .LockRead, .. } => { r4_bad = true },
+                .Running { req: .LockRead, .. } => {
+                    if !solo_runs_to_stop(w, i, fault, true) { r4_bad = true }
+                },
+                .Idle { held: .None } => {
+                    let probe = w
+                    probe.threads[i.to_u64()].locks_left = 1
+                    probe.total_locks_left = 1
+                    start_request(mut probe, i, .LockRead, fault)
+                    if !solo_runs_to_stop(probe, i, fault, true) { r4_bad = true }
+                },
+                _ => {},
+            }
+        }
+        if r4_bad {
+            broken.push(verify.FailureId.invariant("R4", verify.FailureKind.Custom("reader waited without writer")))
+        }
+    }
+
+    let r5_bad = false
+    for i in 0u8..w.n {
+        if w.threads[i.to_u64()].state is .Running { .. } {
+            if !solo_runs_to_stop(w, i, fault, false) { r5_bad = true }
+        }
+    }
+    if r5_bad {
+        broken.push(verify.FailureId.invariant("R5", verify.FailureKind.Custom("exceeded 60 solo steps")))
+    }
+
+    if w.r6_err {
+        broken.push(verify.FailureId.invariant("R6", verify.FailureKind.Custom("wait or wake when free")))
+    }
+}
+
+fn push_wake_subsets(tid: u8, all_mask: u8, n: u8, count: u32, mut out: Vec<Act>) {
+    let total = popcount_u8(all_mask)
+    if count == 0 || total.to_u32() <= count {
+        out.push(.Step(tid))
+        return
+    }
+    let limit: u8 = 1u8 << n
+    for m in 1u8..limit {
+        if (m & (~all_mask)) == 0 && popcount_u8(m).to_u32() == count {
+            out.push(.StepWake { tid, wake_mask: m })
+        }
+    }
+}
+
+fn can_start_lock(m: LockModel, w: World, i: u8) -> bool {
+    if i >= w.n || w.total_locks_left == 0 { return false }
+    let slot = w.threads[i.to_u64()]
+    if slot.locks_left == 0 { return false }
+    if !(slot.state is .Idle { held: .None }) { return false }
+    if m.canonical_start && i > 0 && slot.locks_left == m.locks_per_thread {
+        let prev = w.threads[(i - 1).to_u64()]
+        if prev.locks_left == m.locks_per_thread { return false }
+    }
+    true
+}
+
+fn mode_allowed(m: LockModel, i: u8, is_write: bool) -> bool {
+    match m.mode_mask {
+        .None => true,
+        .Some(mask) => {
+            let want_write = (mask & bit_of(i)) != 0
+            want_write == is_write
+        },
+    }
+}
+
+fn next_world(m: LockModel, w: World, act: Act) -> Option<World> {
+    let n = w
+    match act {
+        .StartRead(i) => {
+            if !can_start_lock(m, n, i) || !mode_allowed(m, i, false) { return .None }
+            start_request(mut n, i, .LockRead, m.fault)
+            .Some(n)
+        },
+        .StartWrite(i) => {
+            if !can_start_lock(m, n, i) || !mode_allowed(m, i, true) { return .None }
+            start_request(mut n, i, .LockWrite, m.fault)
+            .Some(n)
+        },
+        .StartUnlock(i) => {
+            if i >= n.n { return .None }
+            match n.threads[i.to_u64()].state {
+                .Idle { held: .Read } => {
+                    start_request(mut n, i, .UnlockRead, m.fault)
+                    .Some(n)
+                },
+                .Idle { held: .Write } => {
+                    start_request(mut n, i, .UnlockWrite, m.fault)
+                    .Some(n)
+                },
+                _ => .None,
+            }
+        },
+        .Step(i) => {
+            if i >= n.n { return .None }
+            if !step_running(mut n, i, .None, m.fault) { return .None }
+            .Some(n)
+        },
+        .StepWake { tid, wake_mask } => {
+            if tid >= n.n { return .None }
+            if !step_running(mut n, tid, .Some(wake_mask), m.fault) { return .None }
+            .Some(n)
+        },
+        .SpuriousWake(i) => {
+            if !m.allow_spurious || i >= n.n { return .None }
+            let .Sleeping { req, must_wait, .. } = n.threads[i.to_u64()].state else { return .None }
+            apply_answer(mut n, i, req, false, must_wait, false, "woke", m.fault)
+            .Some(n)
+        },
+        .Cancel(i) => {
+            if !m.allow_cancel || i >= n.n { return .None }
+            let .Sleeping { req, must_wait, .. } = n.threads[i.to_u64()].state else { return .None }
+            clear_must_wait_for(mut n, i)
+            apply_answer(mut n, i, req, true, must_wait, false, "cancel", m.fault)
+            .Some(n)
+        },
+    }
+}
+
+impl verify.Named<Act> for LockModel {
+    fn action_name(_m: Self, act: Act) -> str {
+        match act {
+            .StartRead(i) => "T${i + 1}:lock_read",
+            .StartWrite(i) => "T${i + 1}:lock_write",
+            .StartUnlock(i) => "T${i + 1}:unlock",
+            .Step(i) => "T${i + 1}:step",
+            .StepWake { tid, wake_mask } => "T${tid + 1}:wake($wake_mask)",
+            .SpuriousWake(i) => "T${i + 1}:spurious_woke",
+            .Cancel(i) => "T${i + 1}:cancel",
+        }
+    }
+}
+
+impl verify.Model<World, Act> for LockModel {
+    fn init(m: Self, mut out: Vec<World>) {
+        out.push(init_world(m.n, m.locks_per_thread, m.total_locks, m.fault))
+    }
+
+    fn actions(m: Self, w: World, mut out: Vec<Act>) {
+        for i in 0u8..w.n {
+            let slot = w.threads[i.to_u64()]
+            match slot.state {
+                .Idle { held: .None } => {
+                    if can_start_lock(m, w, i) {
+                        if mode_allowed(m, i, false) { out.push(.StartRead(i)) }
+                        if mode_allowed(m, i, true) { out.push(.StartWrite(i)) }
+                    }
+                },
+                .Idle { .. } => {
+                    out.push(.StartUnlock(i))
+                },
+                .Running { pending, .. } => {
+                    match pending {
+                        .Wake { word, count } => {
+                            let all_mask = sleepers_on_word(w, word)
+                            push_wake_subsets(i, all_mask, w.n, count, mut out)
+                        },
+                        _ => {
+                            out.push(.Step(i))
+                        },
+                    }
+                },
+                .Sleeping { .. } => {
+                    if m.allow_spurious { out.push(.SpuriousWake(i)) }
+                    if m.allow_cancel { out.push(.Cancel(i)) }
+                },
+            }
+        }
+    }
+
+    fn step(m: Self, w: World, act: Act) -> Option<World> {
+        next_world(m, w, act)
+    }
+
+    fn check(m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        check_world(w, m.fault, mut broken)
+    }
+}
+
+fn explore(m: LockModel, name: str) -> verify.Proof<Act> {
+    verify.spec<LockModel, World, Act>(m)
+        .try_explore(.{ name: name.clone(), deadlock: false })
+        .verdict
+}
+
+test "codec round-trip for LockState" {
+    verify.property(seed: 42, trials: 1000) { mut t =>
+        let readers = t.pick(7).to_u8()
+        let writer = t.bool()
+        let len = t.pick(7).to_u8()
+        let queue: [Option<solution.Entry>; 6] = [.None, .None, .None, .None, .None, .None]
+        for i in 0u8..len {
+            let code = (t.pick(6) + 1).to_u8()
+            let .Some(tid) = solution.tid_from_code(code) else { return false }
+            let mode: solution.Mode = if t.bool() { .Write } else { .Read }
+            queue[i.to_u64()] = .Some(solution.Entry { tid, mode })
+        }
+        let st = solution.LockState { readers, writer, len, queue }
+        let raw = solution.encode_lock(st)
+        let dec = solution.decode_lock(raw)
+        dec == st && solution.encode_lock(dec) == raw
+    }
+}
+
+test "model 2 threads 3 locks each" {
+    let m = LockModel {
+        n: 2,
+        locks_per_thread: 3,
+        total_locks: 6,
+        fault: .None,
+        allow_spurious: true,
+        allow_cancel: true,
+        canonical_start: false,
+        mode_mask: .None,
+    }
+    let proof = explore(m, "m2_3")
+    proof.assert_proved()
+}
+
+test "model 3 threads 1 lock each" {
+    let m = LockModel {
+        n: 3,
+        locks_per_thread: 1,
+        total_locks: 3,
+        fault: .None,
+        allow_spurious: true,
+        allow_cancel: true,
+        canonical_start: false,
+        mode_mask: .None,
+    }
+    let proof = explore(m, "m3_1")
+    proof.assert_proved()
+}
+
+test "model 3 threads up to 4 locks" {
+    let m = LockModel {
+        n: 3,
+        locks_per_thread: 2,
+        total_locks: 4,
+        fault: .None,
+        allow_spurious: true,
+        allow_cancel: true,
+        canonical_start: false,
+        mode_mask: .None,
+    }
+    let proof = explore(m, "m3_4")
+    proof.assert_proved()
+}
+
+test "model 3 threads up to 5 locks canonical start" {
+    let m = LockModel {
+        n: 3,
+        locks_per_thread: 2,
+        total_locks: 5,
+        fault: .None,
+        allow_spurious: true,
+        allow_cancel: true,
+        canonical_start: true,
+        mode_mask: .None,
+    }
+    let proof = explore(m, "m3_5_canon")
+    proof.assert_proved()
+}
+
+test "model 4 threads all 16 mode combinations canonical start" {
+    for mask in 0u8..16u8 {
+        let m = LockModel {
+            n: 4,
+            locks_per_thread: 1,
+            total_locks: 4,
+            fault: .None,
+            allow_spurious: true,
+            allow_cancel: true,
+            canonical_start: true,
+            mode_mask: .Some(mask),
+        }
+        let proof = explore(m, "m4_1_mask_$mask")
+        proof.assert_proved()
+    }
+}
+
+test "mutation gate: every rule check R1-R6 catches its planted bug" {
+    let base2 = LockModel {
+        n: 2,
+        locks_per_thread: 1,
+        total_locks: 2,
+        fault: .None,
+        allow_spurious: true,
+        allow_cancel: true,
+        canonical_start: false,
+        mode_mask: .None,
+    }
+    let base3 = LockModel {
+        n: 3,
+        locks_per_thread: 1,
+        total_locks: 3,
+        fault: .None,
+        allow_spurious: true,
+        allow_cancel: true,
+        canonical_start: false,
+        mode_mask: .None,
+    }
+    let m_r1 = base2
+    m_r1.fault = .AllowWriteWithRead
+    let m_r2_unlock = base2
+    m_r2_unlock.fault = .SkipUnlockWake
+    let m_r2_swap = base2
+    m_r2_swap.fault = .SwapWaitLoadOrder
+    let m_r3 = base3
+    m_r3.fault = .ReaderBarge
+    let m_r4_wait = base2
+    m_r4_wait.fault = .ReaderWaitsOnRead
+    let m_r4_cancel = base3
+    m_r4_cancel.fault = .SkipCancelWake
+    let m_r5 = base2
+    m_r5.fault = .BusySpin
+    let m_r6 = base2
+    m_r6.fault = .WakeWhenFree
+
+    verify.assert_all_break([
+        verify.breaks("R1 allow write with read", explore(m_r1, "mut_r1"), op: .Some("R1")),
+        verify.breaks("R2 skip unlock wake", explore(m_r2_unlock, "mut_r2_unlock"), op: .Some("R2")),
+        verify.breaks("R2 swap recheck load order", explore(m_r2_swap, "mut_r2_swap"), op: .Some("R2")),
+        verify.breaks("R3 reader barges writer", explore(m_r3, "mut_r3"), op: .Some("R3")),
+        verify.breaks("R4 reader waits on reader", explore(m_r4_wait, "mut_r4_wait"), op: .Some("R4")),
+        verify.breaks("R4 skip wake on cancel", explore(m_r4_cancel, "mut_r4_cancel"), op: .Some("R4")),
+        verify.breaks("R5 busy spin on write", explore(m_r5, "mut_r5"), op: .Some("R5")),
+        verify.breaks("R6 wake when free", explore(m_r6, "mut_r6"), op: .Some("R6")),
+    ])
+}
+
+test "random 6-thread schedules satisfy R1-R6" {
+    verify.property(seed: 20261228, trials: 2000) { mut t =>
+        let m = LockModel {
+            n: 6,
+            locks_per_thread: 40,
+            total_locks: 120,
+            fault: .None,
+            allow_spurious: true,
+            allow_cancel: true,
+            canonical_start: false,
+            mode_mask: .None,
+        }
+        let w = init_world(6, 40, 120, .None)
+        let acts: Vec<Act> = []
+        let broken: Vec<verify.FailureId> = []
+        let steps = 40 + t.pick(120)
+        for _ in 0..steps {
+            broken.clear()
+            check_world(w, .None, mut broken)
+            if !broken.is_empty() { return false }
+            acts.clear()
+            verify.Model.actions(m, w, mut acts)
+            if acts.is_empty() { break }
+            let idx = t.pick(acts.len())
+            let .Some(nw) = next_world(m, w, acts[idx]) else { return false }
+            w = nw
+        }
+        broken.clear()
+        check_world(w, .None, mut broken)
+        broken.is_empty()
+    }
+}
+
+fn act_tid(act: Act) -> u8 {
+    match act {
+        .StartRead(i) => i,
+        .StartWrite(i) => i,
+        .StartUnlock(i) => i,
+        .Step(i) => i,
+        .StepWake { tid, .. } => tid,
+        .SpuriousWake(i) => i,
+        .Cancel(i) => i,
+    }
+}
+
+test "random 6-thread wraparound and paused-thread stress satisfies R1-R6" {
+    verify.property(seed: 9912345, trials: 1500) { mut t =>
+        let m = LockModel {
+            n: 6,
+            locks_per_thread: 40,
+            total_locks: 120,
+            fault: .None,
+            allow_spurious: true,
+            allow_cancel: true,
+            canonical_start: false,
+            mode_mask: .None,
+        }
+        let w = init_world(6, 40, 120, .None)
+        w.mem[1] = 4294967294u32
+        w.mem[2] = 4294967295u32
+        w.mem[3] = 4294967293u32
+        w.mem[4] = 4294967295u32
+        w.mem[5] = 4294967294u32
+        w.mem[6] = 4294967295u32
+        let acts: Vec<Act> = []
+        let filtered: Vec<Act> = []
+        let broken: Vec<verify.FailureId> = []
+        let paused: Option<u8> = .None
+        let pause_left: u8 = 0
+        let steps = 60 + t.pick(140)
+        for _ in 0..steps {
+            broken.clear()
+            check_world(w, .None, mut broken)
+            if !broken.is_empty() { return false }
+            if pause_left == 0 {
+                if t.pick(4) == 0 {
+                    paused = .Some(t.pick(6).to_u8())
+                    pause_left = (5 + t.pick(20)).to_u8()
+                } else {
+                    paused = .None
+                }
+            } else {
+                pause_left -= 1
+            }
+            acts.clear()
+            verify.Model.actions(m, w, mut acts)
+            if acts.is_empty() { break }
+            filtered.clear()
+            if paused is .Some(pt) {
+                for j in 0..acts.len() {
+                    if act_tid(acts[j]) != pt {
+                        filtered.push(acts[j])
+                    }
+                }
+            }
+            let chosen = if !filtered.is_empty() {
+                filtered[t.pick(filtered.len())]
+            } else {
+                acts[t.pick(acts.len())]
+            }
+            let .Some(nw) = next_world(m, w, chosen) else { return false }
+            w = nw
+        }
+        broken.clear()
+        check_world(w, .None, mut broken)
+        broken.is_empty()
+    }
+}

@@ -15,7 +15,7 @@ Both get the same task, the same [rules](arms/RULES.md), a working toy example, 
 
 Haiku 5.5, Sonnet 5.6 and Opus 5.6 run in Claude Code, Gemini 4 Neon and Gemini Helium in the Antigravity CLI, and GPT-6.3 Astra in Codex. The thinking levels are in [bench/plan.json](bench/plan.json).
 
-Each agent works alone in a sandbox without network, with 2.5 GB of memory and 75 minutes. I throw a run away and repeat it if the agent used the web, saw this repository, or was answered by another model than the one I asked for. I also repeat it if my laptop ran low on memory and I had to stop one of its programs. After two such repeats, the third run counts.
+Each agent works alone in a sandbox without network, with 2.5 GB of memory and 75 minutes. I throw a run away and repeat it if the agent used the web, saw this repository, or was answered by another model than the one I asked for. I also repeat it if my laptop ran low on memory and I had to stop one of its programs. After two such repeats, the third run counts. A run that was cut off by a restart of the laptop starts again from zero.
 
 The hard tasks run on every model. The well-known ones turned out to be too easy to tell models apart, so only the cheapest models run them.
 

@@ -1,0 +1,30 @@
+{
+ "agent": {
+  "cost": null,
+  "ended": "success",
+  "tokens": {
+   "cached": 4874800,
+   "input": 5092717,
+   "output": 183051
+  },
+  "turns": 44,
+  "words": "Waiting for the exhaustive model checks to complete.\nWaiting for the full test suite run to finish.\nWaiting for the full test suite run to complete.\nWaiting for the full test suite run to finish.\nImplemented and verified the wait-free persistent FIFO queue in [solution.blood](file:///home/user/.cache/verify-bench/runs/neon-high-pqueue-blood-1/work/solution.blood), with full exhaustive model checks, mutation gates, and random tests in [solution_tests.blood](file:///home/user/.cache/verify-bench/runs/neon-high-pqueue-blood-1/work/solution_tests.blood) and claims in [CLAIM.json](file:///home/user/.cache/verify-bench/runs/neon-high-pqueue-blood-1/work/CLAIM.json).\n\n### Design\n- **Persistent log layout:** Word `0` stores the durable high-water length `SAVED_LEN`; words `1..1023` store a write-once append-only operation log (`tid`: 6 bits, `seq`: 6 bits $\\ge 1$, `val`: 20 bits where `0` = `take` and `1..1000000` = `put`).\n- **Persist-before-advance helping:** A thread only writes `LOG[s]` after observing `SAVED_LEN == s`, and `SAVED_LEN` only advances from `s` to `s + 1` after `LOG[s]` is non-zero and `save LOG[s]` completes. Any thread encountering a non-zero `LOG[s]` helps persist it and advance `SAVED_LEN`, preventing holes across crashes and guaranteeing wait-freedom with at most 3 `save`s per solo `put`/`take`.\n- **Constant-space replay:** `start` catches up and saves `SAVED_LEN`, then replays `LOG[0..scan_end)` in two passes using `O(1)` state inside `Machine` to compute `ready <k> <r>`. `take` uses the same two-pass replay over `LOG[0..my_pos)` (at most ~329 steps at 160 ops, and at most ~963 steps for worst-case `start`).\n\n### Verification\n- **Exhaustive `Proved` models (R1\u2013R5):**\n  - 2 threads, 4 ops (up to 2 `put`s, 2 `take`s), 1 power loss\n  - 2 threads, 3 ops, 2 consecutive power losses (including crashes during `start`)\n  - 3 threads, 2 ops, 1 power loss\n  - 3 threads, 3 ops, 0 power losses\n- **Mutation gates (`verify.assert_all_break`):** All 6 planted bugs (`break_r1_fifo_swap`, `break_r2_drop_log_save`, `break_r3_lying_count`, `break_r3_lying_result`, `break_r4_spin_no_help`, `break_r5_excess_saves`) are caught by their respective rule checks (`R1`\u2013`R5`).\n- **Random & boundary tests:** 3000 randomized concurrent crash trials (1000 0-based tids, 1000 1-based tids, 1000 long high-load schedules up to 4\u00d740 ops) driving `solution.answer` and checked with `verify.Spec.try_linearizable`, plus 160-op worst-case and 4-thread paused-thread unit tests and end-to-end `./solution.bin` subprocess runs.\n- `./check.sh` passes cleanly (`blood check`, `blood lint` with 0 findings, `blood test --release` 10/10 passed, `blood build -o ./solution.bin`, and `claim.py`).\n"
+ },
+ "arm": "blood",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "ok: check\nok: 0 lint findings\nok listed=0 picked=10 executed=10 passed=10 failed=0 skipped=0 refused=0\nok: built app.main -> ./solution.bin\ncheck: everything passed\n"
+ },
+ "effort": "high",
+ "ended_at": 1798480153,
+ "exit": 0,
+ "full_name": "gemini-4-neon",
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "neon",
+ "rep": 1,
+ "seconds": 1083,
+ "task": "pqueue",
+ "timed_out": false
+}
