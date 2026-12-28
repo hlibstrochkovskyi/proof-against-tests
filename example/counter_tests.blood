@@ -1,0 +1,98 @@
+namespace counter_tests
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Thread { A, B }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Stage { Start, Read, Done }
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Local { stage: Stage, saw: u8 }
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct World { counter: u8, a: Local, b: Local }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Act { Read(Thread), Write(Thread), Add(Thread) }
+
+@derive(Copy)
+pub struct Counter { atomic: bool }
+
+fn name(t: Thread) -> str { match t { .A => "A", .B => "B" } }
+
+fn next(m: Counter, w: World, act: Act) -> Option<World> {
+    let n = w
+    let who = match act { .Read(t) => t, .Write(t) => t, .Add(t) => t }
+    let me = match who { .A => w.a, .B => w.b }
+    match act {
+        .Read(_) => {
+            if m.atomic || me.stage != .Start { return .None }
+            me = Local { stage: .Read, saw: w.counter }
+        },
+        .Write(_) => {
+            if me.stage != .Read { return .None }
+            n.counter = me.saw + 1
+            me = Local { stage: .Done, saw: 0 }
+        },
+        .Add(_) => {
+            if !m.atomic || me.stage != .Start { return .None }
+            n.counter = w.counter + 1
+            me = Local { stage: .Done, saw: 0 }
+        },
+    }
+    match who { .A => { n.a = me }, .B => { n.b = me } }
+    .Some(n)
+}
+
+impl verify.Named<Act> for Counter {
+    fn action_name(_m: Self, act: Act) -> str {
+        match act { .Read(t) => "${name(t)} reads the counter", .Write(t) => "${name(t)} writes back what it read, plus 1", .Add(t) => "${name(t)} adds 1" }
+    }
+}
+
+impl verify.Model<World, Act> for Counter {
+    fn init(_m: Self, mut out: Vec<World>) {
+        let fresh = Local { stage: .Start, saw: 0 }
+        out.push(World { counter: 0, a: fresh, b: fresh })
+    }
+    fn actions(m: Self, w: World, mut out: Vec<Act>) {
+        let all: [Act; 6] = [.Read(.A), .Read(.B), .Write(.A), .Write(.B), .Add(.A), .Add(.B)]
+        for i in 0..6 { if next(m, w, all[i]) is .Some(_) { out.push(all[i]) } }
+    }
+    fn step(m: Self, w: World, act: Act) -> Option<World> { next(m, w, act) }
+    fn check(_m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        if w.a.stage == .Done && w.b.stage == .Done && w.counter != 2 {
+            broken.push(verify.FailureId.invariant("both adds count", verify.FailureKind.Custom("an add was lost")))
+        }
+    }
+}
+
+fn explore(m: Counter) -> verify.Proof<Act> {
+    verify.spec<Counter, World, Act>(m).try_explore(.{ name: "counter", deadlock: false }).verdict
+}
+
+fn tell(m: Counter, proof: verify.Proof<Act>) -> str {
+    match proof {
+        .Proved { stats: .Graph { states, .. } } => "PROVED in all $states states",
+        .Violated { id, witness: .Trace { steps, .. }, .. } => {
+            let out = "VIOLATED ${id.text()}"
+            for i in 0..steps.len() { out.push("\n    ${i + 1}. ${verify.Named.action_name(m, steps[i])}") }
+            out
+        },
+        _ => "NO VERDICT",
+    }
+}
+
+test "read, then write: this one breaks" {
+    let m = Counter { atomic: false }
+    let proof = explore(m)
+    let _ = dbg(tell(m, proof))
+    proof.assert_proved()
+}
+
+test "add in one step" {
+    let m = Counter { atomic: true }
+    let proof = explore(m)
+    let _ = dbg(tell(m, proof))
+    proof.assert_proved()
+}
