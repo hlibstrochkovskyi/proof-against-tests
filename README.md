@@ -15,20 +15,20 @@ To find out, six models write the same hard programs twice: once in Rust with te
 
 Two threads add 1 to the same counter. Each one reads the counter, then writes back what it read plus 1. The counter should end at 2.
 
-This can happen in six orders:
+This can happen in six orders. Say your test happens to run the first and the last one:
 
-| Step 1 | Step 2 | Step 3 | Step 4 | Counter |
-|---|---|---|---|---|
-| A reads 0 | A writes 1 | B reads 1 | B writes 2 | 2 ✓ |
-| A reads 0 | B reads 0 | A writes 1 | B writes 1 | **1 ✗** |
-| A reads 0 | B reads 0 | B writes 1 | A writes 1 | **1 ✗** |
-| B reads 0 | A reads 0 | A writes 1 | B writes 1 | **1 ✗** |
-| B reads 0 | A reads 0 | B writes 1 | A writes 1 | **1 ✗** |
-| B reads 0 | B writes 1 | A reads 1 | A writes 2 | 2 ✓ |
+| Order | Counter | Test | Proof |
+|---|:---:|:---:|:---:|
+| A reads, A writes, B reads, B writes | 2 | ✓ | ✓ |
+| A reads, B reads, A writes, B writes | **1** | never ran | **✗** |
+| A reads, B reads, B writes, A writes | **1** | never ran | **✗** |
+| B reads, A reads, A writes, B writes | **1** | never ran | **✗** |
+| B reads, A reads, B writes, A writes | **1** | never ran | **✗** |
+| B reads, B writes, A reads, A writes | 2 | ✓ | ✓ |
 
-**A test** sees one row each time it runs. If that's always the first or the last one, the test passes and the bug ships.
+**The test passes, and the bug ships.** It could run a thousand times and still miss the four bad orders.
 
-**A proof** goes through every row. Blood finds the bug and shows how to get there:
+**The proof goes through every row.** Blood finds the bug and shows how to get there:
 
 ```text
 VIOLATED both adds count: an add was lost
@@ -38,7 +38,7 @@ VIOLATED both adds count: an add was lost
     4. B writes back what it read, plus 1
 ```
 
-Let each thread add in a single step instead, and Blood answers `PROVED in all 4 states`. You can run this yourself, it's in [example](example/counter_tests.blood).
+Let each thread add in a single step instead, and Blood answers `PROVED in all 4 states`. To try it yourself, run `blood test` in the [example](example) folder.
 
 With six orders you can check by eye. Three threads with ten steps each have over 5 trillion. Tests see a tiny part of those. A proof can often still cover them all, because many orders lead to the same state.
 
