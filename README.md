@@ -38,7 +38,7 @@ VIOLATED both adds count: an add was lost
     4. B writes back what it read, plus 1
 ```
 
-Let each thread add in a single step instead, and Blood answers `PROVED in all 4 states`. To try it yourself, run `blood test` in the [example](example) folder.
+Let each thread add in a single step instead, and Blood answers `PROVED in all 4 states`. To try it yourself, run `blood test --show-output` in the [example](example) folder.
 
 With six orders you can check by eye. Three threads with ten steps each have over 5 trillion. Tests see a tiny part of those. A proof can often still cover them all, because many orders lead to the same state.
 
