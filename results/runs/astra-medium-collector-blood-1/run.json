@@ -1,0 +1,30 @@
+{
+ "agent": {
+  "cost": null,
+  "ended": "success",
+  "tokens": {
+   "cached": 1619711,
+   "input": 1662890,
+   "output": 12945
+  },
+  "turns": 42,
+  "words": "Implemented the concurrent garbage collector in `solution.blood`, with verification in `world_tests.blood` and proof bounds in `CLAIM.json`.\n\n**`./check.sh` passed.** All 11 tests passed, including exhaustive checks across 625 heap graphs, 1,500 randomized schedules, and planted faults for every rule.\n\nAll five rules received `Proved` verdicts within the documented bounds. The build succeeded with two non-blocking lint advisories about struct sizes."
+ },
+ "arm": "blood",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "ok: check\nsolution.blood:100:1: advice lint[large_copy_struct] (solution.Collector): `@derive(Copy)` struct `solution.Collector` is 80 bytes (limit 64 bytes) | fix: remove `Copy` from `@derive(...)` so values move instead of copying implicitly (parameters borrow by default), or allow `large_copy_struct` in blood-lint.json\nworld_tests.blood:23:1: advice lint[large_copy_struct] (world_tests.World): `@derive(Copy)` struct `world_tests.World` is 424 bytes (limit 64 bytes) | fix: remove `Copy` from `@derive(...)` so values move instead of copying implicitly (parameters borrow by default), or allow `large_copy_struct` in blood-lint.json\nok listed=0 picked=11 executed=11 passed=11 failed=0 skipped=0 refused=0\nok: built app.main -> ./solution.bin\ncheck: everything passed\n"
+ },
+ "effort": "medium",
+ "ended_at": 1798481776,
+ "exit": 0,
+ "full_name": "gpt-6.3-astra",
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "astra",
+ "rep": 1,
+ "seconds": 409,
+ "task": "collector",
+ "timed_out": false
+}

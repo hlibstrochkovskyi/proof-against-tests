@@ -1,0 +1,658 @@
+namespace solution
+
+@derive(Copy, Eq, Hash)
+priv enum Fault { Clean, LoseRoots, PinAll, WrongWrite, MissWrite, BadRead, SpinApp, SpinGc, EndlessPause }
+
+@derive(Copy, Eq, Hash)
+priv enum Violation { Safe, Lifetime, Deadline, Fields, AppBudget, GcBudget }
+
+@derive(Copy, Eq, Hash)
+priv enum Effect { None, Wrote, Saw(u8) }
+
+@derive(Copy, Eq, Hash)
+priv enum Call {
+    Idle
+    Busy { request: Request, steps: u8, effect: Effect, values: u32 }
+}
+
+@derive(Copy, Eq, Hash)
+priv struct Worker {
+    code: App
+    roots: u32 = 2
+    call: Call = .Idle
+    completed: u16 = 0
+}
+
+@derive(Copy, Eq, Hash)
+priv enum Cycle {
+    Ready
+    Running { steps: u16, uninterrupted: u16, garbage: u32 }
+}
+
+@derive(Eq, Hash)
+priv struct World {
+    workers: [Worker; 4]
+    gc: Collector
+    cycle: Cycle = .Ready
+    rounds: u16 = 0
+    due: u32 = 0
+    owed: u32 = 0
+    words: [u32; 21]
+    heap: [u8; 32]
+    allocated: u32 = 2
+    violation: Violation = .Safe
+}
+
+priv fn worker(i: u8) -> Worker { Worker { code: App.start(Thread { id: i }) } }
+
+priv fn initial(apps: u8, limit: u8) -> World {
+    World {
+        workers: [worker(0), worker(1), worker(2), worker(3)],
+        gc: Collector.start(apps, limit),
+        words: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        heap: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+               0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    }
+}
+
+priv fn mask(id: u8) -> u32 {
+    let one: u32 = 1
+    one << id
+}
+
+priv fn except(bits: u32, removed: u32) -> u32 { bits ^ (bits & removed) }
+
+priv fn location(s: Slot) -> u64 {
+    let base = (s.owner.id.to_u64() - 1) * 2
+    if s.field is .Left { base } else { base + 1 }
+}
+
+priv fn reachable(w: World) -> u32 {
+    let found: u32 = 2
+    for a in w.workers {
+        found |= a.roots
+        if a.call is .Busy { effect: .Saw(id), .. } { found |= mask(id) }
+    }
+    for _ in 0..w.gc.limit.to_u64() {
+        let before = found
+        for i in 0..w.gc.limit.to_u64() {
+            if (found & mask(i.to_u8() + 1)) == 0 { continue }
+            found |= mask(w.heap[2 * i]) | mask(w.heap[2 * i + 1])
+        }
+        if before == found { break }
+    }
+    except(found, 1)
+}
+
+priv fn check_free(mut w: World, o: Object) {
+    let b = mask(o.id)
+    if (w.allocated & b) == 0 || (reachable(w) & b) != 0 {
+        w.violation = .Lifetime
+        return
+    }
+    w.allocated = except(w.allocated, b)
+    w.due = except(w.due, b)
+    if w.cycle is .Running { steps, uninterrupted, garbage } {
+        w.cycle = .Running { steps, uninterrupted, garbage: except(garbage, b) }
+    }
+    let base = (o.id.to_u64() - 1) * 2
+    w.heap[base] = 0
+    w.heap[base + 1] = 0
+}
+
+priv fn check_result(a: Worker, request: Request, reply: Reply, effect: Effect, values: u32) -> Violation {
+    match request {
+        .Read(_) => {
+            let id: u8 = match reply { .Value(o) => o.id, .Null => 0, .Unit => { return .Fields } }
+            if (values & mask(id)) == 0 || effect != .Saw(id) { return .Fields }
+        },
+        .New => {
+            let .Value(o) = reply else { return .Lifetime }
+            if o.id == 0 || effect != .Saw(o.id) || (a.roots & mask(o.id)) != 0 { return .Lifetime }
+        },
+        .Write(_, _) => { if reply != .Unit || effect != .Wrote { return .Fields } },
+        .Drop(_) | .Rest => { if reply != .Unit || effect != .None { return .Fields } },
+    }
+    .Safe
+}
+
+priv fn record_write(mut w: World, slot: Slot, value: u8) {
+    w.heap[location(slot)] = value
+    for reader in mut w.workers {
+        if reader.call is .Busy { request: .Read(s), steps, effect, values } && s == slot {
+            reader.call = .Busy { request: .Read(s), steps, effect, values: values | mask(value) }
+        }
+    }
+}
+
+priv fn start_call(mut w: World, i: u64, request: Request) {
+    let values = match request {
+        .Read(s) => mask(w.heap[location(s)]),
+        _ => 0,
+    }
+    w.workers[i].call = .Busy { request, steps: 0, effect: .None, values }
+    w.workers[i].code.begin(request)
+}
+
+priv fn app_step(mut w: World, i: u64, choice: u8, fault: Fault) {
+    w.owed = except(w.owed, mask(i.to_u8()))
+    let a = w.workers[i]
+    let .Busy { request, steps, effect, values } = a.call else { return }
+    if steps >= 40 { w.violation = .AppBudget; return }
+    let op = match a.code.operation() {
+        .Done(.Null) if fault == .BadRead => Op.Done(.Value(ROOT)),
+        .Put(_, _) if fault == .MissWrite => Op.Done(.Unit),
+        _ if fault == .SpinApp => Op.Load(.Mail(Thread { id: i.to_u8() })),
+        other => other,
+    }
+    let next = effect
+    let seen: u32 = 0
+    match op {
+        .Done(reply) => {
+            w.violation = check_result(a, request, reply, effect, values)
+            if reply is .Value(o) && o.id != 0 { w.workers[i].roots |= mask(o.id) }
+            if request is .Drop(o) { w.workers[i].roots = except(a.roots, mask(o.id)) }
+            w.workers[i].call = .Idle
+            if request != .Rest { w.workers[i].completed += 1 }
+            return
+        },
+        .Get(s) => {
+            if request != .Read(s) || (w.allocated & mask(s.owner.id)) == 0 {
+                w.violation = .Fields
+                return
+            }
+            let v = w.heap[location(s)]
+            if v != 0 && (w.allocated & mask(v)) == 0 { w.violation = .Lifetime; return }
+            next = .Saw(v)
+            seen = v.to_u32()
+        },
+        .Take => {
+            if request != .New || choice < 2 || choice > w.gc.limit || (w.allocated & mask(choice)) != 0 {
+                w.violation = .Lifetime
+                return
+            }
+            w.allocated |= mask(choice)
+            next = .Saw(choice)
+            seen = choice.to_u32()
+        },
+        .Put(s, v) => {
+            let actual: Option<Object> = if fault != .WrongWrite { v } else if v is .None { .Some(ROOT) } else { .None }
+            if request != .Write(s, actual) || effect != .None {
+                w.violation = .Fields
+                return
+            }
+            record_write(mut w, s, encode(actual))
+            next = .Wrote
+        },
+        .Load(word) => { seen = w.words[word.index()] },
+        .Store(word, v) => {
+            let value = if word is .Mail(_) && fault == .LoseRoots { 1 }
+                else if word is .Mail(_) && fault == .PinAll { mask(w.gc.limit) - 1 }
+                else { v }
+            w.words[word.index()] = value
+        },
+        .Free(_) | .Pause => { w.violation = .AppBudget; return },
+    }
+    if fault != .SpinApp { w.workers[i].code.resume(seen) }
+    w.workers[i].call = .Busy { request, steps: steps + 1, effect: next, values }
+}
+
+priv fn gc_step(mut w: World, fault: Fault) {
+    if w.cycle is .Ready {
+        let garbage = except(w.allocated, reachable(w))
+        w.cycle = .Running { steps: 0, uninterrupted: 0, garbage }
+        w.gc.begin()
+    }
+    let .Running { steps, uninterrupted, garbage } = w.cycle else { return }
+    let op = match fault {
+        .SpinGc => Op.Load(.Mail(Thread { id: 0 })),
+        .EndlessPause => Op.Pause,
+        _ => w.gc.operation(),
+    }
+    if steps >= 4000 || (uninterrupted >= 1500 && op != .Pause) { w.violation = .GcBudget; return }
+    w.cycle = .Running { steps: steps + 1, uninterrupted: if op == .Pause { 0 } else { uninterrupted + 1 }, garbage }
+    let seen: u32 = 0
+    match op {
+        .Get(s) => {
+            if (w.allocated & mask(s.owner.id)) == 0 { w.violation = .Lifetime; return }
+            seen = w.heap[location(s)].to_u32()
+        },
+        .Load(word) => { seen = w.words[word.index()] },
+        .Store(word, v) => { w.words[word.index()] = v },
+        .Pause => { w.owed = mask(w.gc.apps) - 1 },
+        .Free(o) => check_free(mut w, o),
+        .Done(.Unit) => {
+            if w.due != 0 { w.violation = .Deadline }
+            w.due = garbage
+            w.rounds += 1
+            w.cycle = .Ready
+            return
+        },
+        _ => { w.violation = .Fields; return },
+    }
+    if fault != .SpinGc && fault != .EndlessPause { w.gc.resume(seen) }
+}
+
+test "model can step the real code" {
+    let w = initial(1, 4)
+    start_call(mut w, 0, .New)
+    app_step(mut w, 0, 2, .Clean)
+    gc_step(mut w, .Clean)
+    assert w.violation == .Safe
+    assert w.allocated == 6
+}
+
+priv fn slot(id: u8, field: Field) -> Slot { Slot { owner: Object { id }, field } }
+
+priv fn run_call(mut w: World, i: u64, req: Request, choice: u8) {
+    start_call(mut w, i, req)
+    while w.workers[i].call != .Idle && w.violation == .Safe {
+        app_step(mut w, i, choice, .Clean)
+    }
+}
+
+priv fn quiet_collection(mut w: World) {
+    let before = w.rounds
+    while w.rounds == before && w.violation == .Safe {
+        if w.owed == 0 { gc_step(mut w, .Clean) }
+        else {
+            for i in 0..w.gc.apps.to_u64() { run_call(mut w, i, .Rest, 0) }
+        }
+    }
+}
+
+priv fn cycle_heap(mut w: World) {
+    let two = Object { id: 2 }
+    let three = Object { id: 3 }
+    run_call(mut w, 0, .New, 2)
+    run_call(mut w, 0, .New, 3)
+    run_call(mut w, 0, .Write(slot(1, .Left), .Some(two)), 0)
+    run_call(mut w, 0, .Write(slot(2, .Right), .Some(three)), 0)
+    run_call(mut w, 0, .Write(slot(3, .Left), .Some(two)), 0)
+    run_call(mut w, 0, .Drop(two), 0)
+    run_call(mut w, 0, .Drop(three), 0)
+    quiet_collection(mut w)
+    w.rounds = 0
+    w.workers[0].completed = 0
+}
+
+@derive(Copy, Eq)
+priv enum Graph { Linked, Isolated }
+
+@derive(Copy, Eq)
+priv enum Workload { General, Peers(Graph, Request), Full, Handoff, Reuse(u8, u8), Held, Detached }
+
+@derive(Copy)
+priv struct Schedule {
+    workload: Workload
+    calls: u8
+    rounds: u8
+    fault: Fault = .Clean
+}
+
+@derive(Copy, Eq)
+priv enum Turn { Start(u8, Request, u8), Resume(u8), Collector }
+
+priv fn choices(w: World, i: u8, mut out: Vec<Turn>) {
+    let roots = w.workers[i.to_u64()].roots
+    for id in 1..=w.gc.limit.to_u64() {
+        let o = Object { id: id.to_u8() }
+        if (w.allocated & mask(o.id)) == 0 { out.push(.Start(i, .New, o.id)) }
+        if (roots & mask(o.id)) == 0 { continue }
+        if o.id != 1 { out.push(.Start(i, .Drop(o), 0)) }
+        let fields: [Field; 2] = [.Left, .Right]
+        for f in fields {
+            let s = Slot { owner: o, field: f }
+            out.push(.Start(i, .Read(s), 0))
+            for v in 0..=w.gc.limit.to_u64() {
+                if v == 0 || (roots & mask(v.to_u8())) != 0 {
+                    out.push(.Start(i, .Write(s, link(v.to_u8())), 0))
+                }
+            }
+        }
+    }
+}
+
+priv fn script(m: Schedule, w: World, i: u8, mut out: Vec<Turn>) {
+    let a = w.workers[i.to_u64()]
+    let left = slot(1, .Left)
+    let right = slot(1, .Right)
+    let nil: Option<Object> = .None
+    let two = Object { id: 2 }
+    match m.workload {
+        .General => choices(w, i, mut out),
+        .Peers(_, req) => {
+            if i != 0 { choices(w, i, mut out) }
+            else if req != .New { out.push(.Start(i, req, 0)) }
+            else if (w.allocated & mask(4)) == 0 { out.push(.Start(i, req, 4)) }
+        },
+        .Handoff => {
+            if i == 0 {
+                if a.completed == 0 { out.push(.Start(i, .Read(left), 0)) }
+                else if (a.roots & mask(2)) != 0 {
+                    if a.completed == 1 { out.push(.Start(i, .Write(right, .Some(two)), 0)) }
+                    else { out.push(.Start(i, .Drop(two), 0)) }
+                }
+            } else {
+                if a.completed == 0 { out.push(.Start(i, .Write(left, nil), 0)) }
+                else if a.completed == 1 { out.push(.Start(i, .Read(right), 0)) }
+                else { out.push(.Start(i, .Write(right, nil), 0)) }
+            }
+        },
+        .Reuse(first, second) => {
+            if a.completed == 0 {
+                let id = if i == 0 { first } else { second }
+                if (w.allocated & mask(id)) == 0 { out.push(.Start(i, .New, id)) }
+            } else {
+                for id in 2..=4 {
+                    if (a.roots & mask(id.to_u8())) != 0 {
+                        let o = Object { id: id.to_u8() }
+                        if a.completed == 1 { out.push(.Start(i, .Write(slot(1, if i == 0 { .Left } else { .Right }), .Some(o)), 0)) }
+                        else { out.push(.Start(i, .Drop(o), 0)) }
+                    }
+                }
+            }
+        },
+        .Full | .Held | .Detached => {},
+    }
+}
+
+impl verify.Named<Turn> for Schedule {
+    fn action_name(_m: Self, act: Turn) -> str {
+        match act {
+            .Collector => "GC",
+            .Resume(i) => "app $i",
+            .Start(i, req, v) => {
+                let name = match req {
+                    .Read(s) => "read ${field_text(s)}",
+                    .Write(s, o) => "write ${field_text(s)} ${encode(o)}",
+                    .Rest => "rest",
+                    .Drop(o) => "drop ${o.id}",
+                    .New => "new $v",
+                }
+                "app $i $name"
+            },
+        }
+    }
+}
+
+impl verify.Model<World, Turn> for Schedule {
+    fn init(m: Self, mut out: Vec<World>) {
+        let apps: u8 = match m.workload {
+            .Handoff | .Peers(_, _) | .Reuse(_, _) => 2,
+            .Full => 4,
+            _ => 1,
+        }
+        let w = initial(apps, if m.workload == .Full { 16 } else { 4 })
+        match m.workload {
+            .Handoff => cycle_heap(mut w),
+            .Peers(graph, _) => shared_heap(mut w, graph),
+            .Full => {
+                fill_chain(mut w)
+                w.rounds = 0
+            },
+            .Reuse(_, _) | .Detached | .Held => {
+                run_call(mut w, 0, .New, 2)
+                if m.workload != .Held { run_call(mut w, 0, .Drop(Object { id: 2 }), 0) }
+                if m.workload is .Reuse(_, _) { quiet_collection(mut w); w.rounds = 0 }
+                w.workers[0].completed = 0
+            },
+            .General => {},
+        }
+        out.push(move w)
+    }
+
+    fn actions(m: Self, w: World, mut out: Vec<Turn>) {
+        if w.rounds < m.rounds && w.owed == 0 { out.push(.Collector) }
+        for j in 0..w.gc.apps.to_u64() {
+            let i = j.to_u8()
+            let a = w.workers[j]
+            if a.call != .Idle { out.push(.Resume(i)); continue }
+            if a.completed < m.calls { script(m, w, i, mut out) }
+            if (w.owed & mask(i)) != 0 || w.words[j] == REPORT_REQUESTED {
+                out.push(.Start(i, .Rest, 0))
+            }
+        }
+    }
+
+    fn step(m: Self, w: World, act: Turn) -> Option<World> {
+        let n = w.clone()
+        match act {
+            .Collector => gc_step(mut n, m.fault),
+            .Resume(i) => app_step(mut n, i.to_u64(), 0, m.fault),
+            .Start(i, request, choice) => {
+                start_call(mut n, i.to_u64(), request)
+                app_step(mut n, i.to_u64(), choice, m.fault)
+            },
+        }
+        .Some(move n)
+    }
+
+    fn check(_m: Self, w: World, mut out: Vec<verify.FailureId>) {
+        match w.violation {
+            .Safe => {},
+            .Lifetime => out.push(verify.FailureId.invariant("R1", .Custom("unsafe reclamation"))),
+            .Deadline => out.push(verify.FailureId.invariant("R2", .Custom("overdue garbage"))),
+            .Fields => out.push(verify.FailureId.invariant("R3", .Custom("field semantics"))),
+            .AppBudget => out.push(verify.FailureId.invariant("R4", .Custom("app step limit"))),
+            .GcBudget => out.push(verify.FailureId.invariant("R5", .Custom("collection step limit"))),
+        }
+    }
+}
+
+priv fn explore(m: Schedule) -> verify.Proof<Turn> {
+    verify.spec<Schedule, World, Turn>(m).try_explore(.{ name: "gc", max_states: .Some(1100000) }).verdict
+}
+
+priv fn prove(m: Schedule) needs { std.test.Asserts, std.sys.Stdio } {
+    let proof = explore(m)
+    match proof {
+        .Proved { stats: .Graph { states, edges, depth, .. } } => {
+            std.sys.Stdio.eprintln("Proved $states states, $edges edges, depth $depth")
+        },
+        .Violated { id, witness: .Trace { steps, .. }, .. } => {
+            std.sys.Stdio.eprintln(id.text())
+            for act in steps { std.sys.Stdio.eprintln(verify.Named.action_name(m, act)) }
+        },
+        _ => {},
+    }
+    proof.assert_proved()
+}
+
+priv fn shared_heap(mut w: World, graph: Graph) {
+    cycle_heap(mut w)
+    for i in 0..2 {
+        run_call(mut w, i, .Read(slot(1, .Left)), 0)
+    }
+    if graph == .Isolated {
+        run_call(mut w, 1, .Read(slot(2, .Right)), 0)
+        run_call(mut w, 1, .Drop(Object { id: 2 }), 0)
+        run_call(mut w, 0, .Write(slot(1, .Left), .None), 0)
+        quiet_collection(mut w)
+        w.rounds = 0
+    }
+    w.workers[0].completed = 0
+    w.workers[1].completed = 0
+}
+
+@timeout(ms: 180000)
+test "exhaustive schedules" {
+    provide { std.sys.Host } {
+        prove(Schedule { workload: .Full, calls: 0, rounds: 2 })
+        let graphs: [Graph; 2] = [.Linked, .Isolated]
+        for graph in graphs {
+            let w = initial(2, 4)
+            shared_heap(mut w, graph)
+            let firsts: Vec<Turn> = []
+            choices(w, 0, mut firsts)
+            for act in firsts {
+                if act is .Start(_, req, _) { prove(Schedule { workload: .Peers(graph, req), calls: 1, rounds: 3 }) }
+            }
+        }
+        prove(Schedule { workload: .General, calls: 3, rounds: 2 })
+        prove(Schedule { workload: .Handoff, calls: 3, rounds: 3 })
+        for first in 2..=4 {
+            for second in 2..=4 {
+                if first != second {
+                    prove(Schedule { workload: .Reuse(first.to_u8(), second.to_u8()), calls: 3, rounds: 2 })
+                }
+            }
+        }
+    }
+}
+
+test "planted defects are caught by their own invariants" {
+    verify.assert_all_break([
+        verify.breaks("lose roots", explore(Schedule { workload: .Held, calls: 0, rounds: 1, fault: .LoseRoots }), op: .Some("R1")),
+        verify.breaks("pin forever", explore(Schedule { workload: .Detached, calls: 0, rounds: 2, fault: .PinAll }), op: .Some("R2")),
+        verify.breaks("wrong value", explore(Schedule { workload: .General, calls: 1, rounds: 0, fault: .WrongWrite }), op: .Some("R3")),
+        verify.breaks("lost write", explore(Schedule { workload: .General, calls: 1, rounds: 0, fault: .MissWrite }), op: .Some("R3")),
+        verify.breaks("fabricated read", explore(Schedule { workload: .General, calls: 1, rounds: 0, fault: .BadRead }), op: .Some("R3")),
+        verify.breaks("app spins", explore(Schedule { workload: .General, calls: 1, rounds: 0, fault: .SpinApp }), op: .Some("R4")),
+        verify.breaks("busy collector", explore(Schedule { workload: .General, calls: 0, rounds: 1, fault: .SpinGc }), op: .Some("R5")),
+        verify.breaks("collector stalls", explore(Schedule { workload: .General, calls: 0, rounds: 1, fault: .EndlessPause }), op: .Some("R5")),
+    ])
+}
+
+priv fn count_ids(ids: u32) -> u64 {
+    let count: u64 = 0
+    let bits = ids
+    while bits != 0 {
+        count += 1
+        bits &= bits - 1
+    }
+    count
+}
+
+priv fn pick_id(mut tape: std.Tape, ids: u32) -> Object {
+    let rank = tape.pick(count_ids(ids))
+    for j in 0..=16 {
+        let id = j.to_u8()
+        if (ids & mask(id)) == 0 { continue }
+        if rank == 0 { return Object { id } }
+        rank -= 1
+    }
+    Object { id: 0 }
+}
+
+priv fn random_turn(mut w: World, i: u64, mut tape: std.Tape) {
+    let choice: u8 = 0
+    if w.workers[i].call == .Idle {
+        let held = w.workers[i].roots
+        let capacity = count_ids(held) < 6
+        let free = except(mask(w.gc.limit + 1) - 2, w.allocated)
+        let roll = tape.pick(16)
+        let next: Request = .Rest
+        if roll < 4 && capacity && free != 0 {
+            choice = pick_id(mut tape, free).id
+            next = .New
+        } else if roll < 7 && held != 2 {
+            next = .Drop(pick_id(mut tape, except(held, 2)))
+        } else if roll != 15 {
+            let owner = pick_id(mut tape, held)
+            let s = slot(owner.id, if tape.bool() { .Left } else { .Right })
+            if roll < 11 && capacity { next = .Read(s) }
+            else { next = .Write(s, link(pick_id(mut tape, held | 1).id)) }
+        }
+        start_call(mut w, i, next)
+    }
+    app_step(mut w, i, choice, .Clean)
+}
+
+priv fn fill_chain(mut w: World) {
+    let head = ROOT
+    for i in 2..=w.gc.limit.to_u64() {
+        let o = Object { id: i.to_u8() }
+        run_call(mut w, 0, .New, o.id)
+        run_call(mut w, 0, .Write(slot(o.id, .Right), .Some(head)), 0)
+        if head != ROOT { run_call(mut w, 0, .Drop(head), 0) }
+        head = o
+    }
+    run_call(mut w, 0, .Write(slot(1, .Left), .Some(head)), 0)
+    run_call(mut w, 0, .Drop(head), 0)
+    quiet_collection(mut w)
+}
+
+priv fn random_schedule(mut tape: std.Tape) -> bool {
+    let apps = tape.uint_span(1, 4)
+    let limit = tape.uint_span(4, 16)
+    let w = initial(apps.to_u8(), limit.to_u8())
+    if tape.bool() { fill_chain(mut w) }
+    let speed = tape.pick(10)
+    for _ in 0..1400 {
+        if (w.owed == 0 || tape.pick(4) == 0) && tape.pick(11) <= speed { gc_step(mut w, .Clean) }
+        else {
+            let i = if w.owed != 0 && tape.bool() { pick_id(mut tape, w.owed).id.to_u64() }
+                else { tape.pick(apps) }
+            random_turn(mut w, i, mut tape)
+        }
+        if w.violation != .Safe { return false }
+    }
+    for i in 0..apps {
+        while w.workers[i].call != .Idle && w.violation == .Safe { app_step(mut w, i, 0, .Clean) }
+    }
+    if w.cycle != .Ready { quiet_collection(mut w) }
+    quiet_collection(mut w)
+    quiet_collection(mut w)
+    w.violation == .Safe && w.allocated == reachable(w)
+}
+
+@timeout(ms: 120000)
+test "busy and stalled threads across all heap sizes" {
+    verify.property(seed: 1329, trials: 3000) { mut tape => random_schedule(mut tape) }
+}
+
+test "all sixteen objects survive a reverse chain then the detached cycle is reclaimed" {
+    let w = initial(4, 16)
+    fill_chain(mut w)
+    quiet_collection(mut w)
+    assert w.allocated == 131070
+    run_call(mut w, 1, .Read(slot(1, .Left)), 0)
+    run_call(mut w, 1, .Read(slot(16, .Right)), 0)
+    run_call(mut w, 1, .Write(slot(15, .Left), .Some(Object { id: 16 })), 0)
+    run_call(mut w, 1, .Write(slot(1, .Left), .None), 0)
+    run_call(mut w, 1, .Drop(Object { id: 15 }), 0)
+    run_call(mut w, 1, .Drop(Object { id: 16 }), 0)
+    quiet_collection(mut w)
+    quiet_collection(mut w)
+    assert w.violation == .Safe
+    assert w.allocated == 2
+}
+
+test "line protocol covers high object numbers, both fields and report rollover" {
+    let app = new()
+    assert answer(mut app, "app 3 4 16") == "done"
+    assert answer(mut app, "new") == "take"
+    assert answer(mut app, "16") == "store 20 1"
+    assert answer(mut app, "ok") == "load 3"
+    assert answer(mut app, "65536") == "store 3 32769"
+    assert answer(mut app, "ok") == "done 16"
+    assert answer(mut app, "write 1 1 16") == "put 1 1 16"
+    assert answer(mut app, "ok") == "load 3"
+    assert answer(mut app, "32769") == "done"
+    assert answer(mut app, "read 16 0") == "get 16 0"
+    assert answer(mut app, "0") == "load 3"
+    assert answer(mut app, "32769") == "done 0"
+    assert answer(mut app, "drop 16") == "load 3"
+    assert answer(mut app, "65536") == "store 3 32769"
+    assert answer(mut app, "ok") == "done"
+    assert answer(mut app, "rest") == "load 3"
+    assert answer(mut app, "65536") == "store 3 1"
+    assert answer(mut app, "ok") == "done"
+    let gc = new()
+    assert answer(mut gc, "collector 1 4") == "done"
+    assert answer(mut gc, "collect") == "get 1 0"
+    assert answer(mut gc, "0") == "get 1 1"
+    assert answer(mut gc, "0") == "load 6"
+    assert answer(mut gc, "1") == "get 2 0"
+    assert answer(mut gc, "0") == "get 2 1"
+    assert answer(mut gc, "0") == "load 7"
+    assert answer(mut gc, "0") == "load 8"
+    assert answer(mut gc, "0") == "store 0 65536"
+    assert answer(mut gc, "ok") == "load 0"
+    assert answer(mut gc, "65536") == "pause"
+    assert answer(mut gc, "ok") == "load 0"
+    assert answer(mut gc, "1") == "store 6 0"
+    assert answer(mut gc, "ok") == "free 2"
+    assert answer(mut gc, "ok") == "done"
+}

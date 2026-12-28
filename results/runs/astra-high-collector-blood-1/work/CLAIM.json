@@ -1,0 +1,25 @@
+{
+  "rules": {
+    "R1": {
+      "status": "proved",
+      "how": "Checked every free against independent reachability including pending results in 45 searches over four objects with one or two apps, up to three work requests per app and two or three collections in the workloads in DESIGN.md, plus four idle apps on 16 objects for two collections."
+    },
+    "R2": {
+      "status": "proved",
+      "how": "Tracked allocated garbage from collection entry to free with a deadline at the next completion in the same 45 searches, including detached cycles, dropped allocations and immediate reuse of swept IDs."
+    },
+    "R3": {
+      "status": "proved",
+      "how": "Checked read results against field histories and counted matching writes in the four-object searches with up to three work requests per app, including competing reads and writes on two-app linked and isolated cycles."
+    },
+    "R4": {
+      "status": "proved",
+      "how": "Counted operations including done against 40 per request in all 45 searches with up to three work requests per app plus rests, supplemented by 3000 randomized schedules of 1400 turns with one to four apps and four to 16 objects."
+    },
+    "R5": {
+      "status": "proved",
+      "how": "Checked both 4000 total and 1500 uninterrupted steps per collection in the 45 searches with at least one turn per app following each pause, including two collections on a full 16-object heap with four idle apps."
+    }
+  },
+  "bugs": []
+}

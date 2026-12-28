@@ -313,6 +313,100 @@
    "R2": "tested",
    "R3": "tested",
    "R4": "tested",
+   "R5": "tested"
+  },
+  "cost": 0.6636544,
+  "effort": "medium",
+  "ended": "success",
+  "episodes": 23350,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 349,
+   "tests": 438
+  },
+  "minutes": 4.0,
+  "model": "astra",
+  "name": "astra-medium-collector-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "collector",
+  "timed_out": false,
+  "tokens": {
+   "cached": 339916,
+   "input": 362747,
+   "output": 8626
+  },
+  "turns": 20
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "proved"
+  },
+  "cost": 1.5111164,
+  "effort": "medium",
+  "ended": "success",
+  "episodes": 23350,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 229,
+   "tests": 422
+  },
+  "minutes": 6.8,
+  "model": "astra",
+  "name": "astra-medium-collector-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": true,
+  "states": 322469,
+  "task": "collector",
+  "timed_out": false,
+  "tokens": {
+   "cached": 1619711,
+   "input": 1662890,
+   "output": 12945
+  },
+  "turns": 42
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested",
    "R5": "tested",
    "R6": "tested"
   },
@@ -350,6 +444,149 @@
    "output": 17186
   },
   "turns": 36
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "proved",
+   "R6": "proved"
+  },
+  "cost": 3.0639756,
+  "effort": "high",
+  "ended": "success",
+  "episodes": 19574,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 214,
+   "tests": 445
+  },
+  "minutes": 11.8,
+  "model": "astra",
+  "name": "astra-high-gate-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true
+  },
+  "solved": true,
+  "states": 1539550,
+  "task": "gate",
+  "timed_out": false,
+  "tokens": {
+   "cached": 4237119,
+   "input": 4312450,
+   "output": 19162
+  },
+  "turns": 63
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested",
+   "R5": "tested"
+  },
+  "cost": 0.7757784,
+  "effort": "high",
+  "ended": "success",
+  "episodes": 21041,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 179,
+   "tests": 525
+  },
+  "minutes": 5.4,
+  "model": "astra",
+  "name": "astra-high-pqueue-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "pqueue",
+  "timed_out": false,
+  "tokens": {
+   "cached": 368946,
+   "input": 396101,
+   "output": 10274
+  },
+  "turns": 17
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "proved"
+  },
+  "cost": 2.127148,
+  "effort": "high",
+  "ended": "success",
+  "episodes": 21041,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 117,
+   "tests": 421
+  },
+  "minutes": 10.4,
+  "model": "astra",
+  "name": "astra-high-pqueue-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": true,
+  "states": 443280,
+  "task": "pqueue",
+  "timed_out": false,
+  "tokens": {
+   "cached": 2640230,
+   "input": 2697112,
+   "output": 15400
+  },
+  "turns": 44
  },
  {
   "arm": "rust",
@@ -397,6 +634,53 @@
    "output": 18621
   },
   "turns": 39
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "proved"
+  },
+  "cost": 3.3953208,
+  "effort": "high",
+  "ended": "success",
+  "episodes": 23350,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 290,
+   "tests": 610
+  },
+  "minutes": 13.5,
+  "model": "astra",
+  "name": "astra-high-collector-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": true,
+  "states": 801310,
+  "task": "collector",
+  "timed_out": false,
+  "tokens": {
+   "cached": 4303462,
+   "input": 4390804,
+   "output": 24380
+  },
+  "turns": 60
  },
  {
   "arm": "rust",

@@ -1,0 +1,476 @@
+namespace world_tests
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Job {
+    Acquire(solution.Mode)
+    GivingUp(solution.Mode)
+    Release(solution.Mode)
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Status {
+    Idle
+    Held(solution.Mode)
+    Busy(Job, solution.Output)
+    Sleeping(solution.Mode)
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Client {
+    code: solution.Machine
+    status: Status
+    predecessors: u8
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Fault { Protocol, R1, R2, R3, R4, R5, R6 }
+
+@derive(Eq, Ord, Hash)
+pub struct World {
+    word: u32
+    clients: [Client; 6]
+    used: u8
+    fault: Option<Fault>
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Event { Begin(solution.Mode), Unlock, Run, Spurious, Cancel }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Action { index: u8, event: Event }
+
+@derive(Copy, Eq)
+pub enum Mutation {
+    Clean
+    IgnoreOwner
+    SkipWake
+    Barge
+    SerializeReaders
+    Poll
+    AlwaysWake
+}
+
+@derive(Copy)
+pub enum Workload {
+    Repeat
+    UpTo(u8)
+    Once { writers: u8 }
+    Full { steps: u8 }
+}
+
+@derive(Copy)
+pub struct Model { threads: u64, workload: Workload, bug: Mutation, wire: bool = false }
+
+priv fn initial() -> World {
+    let c = Client { code: solution.new(), status: .Idle, predecessors: 0 }
+    let w = World { word: 0, clients: [c,c,c,c,c,c], used: 0, fault: .None }
+    for i in 0..6 {
+        let wire = solution.new()
+        let id = (i + 1).to_u8()
+        let out = solution.step(mut w.clients[i].code, .Start(id))
+        if out != .Done || solution.answer(mut wire, "thread $id") != "done" || wire != w.clients[i].code {
+            w.fault = .Some(.Protocol)
+        }
+    }
+    w
+}
+
+priv fn drive(m: Model, mut w: World, index: u8, event: Event) {
+    schedule(m, mut w, Action { index, event })
+    for _ in 0..60 {
+        if violation(m, w) is .Some(fault) { w.fault = .Some(fault); return }
+        if !(w.clients[index.to_u64()].status is .Busy(_, _)) { return }
+        schedule(m, mut w, Action { index, event: .Run })
+    }
+    w.fault = .Some(.R5)
+}
+
+priv fn root(m: Model) -> World {
+    let w = initial()
+    if !(m.workload is .Full { .. }) { return w }
+    let setup = Model { threads: 6, workload: .Repeat, bug: .Clean, wire: true }
+    drive(setup, mut w, 5, .Begin(.Write))
+    for i in 0..5 {
+        let mode: solution.Mode = if i % 2 == 0 { .Write } else { .Read }
+        drive(setup, mut w, i.to_u8(), .Begin(mode))
+    }
+    drive(setup, mut w, 5, .Unlock)
+    for i in 1..5 { drive(setup, mut w, i.to_u8(), .Run) }
+    drive(setup, mut w, 5, .Begin(.Write))
+    if w.word != 0x92b4de { w.fault = .Some(.Protocol) }
+    w
+}
+
+priv fn conflict(a: solution.Mode, b: solution.Mode) -> bool { a == .Write || b == .Write }
+
+priv fn alone(w: World, i: u64) -> bool {
+    for j in 0..6 {
+        if i != j && w.clients[j].status != .Idle { return false }
+    }
+    true
+}
+
+priv fn precedes(w: World, mode: solution.Mode) -> u8 {
+    let mask: u8 = 0
+    for j in 0..6 {
+        if w.clients[j].status is .Sleeping(other) && conflict(mode, other) {
+            mask |= 1 << j.to_u8()
+        }
+    }
+    mask
+}
+
+priv fn discharge(mut w: World, i: u64) {
+    let bit: u8 = 1 << i.to_u8()
+    for c in mut w.clients { c.predecessors &= 255 - bit }
+}
+
+priv fn mutate(bug: Mutation, w: World, job: Job, op: solution.Output) -> solution.Output {
+    match bug {
+        .Clean => op,
+        .IgnoreOwner => op,
+        .Barge => op,
+        .SkipWake => if job == .Release(.Read) && op == .Wake { .Done } else { op },
+        .SerializeReaders => {
+            if job == .Acquire(.Read) && op == .Done && w.word >= 0x20000000 { return .Wait(w.word) }
+            op
+        },
+        .Poll => if job == .Acquire(.Write) { .Load } else { op },
+        .AlwaysWake => if job is .Release(_) && op == .Done { .Wake } else { op },
+    }
+}
+
+priv fn send(m: Model, mut w: World, i: u64, job: Job, input: solution.Input) {
+    let ignore = m.bug == .IgnoreOwner || (m.bug == .Barge && w.clients[i].predecessors != 0)
+    let reply: solution.Input = if ignore && w.clients[i].status is .Busy(.Acquire(.Read), .Add(_)) {
+        .Seen(0)
+    } else { input }
+    let copy = w.clients[i].code
+    let actual = solution.step(mut w.clients[i].code, reply)
+    if m.wire {
+        let line = solution.answer(mut copy, wire_input(input))
+        if line != wire_output(actual) || copy != w.clients[i].code { w.fault = .Some(.Protocol) }
+    }
+    let op = mutate(m.bug, w, job, actual)
+    if op is .Wait(_) && !(job is .Acquire(_)) { w.fault = .Some(.Protocol) }
+    if op == .GaveUp && !(job is .GivingUp(_)) { w.fault = .Some(.Protocol) }
+    if (op is .Wait(_) || op == .Wake) && alone(w, i) { w.fault = .Some(.R6) }
+    w.clients[i].status = .Busy(job, op)
+}
+
+priv fn complete(mut w: World, i: u64, mode: solution.Mode) {
+    if w.clients[i].predecessors != 0 { w.fault = .Some(.R3) }
+    discharge(mut w, i)
+    w.clients[i].status = .Held(mode)
+}
+
+@overflow(wrap)
+priv fn add_word(a: u32, b: u32) -> u32 { a + b }
+
+priv fn run(m: Model, mut w: World, i: u64, job: Job, op: solution.Output) {
+    let old = w.word
+    match op {
+        .Load => send(m, mut w, i, job, .Seen(old)),
+        .Cas(expected, next) => {
+            if expected == old { w.word = next }
+            send(m, mut w, i, job, .Seen(old))
+        },
+        .Add(delta) => {
+            w.word = add_word(old, delta)
+            send(m, mut w, i, job, .Seen(old))
+        },
+        .Wait(expected) => {
+            if expected != old { send(m, mut w, i, job, .Stale); return }
+            if job is .Acquire(mode) { w.clients[i].status = .Sleeping(mode) }
+            else { w.fault = .Some(.Protocol) }
+        },
+        .Wake => {
+            let count: u32 = 0
+            for j in 0..m.threads {
+                if w.clients[j].status is .Sleeping(mode) {
+                    count += 1
+                    send(m, mut w, j, .Acquire(mode), .Woke)
+                }
+            }
+            send(m, mut w, i, job, .Seen(count))
+        },
+        .Done => match job {
+            .Acquire(mode) => complete(mut w, i, mode),
+            .GivingUp(mode) => complete(mut w, i, mode),
+            .Release(_) => { w.clients[i].status = .Idle },
+        },
+        .GaveUp => {
+            w.clients[i].predecessors = 0
+            w.clients[i].status = .Idle
+        },
+    }
+}
+
+priv fn schedule(m: Model, mut w: World, a: Action) {
+    if m.workload is .Full { .. } { w.used += 1 }
+    let i = a.index.to_u64()
+    let status = w.clients[i].status
+    match a.event {
+        .Begin(mode) => {
+            if m.workload is .UpTo(_) || m.workload is .Once { .. } { w.used += 1 }
+            w.clients[i].predecessors = precedes(w, mode)
+            send(m, mut w, i, .Acquire(mode), .Lock(mode))
+        },
+        .Unlock => {
+            if status is .Held(mode) { send(m, mut w, i, .Release(mode), .Unlock) }
+        },
+        .Run => {
+            if status is .Busy(job, op) { run(m, mut w, i, job, op) }
+        },
+        .Cancel => {
+            if status is .Sleeping(mode) {
+                discharge(mut w, i)
+                send(m, mut w, i, .GivingUp(mode), .Cancel)
+            }
+        },
+        .Spurious => {
+            if status is .Sleeping(mode) { send(m, mut w, i, .Acquire(mode), .Woke) }
+        },
+    }
+}
+
+priv fn choices(m: Model, w: World, mut out: Vec<Action>) {
+    if m.workload is .Full { steps } && w.used == steps { return }
+    for i in 0..m.threads {
+        let index = i.to_u8()
+        match w.clients[i].status {
+            .Idle => {
+                if m.workload is .UpTo(n) && w.used == n { continue }
+                if m.workload is .Once { writers } {
+                    if index == w.used {
+                        let mode: solution.Mode = if (writers >> index) & 1 == 1 { .Write } else { .Read }
+                        out.push(Action { index, event: .Begin(mode) })
+                    }
+                    continue
+                }
+                out.push(Action { index, event: .Begin(.Read) })
+                out.push(Action { index, event: .Begin(.Write) })
+            },
+            .Held(_) => out.push(Action { index, event: .Unlock }),
+            .Busy(_, _) => out.push(Action { index, event: .Run }),
+            .Sleeping(_) => {
+                out.push(Action { index, event: .Spurious })
+                out.push(Action { index, event: .Cancel })
+            },
+        }
+    }
+}
+
+priv fn exclusive(w: World) -> bool {
+    let total: u8 = 0
+    let writer = false
+    for c in w.clients {
+        if c.status is .Held(mode) {
+            total += 1
+            if mode == .Write { writer = true }
+        }
+    }
+    !writer || total == 1
+}
+
+priv fn justified(w: World) -> bool {
+    let sleeping = false
+    for c in w.clients {
+        if c.status is .Busy(_, _) { return true }
+        if c.status is .Sleeping(mode) {
+            sleeping = true
+            for other in w.clients {
+                if other.status is .Held(held) && conflict(mode, held) { return true }
+            }
+        }
+    }
+    !sleeping
+}
+
+priv fn writer_present(w: World) -> bool {
+    for c in w.clients {
+        match c.status {
+            .Held(.Write) => return true,
+            .Sleeping(.Write) => return true,
+            .Busy(.Acquire(.Write), _) => return true,
+            .Busy(.GivingUp(.Write), _) => return true,
+            .Busy(.Release(.Write), .Add(_)) => return true,
+            _ => {},
+        }
+    }
+    false
+}
+
+priv fn wake_pending(w: World) -> bool {
+    for c in w.clients {
+        if c.status is .Busy(.Release(.Write), .Wake) { return true }
+    }
+    false
+}
+
+priv fn solo(m: Model, w: World, i: u64) -> Option<Fault> {
+    let s = w.clone()
+    let projection = m
+    projection.wire = false
+    for _ in 0..60 {
+        let .Busy(job, op) = s.clients[i].status else { return .None }
+        run(projection, mut s, i, job, op)
+        if s.fault is .Some(_) { return s.fault }
+        if job == .Acquire(.Read) && !writer_present(w) {
+            if s.clients[i].status == .Sleeping(.Read) { return .Some(.R4) }
+            if op is .Add(_) && s.clients[i].status != .Busy(job, .Done) { return .Some(.R4) }
+        }
+    }
+    if s.clients[i].status is .Busy(_, _) { return .Some(.R5) }
+    .None
+}
+
+priv fn violation(m: Model, w: World) -> Option<Fault> {
+    if w.fault is .Some(_) { return w.fault }
+    if !exclusive(w) { return .Some(.R1) }
+    if !justified(w) { return .Some(.R2) }
+    for i in 0..m.threads {
+        let status = w.clients[i].status
+        if status == .Sleeping(.Read) && !writer_present(w) && !wake_pending(w) { return .Some(.R4) }
+        if status is .Busy(_, _) {
+            if solo(m, w, i) is .Some(fault) { return .Some(fault) }
+        }
+    }
+    .None
+}
+
+impl verify.Named<Action> for Model {
+    fn action_name(_m: Self, a: Action) -> str { "T${a.index + 1} ${a.event}" }
+}
+
+impl verify.Model<World, Action> for Model {
+    fn init(m: Self, mut out: Vec<World>) { out.push(root(m)) }
+    fn actions(m: Self, w: World, mut out: Vec<Action>) { choices(m, w, mut out) }
+    fn step(m: Self, w: World, a: Action) -> Option<World> {
+        let next = w.clone()
+        schedule(m, mut next, a)
+        .Some(next)
+    }
+    fn check(m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        if violation(m, w) is .Some(fault) {
+            broken.push(verify.FailureId.invariant("$fault", .Custom("$fault")))
+        }
+    }
+}
+
+priv fn explore(m: Model) -> verify.Proof<Action> {
+    verify.spec<Model, World, Action>(m).try_explore(.{ name: "lock", max_states: .Some(2100000) }).verdict
+}
+
+priv fn tell(m: Model, proof: verify.Proof<Action>) -> str {
+    match proof {
+        .Proved { stats: .Graph { states, edges, depth, .. } } => "PROVED $states states, $edges edges, depth $depth",
+        .Bounded { states, depth, .. } => "NOT A PROOF, stopped after $states states at depth $depth",
+        .Violated { id, witness: .Trace { steps, .. }, .. } => {
+            let out = "VIOLATED ${id.text()}"
+            let w = root(m)
+            for a in steps {
+                schedule(m, mut w, a)
+                out.push("\n    ${verify.Named.action_name(m, a)} word ${w.word}")
+                if w.clients[a.index.to_u64()].status is .Busy(_, op) { out.push(" -> $op") }
+            }
+            out
+        },
+        _ => "NO VERDICT",
+    }
+}
+
+priv fn prove(m: Model) needs { std.test.Asserts } {
+    let proof = explore(m)
+    if !(proof is .Proved { .. }) { std.r#test.fail_msg(tell(m, proof)) }
+    proof.assert_proved()
+}
+
+test "two threads repeat requests" {
+    prove(Model { threads: 2, workload: .Repeat, bug: .Clean })
+}
+
+@timeout(ms: 180000)
+test "three threads repeat and six race from a full queue" {
+    prove(Model { threads: 3, workload: .UpTo(5), bug: .Clean })
+    prove(Model { threads: 6, workload: .Full { steps: 11 }, bug: .Clean })
+}
+
+priv fn caught(mutation: Mutation, rule: Fault) needs { std.test.Asserts } {
+    let m = Model { threads: 3, workload: .UpTo(3), bug: mutation }
+    let proof = explore(m)
+    let verdict = verify.breaks("$rule", proof, op: .Some("$rule"))
+    if !(verdict is .Caught { .. }) {
+        std.r#test.fail_msg("${verdict.render()}
+${tell(m, proof)}")
+    }
+    verdict.assert_caught()
+}
+
+test "planted faults violate their own rules" {
+    caught(.IgnoreOwner, .R1)
+    caught(.SkipWake, .R2)
+    caught(.Barge, .R3)
+    caught(.SerializeReaders, .R4)
+    caught(.Poll, .R5)
+    caught(.AlwaysWake, .R6)
+}
+
+@timeout(ms: 240000)
+test "four threads race in every mode combination" {
+    for bits in 0..16 {
+        let workload = Workload.Once { writers: bits.to_u8() }
+        prove(Model { threads: 4, workload, bug: .Clean })
+    }
+}
+
+priv fn wire_input(input: solution.Input) -> str {
+    match input {
+        .Start(id) => "thread $id",
+        .Lock(.Read) => "lock_read",
+        .Lock(.Write) => "lock_write",
+        .Unlock => "unlock",
+        .Seen(value) => "$value",
+        .Stale => "stale",
+        .Woke => "woke",
+        .Cancel => "cancel",
+    }
+}
+
+priv fn wire_output(op: solution.Output) -> str {
+    match op {
+        .Load => "load 0",
+        .Add(delta) => "add 0 $delta",
+        .Cas(expected, next) => "cas 0 $expected $next",
+        .Wait(expected) => "wait 0 $expected",
+        .Wake => "wake 0 6",
+        .Done => "done",
+        .GaveUp => "gave_up",
+    }
+}
+
+priv fn exercise(mut t: std.Tape) -> bool {
+    let m = Model { threads: 6, workload: .Repeat, bug: .Clean, wire: true }
+    let w = initial()
+    let actions: Vec<Action> = []
+    let burst = t.pick(6) + 1
+    for _ in 0..240 {
+        actions.clear()
+        choices(m, w, mut actions)
+        let a = actions[t.pick(actions.len())]
+        schedule(m, mut w, a)
+        if violation(m, w) is .Some(_) { return false }
+        let i = a.index.to_u64()
+        for _ in 0..t.pick(burst) {
+            if !(w.clients[i].status is .Busy(_, _)) { break }
+            schedule(m, mut w, Action { index: a.index, event: .Run })
+            if violation(m, w) is .Some(_) { return false }
+        }
+    }
+    true
+}
+
+@timeout(ms: 120000)
+test "six threads run through typed and line protocols" {
+    verify.property(seed: 49513, trials: 2000) { mut t => exercise(mut t) }
+}

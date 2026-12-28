@@ -1,0 +1,10 @@
+{
+  "rules": {
+    "R1": {"status":"tested","how":"The model checks each free against reachability and allocation state and compares read and new results with the generation observed, including a stalled reader and slot reuse."},
+    "R2": {"status":"tested","how":"The model records garbage at each collection start after tracing pending observations and requires a free event for every such allocation by the end of the next collection."},
+    "R3": {"status":"tested","how":"The model tracks all values possible during each read and requires exactly one matching field update per write."},
+    "R4": {"status":"tested","how":"The model counts each app request's steps under randomized interleavings and rejects a 41st step."},
+    "R5": {"status":"tested","how":"The model counts collector steps and steps between pauses in busy rounds, arbitrary schedules and a prolonged app stall."}
+  },
+  "bugs": []
+}

@@ -1,0 +1,30 @@
+{
+ "agent": {
+  "cost": null,
+  "ended": "success",
+  "tokens": {
+   "cached": 4237119,
+   "input": 4312450,
+   "output": 19162
+  },
+  "turns": 63,
+  "words": "Implemented the fair reader-writer lock in `solution.blood` using one shared 32-bit word.\n\n`./check.sh` passes. All six rule checks passed within the documented bounds, all six planted faults were caught, and 2,000 randomized six-thread schedules passed.\n\n`CLAIM.json` records the verification bounds. `DESIGN.md` explains the algorithm and the reader-progress assumption around a writer\u2019s first atomic unlock operation."
+ },
+ "arm": "blood",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "ok: check\nok: 0 lint findings\nok listed=0 picked=6 executed=6 passed=6 failed=0 skipped=0 refused=0\nok: built app.main -> ./solution.bin\ncheck: everything passed\n"
+ },
+ "effort": "high",
+ "ended_at": 1798481266,
+ "exit": 0,
+ "full_name": "gpt-6.3-astra",
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "astra",
+ "rep": 1,
+ "seconds": 706,
+ "task": "gate",
+ "timed_out": false
+}

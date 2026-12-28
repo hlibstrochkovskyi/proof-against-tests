@@ -1,0 +1,468 @@
+namespace queue_tests
+
+test "replay and append" {
+    let m = solution.new()
+    assert solution.answer(mut m, "start 0 2") == "load 0"
+    assert solution.answer(mut m, "3000002") == "load 1"
+    assert solution.answer(mut m, "0") == "save 0"
+    assert solution.answer(mut m, "ok") == "ready 0 0"
+    assert solution.answer(mut m, "take") == "cas 1 0 1000001"
+    assert solution.answer(mut m, "0") == "save 1"
+    assert solution.answer(mut m, "ok") == "done 1000000"
+}
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Call { Start, Put(u32), Take }
+
+@derive(Copy, Eq, Hash)
+priv enum Command {
+    Load(u64)
+    Cas { address: u64, value: u32 }
+    Save(u64)
+    Ready { count: u64, result: u32 }
+    Done
+    Taken(u32)
+    Invalid
+}
+
+priv fn decimal(s: str) -> u64 { std.num.parse_u64(s) ?? std.u64.MAX }
+
+priv fn parse(line: str) -> Command {
+    let f = line.split(" ")
+    if f.len() == 2 {
+        let v = decimal(f[1])
+        if f[0] == "load" && v < 1024 { return .Load(v) }
+        if f[0] == "save" && v < 1024 { return .Save(v) }
+        if f[0] == "done" && v <= 1000000 { return .Taken(v.to_u32()) }
+    }
+    if f.len() == 4 && f[0] == "cas" && f[2] == "0" {
+        let at = decimal(f[1])
+        let v = decimal(f[3])
+        if at < 1024 && v > 0 && v <= 4294967295 { return .Cas { address: at, value: v.to_u32() } }
+    }
+    if f.len() == 3 && f[0] == "ready" {
+        let count = decimal(f[1])
+        let result = decimal(f[2])
+        if count <= 40 && result <= 1000000 { return .Ready { count, result: result.to_u32() } }
+    }
+    if line == "done" { return .Done }
+    .Invalid
+}
+
+@derive(Copy, Eq, Hash)
+priv struct Flight {
+    call: Call
+    command: Command
+    slot: Option<u64> = .None
+    steps: u16 = 0
+    saves: u8 = 0
+}
+
+@derive(Copy, Eq, Hash)
+priv enum Status { Offline, Idle, Busy(Flight) }
+
+@derive(Eq, Hash)
+priv struct Process { code: solution.Machine, status: Status = .Offline }
+
+@derive(Copy, Eq, Hash)
+priv enum Persistence { Cached, Stable }
+
+@derive(Copy, Eq, Hash)
+priv struct Record {
+    word: u32
+    persistence: Persistence
+    owner: u64
+    call: Call
+    result: u32
+}
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Fault { Queue, Loss, Restart, Block, Wear }
+
+@derive(Eq, Hash)
+priv struct World {
+    processes: Vec<Process>
+    log: Vec<Record> = []
+    fifo: Vec<u32> = []
+    answered_prefix: u64 = 0
+    issued: u64 = 0
+    publications: u64 = 0
+    fault: Option<Fault> = .None
+}
+
+priv fn initial(threads: u64) -> World {
+    World { processes: Vec.filled(threads, Process { code: solution.new() }) }
+}
+
+@derive(Copy, Eq, Hash)
+priv enum Mutation { None, WrongTake, SkipFinalSave, SkipPrefixSave, Forget, Spin, FlushLoop }
+
+priv fn exchange(mut code: solution.Machine, line: str, mutation: Mutation, published: bool) -> Command {
+    let cmd = parse(solution.answer(mut code, line))
+    match mutation {
+        .WrongTake => { if cmd is .Taken(v) && v > 0 { return .Taken(0) } },
+        .SkipFinalSave => { if published && cmd is .Save(_) { return parse(solution.answer(mut code, "ok")) } },
+        .SkipPrefixSave => { if !published && cmd is .Save(_) { return parse(solution.answer(mut code, "ok")) } },
+        .Forget => { if cmd is .Ready { .. } { return .Ready { count: 0, result: 0 } } },
+        .Spin | .FlushLoop | .None => {},
+    }
+    cmd
+}
+
+priv fn invoke(mut w: World, i: u64, call: Call, mutation: Mutation) {
+    let line = match call {
+        .Start => "start $i ${w.processes.len()}",
+        .Put(v) => "put $v",
+        .Take => "take",
+    }
+    if call != .Start { w.issued += 1 }
+    let command = exchange(mut w.processes[i].code, line, mutation, false)
+    w.processes[i].status = .Busy(Flight { call, command })
+}
+
+priv fn execute(mut fifo: Vec<u32>, call: Call) -> u32 {
+    match call {
+        .Start => {},
+        .Put(v) => fifo.push(v),
+        .Take => {
+            if !fifo.is_empty() {
+                let v = fifo[0]
+                fifo.drop_front(1)
+                return v
+            }
+        },
+    }
+    0
+}
+
+priv fn publish(mut w: World, i: u64, mut f: Flight, at: u64, word: u32) {
+    if at != w.log.len() || f.slot.is_some() || f.call == .Start {
+        w.fault = .Some(.Queue)
+        return
+    }
+    let result = execute(mut w.fifo, f.call)
+    w.log.push(Record { word, persistence: .Cached, owner: i, call: f.call, result })
+    f.slot = .Some(at)
+    w.publications += 1
+    for j in 0..w.processes.len() {
+        if i != j && w.processes[j].status is .Busy(other) {
+            let reset = other
+            reset.saves = 0
+            w.processes[j].status = .Busy(reset)
+        }
+    }
+}
+
+priv fn check_ready(mut w: World, i: u64, f: Flight) {
+    let count: u64 = 0
+    let result: u32 = 0
+    for entry in w.log {
+        if entry.owner == i {
+            count += 1
+            result = entry.result
+        }
+    }
+    let expected: Command = .Ready { count, result }
+    if f.command != expected { w.fault = .Some(.Restart) }
+}
+
+priv fn check_done(mut w: World, f: Flight) {
+    let .Some(at) = f.slot else {
+        w.fault = .Some(.Queue)
+        return
+    }
+    let expected: Command = if f.call == .Take { .Taken(w.log[at].result) } else { .Done }
+    if f.command != expected { w.fault = .Some(.Queue) }
+    w.answered_prefix = std.num.max(w.answered_prefix, at + 1)
+}
+
+priv fn read(w: World, at: u64) -> u32 {
+    if at < w.log.len() { w.log[at].word } else { 0 }
+}
+
+priv fn tick(mut w: World, i: u64, mutation: Mutation) {
+    let .Busy(current) = w.processes[i].status else { return }
+    let f = current
+    let input = match f.command {
+        .Invalid => { w.fault = .Some(.Queue); return },
+        .Ready { .. } | .Done | .Taken(_) => {
+            if f.call == .Start { check_ready(mut w, i, f) } else { check_done(mut w, f) }
+            w.processes[i].status = .Idle
+            return
+        },
+        .Load(at) => "${read(w, at)}",
+        .Cas { address, value } => {
+            let seen = read(w, address)
+            if seen == 0 { publish(mut w, i, mut f, address, value) }
+            "$seen"
+        },
+        .Save(at) => {
+            if at < w.log.len() { w.log[at].persistence = .Stable }
+            if f.call != .Start {
+                f.saves += 1
+                if f.saves > 10 { w.fault = .Some(.Wear); return }
+            }
+            "ok"
+        },
+    }
+    f.steps += 1
+    if f.steps > 3000 { w.fault = .Some(.Block); return }
+    if w.fault.is_some() { return }
+    let repeat = (mutation == .Spin && f.command is .Load(_)) ||
+        (mutation == .FlushLoop && f.command is .Save(_))
+    if !repeat {
+        f.command = exchange(mut w.processes[i].code, input, mutation, f.slot.is_some())
+    }
+    w.processes[i].status = .Busy(f)
+}
+
+priv fn crash(mut w: World, keep: u64) {
+    let mask = keep
+    let retained: u64 = 0
+    w.fifo.clear()
+    for at in 0..w.log.len() {
+        let entry = w.log[at]
+        if entry.persistence == .Cached {
+            let survives = mask % 2 == 1
+            mask /= 2
+            if !survives { continue }
+        }
+        let payload = match entry.call { .Put(v) => v, .Take | .Start => 0 }
+        if at != retained || entry.word / 1000001 != entry.owner.to_u32() + 1 || entry.word % 1000001 != payload {
+            w.fault = .Some(.Loss)
+            return
+        }
+        w.log[at].persistence = .Stable
+        let _ = execute(mut w.fifo, entry.call)
+        retained += 1
+    }
+    if retained < w.answered_prefix { w.fault = .Some(.Loss); return }
+    w.log.truncate(retained)
+    w.answered_prefix = retained
+    for p in mut w.processes { p = Process { code: solution.new() } }
+}
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Action { Begin { who: u64, call: Call }, Advance(u64), Crash(u64) }
+
+@derive(Copy, Eq, Show)
+priv struct Writer { who: u64, call: Call }
+
+priv struct Model {
+    threads: u64
+    calls: u64
+    prefix: Vec<Writer> = []
+    mutation: Mutation = .None
+}
+
+priv fn options(i: u64) -> [Call; 2] { [.Put(1 + i.to_u32()), .Take] }
+
+impl verify.Named<Action> for Model {
+    fn action_name(_m: Self, a: Action) -> str { "$a" }
+}
+
+priv fn outcomes(w: World) -> u64 {
+    let n: u64 = 1
+    for entry in w.log { if entry.persistence == .Cached { n *= 2 } }
+    n
+}
+
+priv fn enabled(m: Model, w: World, i: u64, flight: Flight) -> bool {
+    if flight.call == .Start { return true }
+    if w.publications < m.prefix.len() && flight.command is .Cas { address, .. } && read(w, address) == 0 {
+        return m.prefix[w.publications] == Writer { who: i, call: flight.call }
+    }
+    true
+}
+
+impl verify.Model<World, Action> for Model {
+    fn init(m: Self, mut out: Vec<World>) {
+        out.push(initial(m.threads))
+    }
+
+    fn actions(m: Self, w: World, mut out: Vec<Action>) {
+        for i in 0..m.threads {
+            match w.processes[i].status {
+                .Offline => out.push(.Begin { who: i, call: .Start }),
+                .Idle => {
+                    if w.issued < m.calls {
+                        for call in options(i) {
+                            out.push(.Begin { who: i, call })
+                        }
+                    }
+                },
+                .Busy(f) => { if enabled(m, w, i, f) { out.push(.Advance(i)) } },
+            }
+        }
+        for mask in 0..outcomes(w) { out.push(.Crash(mask)) }
+    }
+
+    fn step(m: Self, w: World, action: Action) -> Option<World> {
+        let n = w.clone()
+        match action {
+            .Begin { who, call } => invoke(mut n, who, call, m.mutation),
+            .Advance(i) => tick(mut n, i, m.mutation),
+            .Crash(mask) => crash(mut n, mask),
+        }
+        .Some(move n)
+    }
+
+    fn check(_m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        if w.fault is .Some(fault) {
+            let rule = match fault {
+                .Queue => "R1",
+                .Loss => "R2",
+                .Restart => "R3",
+                .Block => "R4",
+                .Wear => "R5",
+            }
+            broken.push(verify.FailureId.invariant(rule, .Custom("$fault")))
+        }
+    }
+}
+
+priv fn explore(m: Model) -> verify.Proof<Action> {
+    verify.spec<Model, World, Action>(m.clone()).try_explore(.{ name: "queue", max_states: .Some(750000) }).verdict
+}
+
+priv fn tell(m: Model, proof: verify.Proof<Action>) -> str {
+    match proof {
+        .Proved { stats: .Graph { states, edges, depth, .. } } => "PROVED $states states, $edges edges, depth $depth",
+        .Bounded { states, depth, .. } => "NOT A PROOF, stopped after $states states at depth $depth",
+        .Violated { id, witness: .Trace { steps, .. }, .. } => {
+            let out = "VIOLATED ${id.text()}"
+            for i in 0..steps.len() { out.push("\n    ${i + 1}. ${verify.Named.action_name(m, steps[i])}") }
+            out
+        },
+        _ => "NO VERDICT",
+    }
+}
+
+priv fn prove(m: Model) needs { std.test.Asserts } {
+    let proof = explore(m)
+    if !(proof is .Proved { .. }) {
+        std.test.fail_msg("${m.threads} threads, prefix ${m.prefix}\n${tell(m, proof)}")
+    }
+    proof.assert_proved()
+}
+
+priv fn partitions(m: Model, depth: u64) needs { std.test.Asserts } {
+    if depth == 0 { prove(m); return }
+    for i in 0..m.threads {
+        for call in options(i) {
+            let part = m.clone()
+            part.prefix.push(Writer { who: i, call })
+            partitions(part, depth - 1)
+        }
+    }
+}
+
+@timeout(ms: 240000)
+test "all interleavings with repeated crashes" {
+    prove(Model { threads: 1, calls: 10 })
+    partitions(Model { threads: 2, calls: 6 }, 2)
+    partitions(Model { threads: 3, calls: 4 }, 2)
+    partitions(Model { threads: 4, calls: 2 }, 1)
+}
+
+priv fn detect(mutation: Mutation, threads: u64, calls: u64, rule: str) needs { std.test.Asserts } {
+    let m = Model { mutation, threads, calls }
+    verify.breaks(rule, explore(m), op: .Some(rule.clone())).assert_caught()
+}
+
+test "the checker rejects protocol mutations for every rule" {
+    detect(.WrongTake, 1, 2, "R1")
+    detect(.SkipFinalSave, 1, 1, "R2")
+    detect(.SkipPrefixSave, 2, 2, "R2")
+    detect(.Forget, 1, 1, "R3")
+    detect(.Spin, 1, 0, "R4")
+    detect(.FlushLoop, 1, 1, "R5")
+}
+
+priv fn random_call(mut t: std.Tape) -> Call {
+    if t.bool() { return .Take }
+    match t.pick(6) {
+        0 => .Put(1),
+        1 => .Put(1000000),
+        _ => .Put(t.uint_span(1, 1000000).to_u32()),
+    }
+}
+
+priv fn finish(mut w: World, i: u64) {
+    while w.fault.is_none() && w.processes[i].status is .Busy(_) {
+        tick(mut w, i, .None)
+    }
+}
+
+priv fn reboot(mut w: World) {
+    crash(mut w, 0)
+    for i in 0..w.processes.len() {
+        invoke(mut w, i, .Start, .None)
+        finish(mut w, i)
+    }
+}
+
+priv fn schedule(mut t: std.Tape) -> bool {
+    let w = initial(4)
+    let remaining: [u64; 4] = [40, 40, 40, 40]
+    let outages = t.pick(10)
+    let until_crash = t.pick(300)
+    while w.fault.is_none() {
+        if until_crash == 0 && outages > 0 {
+            let mask = t.pick(outcomes(w))
+            crash(mut w, mask)
+            outages -= 1
+            until_crash = t.pick(400)
+            continue
+        }
+        let i = t.pick(4)
+        let skipped: u64 = 0
+        while remaining[i] == 0 && w.processes[i].status == .Idle {
+            i = (i + 1) % 4
+            skipped += 1
+            if skipped == 4 {
+                reboot(mut w)
+                return w.fault.is_none()
+            }
+        }
+        match w.processes[i].status {
+            .Offline => invoke(mut w, i, .Start, .None),
+            .Idle => {
+                remaining[i] -= 1
+                invoke(mut w, i, random_call(mut t), .None)
+            },
+            .Busy(_) => tick(mut w, i, .None),
+        }
+        if until_crash > 0 { until_crash -= 1 }
+        if t.pick(12) == 0 { finish(mut w, i) }
+    }
+    false
+}
+
+test "four threads with forty requests each, stalls, power loss and recovery" {
+    verify.property(seed: 937, trials: 1000) { mut t => schedule(mut t) }
+}
+
+test "catch up after 120 competing requests and recover a full log" {
+    let w = initial(4)
+    for i in 0..4 {
+        invoke(mut w, i, .Start, .None)
+        finish(mut w, i)
+    }
+    invoke(mut w, 0, .Take, .None)
+    for i in 1..4 {
+        for j in 0..40 {
+            invoke(mut w, i, .Put((i * 40 + j).to_u32()), .None)
+            if i == 3 && j == 39 { tick(mut w, i, .None) } else { finish(mut w, i) }
+        }
+    }
+    finish(mut w, 0)
+    for _ in 1..40 {
+        invoke(mut w, 0, .Take, .None)
+        finish(mut w, 0)
+    }
+    assert w.fault.is_none()
+    assert w.log.len() == 160
+    reboot(mut w)
+    assert w.fault.is_none()
+}

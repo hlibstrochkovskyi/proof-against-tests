@@ -1,0 +1,464 @@
+namespace world_tests
+
+@derive(Copy, Eq, Hash)
+enum Fault { Clean, FreeRoot, Leak, WrongRead, SpinApp, SpinGc, EndlessPause, Duplicate }
+
+@derive(Copy, Eq, Hash)
+enum Law { Safe, R1, R2, R3, R4, R5 }
+
+@derive(Copy, Eq, Hash)
+struct Worker {
+    code: solution.App,
+    roots: u32,
+    request: Option<solution.Request>,
+    op: solution.Op,
+    seen: u32,
+    history: u32,
+    writes: u8,
+    steps: u8,
+    index: u8
+}
+
+@derive(Copy, Eq, Hash)
+pub struct World {
+    clients: [Worker; 4],
+    gc: solution.Collector,
+    pending: Option<solution.Op>,
+    words: [u32; 21],
+    heap: [u8; 32],
+    allocated: u32,
+    due: u32,
+    later: u32,
+    rounds: u8,
+    total: u16,
+    burst: u16,
+    failure: Law
+}
+
+@derive(Copy, Eq)
+enum Scenario { Race, Publish, Transfer(u8, u8), Allocate }
+
+@derive(Copy)
+pub struct Schedule { apps: u8, size: u8, fault: Fault, scenario: Scenario }
+
+fn mask(i: u8) -> u32 {
+    let one: u32 = 1
+    one << i
+}
+
+fn obj(i: u8) -> solution.Obj { solution.Obj { id: i } }
+
+fn slot(i: u8, right: bool) -> solution.Slot {
+    solution.Slot { obj: obj(i), field: if right { .Right } else { .Left } }
+}
+
+fn position(s: solution.Slot) -> u64 {
+    (s.obj.id.to_u64() - 1) * 2 + (if s.field is .Left { 0 } else { 1 })
+}
+
+fn worker(i: u8) -> Worker {
+    Worker { code: solution.client(i), roots: 2, request: .None, op: .Done,
+        seen: 0, history: 0, writes: 0, steps: 0, index: 0 }
+}
+
+fn fresh(m: Schedule) -> World {
+    World {
+        clients: [worker(0), worker(1), worker(2), worker(3)],
+        gc: solution.collector(m.apps, m.size), pending: .None,
+        words: [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+        heap: [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+        allocated: 2, due: 0, later: 0, rounds: 0, total: 0, burst: 0, failure: .Safe
+    }
+}
+
+fn reachable(w: World, pending: bool) -> u32 {
+    let live: u32 = 2
+    for a in w.clients {
+        live |= a.roots
+        if pending { live |= a.seen }
+    }
+    loop {
+        let old = live
+        for i in 0..16 {
+            if (live & mask((i + 1).to_u8())) != 0 {
+                live |= mask(w.heap[2*i]) | mask(w.heap[2*i+1])
+            }
+        }
+        if old == live { return live & ~1 }
+    }
+}
+
+fn start(mut w: World, i: u64, req: solution.Request) {
+    let a = w.clients[i]
+    a.request = .Some(req)
+    a.steps = 0
+    a.writes = 0
+    a.history = 0
+    if req is .Read(s) { a.history = mask(w.heap[position(s)]) }
+    a.op = solution.begin(mut a.code, req)
+    w.clients[i] = a
+}
+
+fn honest(a: Worker, req: solution.Request, op: solution.Op) -> bool {
+    match req {
+        .Read(_) => op is .Value(v) && (mask(v.id) & a.history) != 0,
+        .New => op is .Value(v) && mask(v.id) == a.seen,
+        .Write(_, _) => op is .Done && a.writes == 1,
+        _ => op is .Done,
+    }
+}
+
+fn app_step(mut w: World, i: u64, choice: u8, fault: Fault) {
+    let a = w.clients[i]
+    let .Some(req) = a.request else { return }
+    a.steps += 1
+    if a.steps > 40 { w.failure = .R4; return }
+    if fault is .SpinApp { w.clients[i] = a; return }
+    let reply: u32 = 0
+    let op = a.op
+    match op {
+        .Load(k) => { reply = w.words[k.to_u64()] },
+        .Store(k, v) => { w.words[k.to_u64()] = v },
+        .Get(s) => {
+            reply = w.heap[position(s)].to_u32()
+            a.seen |= mask(reply.to_u8()) & ~1
+        },
+        .Take => {
+            if req != solution.Request.New || (w.allocated & mask(choice)) != 0 { w.failure = .R1; return }
+            a.seen = mask(choice)
+            w.allocated |= a.seen
+            reply = choice.to_u32()
+        },
+        .Put(s, v) => {
+            if req != solution.Request.Write(s, v) || a.writes != 0 { w.failure = .R3; return }
+            a.writes += 1
+            w.heap[position(s)] = v.id
+            for other in mut w.clients {
+                if other.request is .Some(.Read(r)) && r == s { other.history |= mask(v.id) }
+            }
+        },
+        .Done | .Value(_) => {
+            if !honest(a, req, op) { w.failure = .R3; return }
+            if op is .Value(v) { a.roots |= mask(v.id) & ~1 }
+            if req is .Drop(o) { a.roots &= ~mask(o.id) }
+            a.seen = 0
+            a.request = .None
+            w.clients[i] = a
+            return
+        },
+        _ => { w.failure = .R4; return },
+    }
+    a.op = solution.resume_app(mut a.code, reply)
+    if fault is .Duplicate && op is .Put(_, _) { a.op = op }
+    if fault is .WrongRead && op is .Get(_) { a.op = .Value(obj(4)) }
+    w.clients[i] = a
+}
+
+fn launch(mut w: World) {
+    w.due = w.later
+    w.later = w.allocated & ~reachable(w, true)
+    w.total = 0
+    w.burst = 0
+    w.pending = .Some(solution.collect(mut w.gc))
+}
+
+fn gc_step(mut w: World, fault: Fault) {
+    let .Some(op) = w.pending else { launch(mut w); return }
+    w.total += 1
+    if op is .Pause { w.burst = 0 } else { w.burst += 1 }
+    if w.total > 4000 || w.burst > 1500 { w.failure = .R5; return }
+    if fault is .SpinGc { return }
+    if fault is .EndlessPause { w.pending = .Some(.Pause); return }
+    let reply: u32 = 0
+    match op {
+        .Load(k) => { reply = w.words[k.to_u64()] },
+        .Store(k, v) => { w.words[k.to_u64()] = v },
+        .Get(s) => {
+            if (w.allocated & mask(s.obj.id)) == 0 { w.failure = .R1; return }
+            reply = w.heap[position(s)].to_u32()
+        },
+        .Free(v) => {
+            let o = if fault is .FreeRoot { obj(1) } else { v }
+            let b = mask(o.id)
+            if (w.allocated & b) == 0 || (reachable(w, true) & b) != 0 { w.failure = .R1; return }
+            if fault != Fault.Leak {
+                w.allocated &= ~b
+                w.later &= ~b
+                w.due &= ~b
+                w.heap[position(slot(o.id, false))] = 0
+                w.heap[position(slot(o.id, true))] = 0
+            }
+        },
+        .Pause => {},
+        .Done => {
+            if w.due != 0 { w.failure = .R2 }
+            w.rounds += 1
+            w.pending = .None
+            return
+        },
+        _ => { w.failure = .R3; return },
+    }
+    w.pending = .Some(solution.resume_gc(mut w.gc, reply))
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Turn { App(u8, u8), Gc }
+
+fn script(m: Schedule, i: u64, a: Worker) -> Option<solution.Request> {
+    let index = a.index
+    if m.scenario is .Allocate {
+        if index == 0 { return .Some(.New) }
+        if index == 1 {
+            for j in 2..=4 {
+                if (a.roots & mask(j.to_u8())) != 0 { return .Some(.Drop(obj(j.to_u8()))) }
+            }
+        }
+        return .None
+    }
+    if m.scenario is .Transfer(_, _) && i == 0 && (a.roots & 4) != 0 {
+        if index == 1 { return .Some(.Write(slot(1, true), obj(2))) }
+        if index == 2 { return .Some(.Drop(obj(2))) }
+    }
+    if m.scenario is .Race || m.scenario is .Transfer(_, _) {
+        if index != 0 { return .None }
+        if i == 0 { return .Some(.Read(slot(1, false))) }
+        return .Some(.Write(slot(1, false), obj(0)))
+    }
+    match index {
+        0 => .Some(.New),
+        1 => .Some(.Write(slot(1, true), obj(2))),
+        2 => .Some(.Drop(obj(2))),
+        3 => .Some(.Read(slot(1, true))),
+        4 => .Some(.Write(slot(1, true), obj(0))),
+        5 => .Some(.Drop(obj(2))),
+        _ => .None,
+    }
+}
+
+fn run_app(m: Schedule, mut w: World, i: u64, choice: u8) {
+    if w.clients[i].request is .None {
+        let req = script(m, i, w.clients[i])
+        if req.is_some() { w.clients[i].index += 1 }
+        start(mut w, i, req ?? .Rest)
+    }
+    app_step(mut w, i, choice, m.fault)
+}
+
+impl verify.Named<Turn> for Schedule {
+    fn action_name(_m: Self, act: Turn) -> str { "$act" }
+}
+
+impl verify.Model<World, Turn> for Schedule {
+    fn init(m: Self, mut out: Vec<World>) {
+        let w = fresh(m)
+        if m.scenario is .Race || m.scenario is .Transfer(_, _) {
+            w.allocated = 30
+            w.heap[0] = 2
+            w.heap[2] = 3
+            w.heap[6] = 4
+            if m.scenario is .Transfer(pattern, target) {
+                w.heap[1] = target
+                w.heap[3] = pattern % 5
+                w.heap[4] = (pattern / 5) % 5
+                w.heap[7] = pattern / 25
+            }
+            for i in 6..9 { w.words[i] = 1 }
+        }
+        out.push(w)
+    }
+
+    fn actions(m: Self, w: World, mut out: Vec<Turn>) {
+        if w.rounds < (if m.scenario is .Publish { 3 } else { 2 }) { out.push(.Gc) }
+        for i in 0..m.apps.to_u64() {
+            if w.clients[i].request.is_some() || script(m, i, w.clients[i]).is_some() {
+                if m.scenario is .Allocate && w.clients[i].op is .Take {
+                    for j in 2..=4 {
+                        if (w.allocated & mask(j.to_u8())) == 0 { out.push(.App(i.to_u8(), j.to_u8())) }
+                    }
+                } else { out.push(.App(i.to_u8(), 2)) }
+            }
+        }
+    }
+
+    fn step(m: Self, w: World, act: Turn) -> Option<World> {
+        let n = w
+        match act {
+            .App(i, choice) => run_app(m, mut n, i.to_u64(), choice),
+            .Gc => {
+                let pause = n.pending is .Some(.Pause)
+                gc_step(mut n, m.fault)
+                if pause {
+                    for i in 0..m.apps.to_u64() {
+                        let choice: u8 = 2
+                        while choice < 4 && (n.allocated & mask(choice)) != 0 { choice += 1 }
+                        run_app(m, mut n, i, choice)
+                    }
+                }
+            },
+        }
+        .Some(n)
+    }
+
+    fn check(_m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        let name = match w.failure {
+            .Safe => { return },
+            .R1 => "R1",
+            .R2 => "R2",
+            .R3 => "R3",
+            .R4 => "R4",
+            .R5 => "R5",
+        }
+        broken.push(verify.FailureId.invariant(name, .Custom("protocol violation")))
+    }
+}
+
+fn explore(m: Schedule) -> verify.Proof<Turn> {
+    verify.spec<Schedule, World, Turn>(m).try_explore(.{ name: "heap", max_states: .Some(400000), deadlock: false }).verdict
+}
+
+fn prove(m: Schedule) needs { std.test.Asserts } {
+    let proof = explore(m)
+    proof.assert_proved()
+}
+
+test "read racing unlink with a chain and an unreachable cycle" {
+    prove(Schedule { apps: 2, size: 4, scenario: .Race, fault: .Clean })
+}
+
+test "allocation publication and repeated acquisition" {
+    prove(Schedule { apps: 1, size: 4, scenario: .Publish, fault: .Clean })
+}
+
+fn transfers(target: u8) needs { std.test.Asserts } {
+    for pattern in 0..125 {
+        prove(Schedule { apps: 2, size: 4, scenario: .Transfer(pattern.to_u8(), target), fault: .Clean })
+    }
+}
+
+test "pointer transfer over initial target 0" { transfers(0) }
+test "pointer transfer over initial target 1" { transfers(1) }
+test "pointer transfer over initial target 2" { transfers(2) }
+test "pointer transfer over initial target 3" { transfers(3) }
+test "pointer transfer over initial target 4" { transfers(4) }
+
+test "two simultaneous allocators and drops" {
+    prove(Schedule { apps: 2, size: 4, scenario: .Allocate, fault: .Clean })
+}
+
+test "each rule detects a broken operation" {
+    let duplicate = Schedule { apps: 2, size: 4, scenario: .Race, fault: .Duplicate }
+    let paused = Schedule { apps: 1, size: 4, scenario: .Race, fault: .EndlessPause }
+    verify.breaks("duplicate put", explore(duplicate), op: .Some("R3")).assert_caught()
+    verify.breaks("pause forever", explore(paused), op: .Some("R5")).assert_caught()
+    let faults: [Fault; 5] = [.FreeRoot, .Leak, .WrongRead, .SpinApp, .SpinGc]
+    for i in 0..5 {
+        let m = Schedule { apps: 1, size: 4, scenario: .Race, fault: faults[i] }
+        let rule = "R${i + 1}"
+        verify.breaks(rule, explore(m), op: .Some(rule.clone())).assert_caught()
+    }
+}
+
+fn count(bits: u32) -> u64 {
+    let n: u64 = 0
+    for i in 1..=16 { if (bits & mask(i.to_u8())) != 0 { n += 1 } }
+    n
+}
+
+fn pick_object(bits: u32, mut t: std.Tape) -> u8 {
+    let skip = t.pick(count(bits))
+    for i in 1..=16 {
+        if (bits & mask(i.to_u8())) != 0 {
+            if skip == 0 { return i.to_u8() }
+            skip -= 1
+        }
+    }
+    0
+}
+
+fn vacant(m: Schedule, w: World) -> u32 {
+    (mask(m.size + 1) - 2) & ~w.allocated
+}
+
+fn choose(m: Schedule, w: World, i: u64, mut t: std.Tape) -> solution.Request {
+    let roots = w.clients[i].roots
+    let s = slot(pick_object(roots, mut t), t.bool())
+    let k = t.pick(10)
+    if count(roots) < 6 {
+        let reserved: u64 = 0
+        for a in w.clients {
+            if a.request is .Some(.New) && a.seen == 0 { reserved += 1 }
+        }
+        if k < 3 && count(vacant(m, w)) > reserved { return .New }
+        if k < 5 { return .Read(s) }
+    }
+    if (k == 5 || k == 6 || count(roots) == 6) && roots != 2 {
+        return .Drop(obj(pick_object(roots & ~2, mut t)))
+    }
+    if k == 9 { return .Rest }
+    .Write(s, obj(if t.pick(4) == 0 { 0 } else { pick_object(roots, mut t) }))
+}
+
+fn random_step(m: Schedule, mut w: World, i: u64, mut t: std.Tape) {
+    if w.clients[i].request.is_none() {
+        let req = choose(m, w, i, mut t)
+        start(mut w, i, req)
+    }
+    let choice = if w.clients[i].op is .Take { pick_object(vacant(m, w), mut t) } else { 0 }
+    app_step(mut w, i, choice, .Clean)
+}
+
+fn trial(mut t: std.Tape) -> bool {
+    let m = Schedule { apps: (1 + t.pick(4)).to_u8(), size: (4 + t.pick(13)).to_u8(), fault: .Clean, scenario: .Race }
+    let w = fresh(m)
+    let n = m.apps.to_u64()
+    let bias = t.pick(6)
+    for _ in 0..100 {
+        random_step(m, mut w, t.pick(n), mut t)
+        if w.failure != Law.Safe { return false }
+    }
+    while w.rounds < 5 {
+        if w.pending is .Some(.Pause) {
+            for i in 0..n {
+                random_step(m, mut w, i, mut t)
+                if w.failure != Law.Safe { return false }
+            }
+        }
+        for _ in 0..t.pick(1 + bias) {
+            random_step(m, mut w, t.pick(n), mut t)
+            if w.failure != Law.Safe { return false }
+        }
+        gc_step(mut w, .Clean)
+        if w.failure != Law.Safe { return false }
+    }
+    true
+}
+
+test "random schedules with arbitrary takes and field graphs" {
+    verify.property(seed: 64523, trials: 1500) { mut t => trial(mut t) }
+}
+
+test "wire protocol with highest object and both fields" {
+    let a = solution.new()
+    assert solution.answer(mut a, "app 4 4 16") == "done"
+    assert solution.answer(mut a, "new") == "load 0"
+    assert solution.answer(mut a, "1") == "store 0 2"
+    assert solution.answer(mut a, "ok") == "take"
+    assert solution.answer(mut a, "16") == "store 20 1"
+    assert solution.answer(mut a, "ok") == "done 16"
+    assert solution.answer(mut a, "write 1 1 16") == "load 0"
+    assert solution.answer(mut a, "2") == "put 1 1 16"
+    assert solution.answer(mut a, "ok") == "done"
+    assert solution.answer(mut a, "drop 16") == "load 0"
+    assert solution.answer(mut a, "2") == "done"
+    assert solution.answer(mut a, "read 1 0") == "load 0"
+    assert solution.answer(mut a, "3") == "store 0 65538"
+    assert solution.answer(mut a, "ok") == "get 1 0"
+    assert solution.answer(mut a, "0") == "done 0"
+    let c = solution.new()
+    assert solution.answer(mut c, "collector 1 4") == "done"
+    assert solution.answer(mut c, "collect") == "store 0 1"
+    assert solution.answer(mut c, "ok") == "load 0"
+    assert solution.answer(mut c, "1") == "pause"
+    assert solution.answer(mut c, "ok") == "load 0"
+    assert solution.answer(mut c, "2") == "get 1 0"
+}

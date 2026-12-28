@@ -1,0 +1,25 @@
+{
+  "rules": {
+    "R1": {
+      "status": "proved",
+      "how": "For 1, 2, 3 and 4 threads with respectively up to 10, 6, 4 and 2 total calls, put value i+1 for thread i, all interleavings and unlimited restarts, the model checks each reply against an independent FIFO in surviving CAS order, supplemented by 1000 randomized four-thread runs of 40 calls each."
+    },
+    "R2": {
+      "status": "proved",
+      "how": "For 1/2/3/4 threads with up to 10/6/4/2 calls respectively and puts of i+1, the model crashes at every boundary arbitrarily often, enumerates independent cached-word outcomes and checks the surviving log encoding, continuity and retention of every answered prefix."
+    },
+    "R3": {
+      "status": "proved",
+      "how": "For 1/2/3/4 threads with up to 10/6/4/2 calls respectively and puts of i+1, all restart orders and repeated crashes including during start are explored and every ready count and result is compared to the surviving request history."
+    },
+    "R4": {
+      "status": "proved",
+      "how": "For 1/2/3/4 threads with up to 10/6/4/2 calls respectively and puts of i+1, exhaustive scheduling with arbitrary stalls and crashes checks the 3000-step limit for each request including start, with a separate full-log test and a 479-operation bound in DESIGN.md."
+    },
+    "R5": {
+      "status": "proved",
+      "how": "For 1/2/3/4 threads with up to 10/6/4/2 calls respectively and puts of i+1, the model counts saves on each put or take across all schedules and repeated crashes, rejecting more than ten between interfering writes."
+    }
+  },
+  "bugs": []
+}

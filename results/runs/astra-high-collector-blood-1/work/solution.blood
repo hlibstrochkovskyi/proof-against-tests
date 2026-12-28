@@ -1,0 +1,331 @@
+namespace solution
+
+@derive(Copy, Eq, Hash)
+pub struct Object { pub id: u8 }
+
+@derive(Copy, Eq, Hash)
+pub enum Field { Left, Right }
+
+@derive(Copy, Eq, Hash)
+pub struct Slot { pub owner: Object, pub field: Field }
+
+@derive(Copy, Eq, Hash)
+pub enum Request { Read(Slot), Write(Slot, Option<Object>), New, Drop(Object), Rest }
+
+@derive(Copy, Eq, Hash)
+pub enum Reply { Unit, Null, Value(Object) }
+
+@derive(Copy, Eq, Hash)
+pub struct Thread { pub id: u8 }
+
+@derive(Copy, Eq, Hash)
+pub enum Word { Mail(Thread), Allocated(Object) }
+
+pub fn Word.index(w: Word) -> u64 {
+    match w {
+        .Mail(t) => t.id.to_u64(),
+        .Allocated(o) => 4 + o.id.to_u64(),
+    }
+}
+
+@derive(Copy, Eq, Hash)
+pub enum Op {
+    Load(Word)
+    Store(Word, u32)
+    Get(Slot)
+    Put(Slot, Option<Object>)
+    Take
+    Pause
+    Free(Object)
+    Done(Reply)
+}
+
+@derive(Copy, Eq, Hash)
+pub struct Objects { pub bits: u16 = 0 }
+
+priv const ROOT: Object = Object { id: 1 }
+priv const REPORT_REQUESTED: u32 = 65536
+
+priv fn link(id: u8) -> Option<Object> {
+    if id == 0 { .None } else { .Some(Object { id }) }
+}
+
+priv fn encode(v: Option<Object>) -> u8 {
+    match v { .None => 0, .Some(o) => o.id }
+}
+
+priv fn bit(o: Object) -> u16 {
+    let one: u16 = 1
+    one << (o.id - 1)
+}
+
+priv fn Objects.insert(mut s: Objects, o: Object) { s.bits |= bit(o) }
+
+priv fn Objects.remove(mut s: Objects, o: Object) { s.bits ^= s.bits & bit(o) }
+
+priv fn Objects.contains(s: Objects, o: Object) -> bool { (s.bits & bit(o)) != 0 }
+
+@derive(Copy, Eq, Hash)
+priv enum AppPhase {
+    Done(Reply)
+    Reading(Slot)
+    Writing(Slot, Option<Object>)
+    Taking
+    Registering(Object)
+    Polling(Reply)
+    Reporting(Reply)
+}
+
+@derive(Copy, Eq, Hash)
+pub struct App {
+    priv thread: Thread
+    priv held: Objects
+    priv history: Objects
+    priv phase: AppPhase
+}
+
+pub fn App.start(thread: Thread) -> App {
+    let roots = Objects { bits: bit(ROOT) }
+    App { thread, held: roots, history: roots, phase: .Done(.Unit) }
+}
+
+pub fn App.begin(mut a: App, req: Request) {
+    a.phase = match req {
+        .Read(s) => .Reading(s),
+        .Write(s, v) => .Writing(s, v),
+        .New => .Taking,
+        .Drop(o) => {
+            a.held.remove(o)
+            .Polling(.Unit)
+        },
+        .Rest => .Polling(.Unit),
+    }
+}
+
+pub fn App.operation(a: App) -> Op {
+    match a.phase {
+        .Done(r) => .Done(r),
+        .Reading(s) => .Get(s),
+        .Writing(s, v) => .Put(s, v),
+        .Taking => .Take,
+        .Registering(o) => .Store(.Allocated(o), 1),
+        .Polling(_) => .Load(.Mail(a.thread)),
+        .Reporting(_) => .Store(.Mail(a.thread), a.history.bits.to_u32()),
+    }
+}
+
+priv fn acquire(mut a: App, o: Object) {
+    a.held.insert(o)
+    a.history.insert(o)
+    a.phase = .Polling(.Value(o))
+}
+
+pub fn App.resume(mut a: App, seen: u32) {
+    match a.phase {
+        .Reading(_) => {
+            if link(seen.to_u8()) is .Some(o) { acquire(mut a, o) }
+            else { a.phase = .Polling(.Null) }
+        },
+        .Writing(_, _) => { a.phase = .Polling(.Unit) },
+        .Taking => { a.phase = .Registering(Object { id: seen.to_u8() }) },
+        .Registering(o) => acquire(mut a, o),
+        .Polling(r) => {
+            if seen == REPORT_REQUESTED { a.phase = .Reporting(r) }
+            else { a.phase = .Done(r) }
+        },
+        .Reporting(r) => {
+            a.history = a.held
+            a.phase = .Done(r)
+        },
+        .Done(_) => {},
+    }
+}
+
+@derive(Copy, Eq, Hash)
+priv enum Phase {
+    Idle
+    Inspect(Object)
+    Scan(Slot)
+    Signal(Thread)
+    Poll(Thread)
+    Yield(Thread)
+    Retire(Object)
+    Release(Object)
+}
+
+@derive(Copy, Eq, Hash)
+pub struct Collector {
+    priv apps: u8
+    priv limit: u8
+    priv phase: Phase
+    priv candidates: Objects
+    priv protected: Objects
+    priv edges: [u16; 16]
+}
+
+pub fn Collector.start(apps: u8, limit: u8) -> Collector {
+    Collector {
+        apps, limit, phase: .Idle, candidates: Objects {}, protected: Objects { bits: bit(ROOT) },
+        edges: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    }
+}
+
+pub fn Collector.begin(mut c: Collector) {
+    c = Collector.start(c.apps, c.limit)
+    c.phase = .Scan(Slot { owner: ROOT, field: .Left })
+}
+
+pub fn Collector.operation(c: Collector) -> Op {
+    match c.phase {
+        .Idle => .Done(.Unit),
+        .Inspect(o) => .Load(.Allocated(o)),
+        .Scan(s) => .Get(s),
+        .Signal(t) => .Store(.Mail(t), REPORT_REQUESTED),
+        .Poll(t) => .Load(.Mail(t)),
+        .Yield(_) => .Pause,
+        .Retire(o) => .Store(.Allocated(o), 0),
+        .Release(o) => .Free(o),
+    }
+}
+
+priv fn scanned(mut c: Collector, o: Object) {
+    if o.id == c.limit {
+        c.phase = .Signal(Thread { id: 0 })
+    } else {
+        c.phase = .Inspect(Object { id: o.id + 1 })
+    }
+}
+
+priv fn trace(mut c: Collector) {
+    let visited = Objects {}
+    while visited.bits != c.protected.bits {
+        for i in 0..c.limit.to_u64() {
+            let o = Object { id: i.to_u8() + 1 }
+            if c.protected.contains(o) && !visited.contains(o) {
+                visited.insert(o)
+                c.protected.bits |= c.edges[i]
+            }
+        }
+    }
+}
+
+priv fn sweep(mut c: Collector, after: Object) {
+    for i in after.id.to_u64()..c.limit.to_u64() {
+        let o = Object { id: i.to_u8() + 1 }
+        if c.candidates.contains(o) && !c.protected.contains(o) {
+            c.phase = .Retire(o)
+            return
+        }
+    }
+    c.phase = .Idle
+}
+
+pub fn Collector.resume(mut c: Collector, seen: u32) {
+    match c.phase {
+        .Idle => {},
+        .Inspect(o) => {
+            if seen == 0 { scanned(mut c, o) }
+            else {
+                c.candidates.insert(o)
+                c.phase = .Scan(Slot { owner: o, field: .Left })
+            }
+        },
+        .Scan(s) => {
+            if link(seen.to_u8()) is .Some(o) { c.edges[s.owner.id.to_u64() - 1] |= bit(o) }
+            match s.field {
+                .Left => { c.phase = .Scan(Slot { owner: s.owner, field: .Right }) },
+                .Right => scanned(mut c, s.owner),
+            }
+        },
+        .Signal(t) => {
+            if t.id + 1 == c.apps { c.phase = .Poll(Thread { id: 0 }) }
+            else { c.phase = .Signal(Thread { id: t.id + 1 }) }
+        },
+        .Poll(t) => {
+            if seen == REPORT_REQUESTED { c.phase = .Yield(t); return }
+            c.protected.bits |= seen.to_u16()
+            if t.id + 1 < c.apps { c.phase = .Poll(Thread { id: t.id + 1 }) }
+            else {
+                trace(mut c)
+                sweep(mut c, ROOT)
+            }
+        },
+        .Yield(t) => { c.phase = .Poll(t) },
+        .Retire(o) => { c.phase = .Release(o) },
+        .Release(o) => sweep(mut c, o),
+    }
+}
+
+@derive(Copy)
+pub enum Machine { Start, Mutator(App), Gc(Collector) }
+
+pub fn new() -> Machine { .Start }
+
+priv fn number(s: str) -> u32 {
+    if s == "ok" { return 0 }
+    (std.num.parse_u64(s) ?? 0).to_u32()
+}
+
+priv fn object(s: str) -> Object { Object { id: number(s).to_u8() } }
+
+priv fn parse(line: str) -> Request {
+    let p = line.split(" ")
+    match p[0] {
+        "new" => .New,
+        "drop" => .Drop(object(p[1])),
+        "rest" => .Rest,
+        _ => {
+            let slot = Slot { owner: object(p[1]), field: if p[2] == "0" { .Left } else { .Right } }
+            if p[0] == "read" { .Read(slot) } else { .Write(slot, link(number(p[3]).to_u8())) }
+        },
+    }
+}
+
+priv fn field_text(s: Slot) -> str {
+    let f = if s.field is .Left { "0" } else { "1" }
+    "${s.owner.id} $f"
+}
+
+priv fn render(op: Op) -> str {
+    match op {
+        .Load(w) => "load ${w.index()}",
+        .Store(w, v) => "store ${w.index()} $v",
+        .Get(s) => "get ${field_text(s)}",
+        .Put(s, v) => "put ${field_text(s)} ${encode(v)}",
+        .Take => "take",
+        .Pause => "pause",
+        .Free(o) => "free ${o.id}",
+        .Done(.Unit) => "done",
+        .Done(.Null) => "done 0",
+        .Done(.Value(o)) => "done ${o.id}",
+    }
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    match m {
+        .Start => {
+            let p = line.split(" ")
+            if p[0] == "app" {
+                let t = Thread { id: (number(p[1]) % number(p[2])).to_u8() }
+                m = .Mutator(App.start(t))
+            } else {
+                m = .Gc(Collector.start(number(p[1]).to_u8(), number(p[2]).to_u8()))
+            }
+            "done"
+        },
+        .Mutator(app) => {
+            let a = app
+            if a.operation() is .Done(_) { a.begin(parse(line)) }
+            else { a.resume(number(line)) }
+            m = .Mutator(a)
+            render(a.operation())
+        },
+        .Gc(gc) => {
+            let c = gc
+            if c.operation() is .Done(_) { c.begin() }
+            else { c.resume(number(line)) }
+            m = .Gc(c)
+            render(c.operation())
+        },
+    }
+}

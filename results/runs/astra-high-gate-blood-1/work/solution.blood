@@ -1,0 +1,244 @@
+namespace solution
+
+@derive(Copy, Eq, Ord, Hash)
+priv struct Thread { priv number: u8 }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Mode { Read, Write }
+
+@derive(Copy, Eq, Ord, Hash)
+priv enum Grant { CountedReader, QueuedReader, Writer }
+
+@derive(Copy, Eq, Ord, Hash)
+priv enum Exit { Unlock, Cancel }
+
+@derive(Copy, Eq, Ord, Hash)
+priv enum AfterWake { Finish(Exit), RecheckReader }
+
+@derive(Copy, Eq, Ord, Hash)
+priv struct Word { bits: u32 }
+
+priv const READER: u32 = 0x10000000
+priv const WRITER: u32 = 0x01000000
+priv const OWNERS: u32 = 0xff000000
+priv const QUEUE: u32 = 0x00ffffff
+priv const QUEUED_WRITERS: u32 = 0x00888888
+
+priv fn Word.has_writer(w: Word) -> bool {
+    w.bits & (WRITER | QUEUED_WRITERS) != 0
+}
+
+priv fn Word.append(w: Word, id: Thread, mode: Mode) -> Word {
+    let code = id.number.to_u32() | if mode == .Write { 8 } else { 0 }
+    let owners = w.bits & OWNERS
+    if mode == .Read { owners -= READER }
+    Word { bits: owners | ((w.bits & QUEUE) << 4) | code }
+}
+
+priv fn Word.position(w: Word, id: Thread) -> u32 {
+    let shift: u32 = 0
+    while shift < 24 && ((w.bits >> shift) & 7) != id.number.to_u32() { shift += 4 }
+    shift
+}
+
+priv fn Word.remove(w: Word, id: Thread) -> Word {
+    let shift = w.position(id)
+    let low: u32 = (1 << shift) - 1
+    let tail = w.bits & low
+    let head = ((w.bits & QUEUE) >> (shift + 4)) << shift
+    Word { bits: (w.bits & OWNERS) | head | tail }
+}
+
+priv fn Word.blocked(w: Word, id: Thread, mode: Mode) -> bool {
+    let earlier = (w.bits & QUEUE) >> (w.position(id) + 4)
+    match mode {
+        .Read => w.bits & WRITER != 0 || earlier & QUEUED_WRITERS != 0,
+        .Write => w.bits & OWNERS != 0 || earlier != 0,
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+priv enum Phase {
+    Free
+    Abandoned
+    Holding(Grant)
+    Reserve
+    Insert(Mode, Word)
+    Inspect(Mode)
+    Sleep(Mode, Word)
+    ClaimWriter(Word)
+    ReleaseReader
+    ReleaseWriter
+    Find(Exit)
+    Delete(Exit, Word)
+    Signal(AfterWake)
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Machine {
+    Starting
+    Running { id: Thread, phase: Phase }
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Input {
+    Start(u8)
+    Lock(Mode)
+    Unlock
+    Seen(u32)
+    Stale
+    Woke
+    Cancel
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Output {
+    Load
+    Cas(u32, u32)
+    Add(u32)
+    Wait(u32)
+    Wake
+    Done
+    GaveUp
+}
+
+pub fn new() -> Machine { .Starting }
+
+priv fn insertion(w: Word, id: Thread, mode: Mode) -> Word {
+    if mode == .Write && w.bits == 0 { return Word { bits: WRITER } }
+    w.append(id, mode)
+}
+
+priv fn operation(id: Thread, phase: Phase) -> Output {
+    match phase {
+        .Free => .Done,
+        .Holding(_) => .Done,
+        .Abandoned => .GaveUp,
+        .Reserve => .Add(READER),
+        .Insert(mode, w) => .Cas(w.bits, insertion(w, id, mode).bits),
+        .Inspect(_) => .Load,
+        .Sleep(_, w) => .Wait(w.bits),
+        .ClaimWriter(w) => .Cas(w.bits, w.remove(id).bits | WRITER),
+        .ReleaseReader => .Add(std.u32.MAX - READER + 1),
+        .ReleaseWriter => .Add(std.u32.MAX - WRITER + 1),
+        .Find(_) => .Load,
+        .Delete(_, w) => .Cas(w.bits, w.remove(id).bits),
+        .Signal(_) => .Wake,
+    }
+}
+
+priv fn reserve(w: Word) -> Phase {
+    if w.has_writer() { return .Insert(.Read, w) }
+    .Holding(.CountedReader)
+}
+
+priv fn inserted(id: Thread, mode: Mode, old: Word) -> Phase {
+    if mode == .Write && old.bits == 0 { return .Holding(.Writer) }
+    let w = insertion(old, id, mode)
+    if mode == .Read && w.bits & OWNERS == 0 { return .Signal(.RecheckReader) }
+    .Sleep(mode, w)
+}
+
+priv fn finish(exit: Exit) -> Phase {
+    match exit { .Unlock => .Free, .Cancel => .Abandoned }
+}
+
+priv fn removed(w: Word, exit: Exit) -> Phase {
+    if w.bits & QUEUE != 0 { return .Signal(.Finish(exit)) }
+    finish(exit)
+}
+
+priv fn observed(id: Thread, phase: Phase, w: Word) -> Phase {
+    match phase {
+        .Reserve => reserve(Word { bits: w.bits + READER }),
+        .Insert(mode, old) => {
+            if w == old { return inserted(id, mode, old) }
+            if mode == .Read { return reserve(w) }
+            .Insert(.Write, w)
+        },
+        .Inspect(mode) => {
+            if w.blocked(id, mode) { return .Sleep(mode, w) }
+            if mode == .Read { return .Holding(.QueuedReader) }
+            .ClaimWriter(w)
+        },
+        .ClaimWriter(old) => {
+            if w == old { return .Holding(.Writer) }
+            .Inspect(.Write)
+        },
+        .ReleaseReader => removed(w, .Unlock),
+        .ReleaseWriter => removed(w, .Unlock),
+        .Find(exit) => .Delete(exit, w),
+        .Delete(exit, old) => {
+            if w != old { return .Delete(exit, w) }
+            removed(w.remove(id), exit)
+        },
+        .Signal(after) => match after {
+            .Finish(exit) => finish(exit),
+            .RecheckReader => .Inspect(.Read),
+        },
+        _ => phase,
+    }
+}
+
+priv fn advance(id: Thread, phase: Phase, input: Input) -> Phase {
+    match input {
+        .Lock(.Read) => .Reserve,
+        .Lock(.Write) => .Insert(.Write, Word { bits: 0 }),
+        .Unlock => match phase {
+            .Holding(.Writer) => .ReleaseWriter,
+            .Holding(.CountedReader) => .ReleaseReader,
+            .Holding(.QueuedReader) => .Find(.Unlock),
+            _ => phase,
+        },
+        .Seen(bits) => observed(id, phase, Word { bits }),
+        .Cancel => .Find(.Cancel),
+        .Stale => retry(phase),
+        .Woke => retry(phase),
+        .Start(_) => phase,
+    }
+}
+
+priv fn retry(phase: Phase) -> Phase {
+    if phase is .Sleep(mode, _) { return .Inspect(mode) }
+    phase
+}
+
+pub fn step(mut m: Machine, input: Input) -> Output {
+    if input is .Start(number) {
+        m = .Running { id: Thread { number }, phase: .Free }
+        return .Done
+    }
+    let .Running { id, phase } = m else { return .Done }
+    let next = advance(id, phase, input)
+    m = .Running { id, phase: next }
+    operation(id, next)
+}
+
+priv fn parse(line: str) -> Input {
+    match line {
+        "lock_read" => .Lock(.Read),
+        "lock_write" => .Lock(.Write),
+        "unlock" => .Unlock,
+        "stale" => .Stale,
+        "woke" => .Woke,
+        "cancel" => .Cancel,
+        _ => {
+            if line.starts_with("thread ") { return .Start(line.byte(7) - 48) }
+            .Seen((std.num.parse_u64(line) ?? 0).to_u32())
+        },
+    }
+}
+
+priv fn render(output: Output) -> str {
+    match output {
+        .Load => "load 0",
+        .Cas(old, next) => "cas 0 $old $next",
+        .Add(delta) => "add 0 $delta",
+        .Wait(value) => "wait 0 $value",
+        .Wake => "wake 0 6",
+        .Done => "done",
+        .GaveUp => "gave_up",
+    }
+}
+
+pub fn answer(mut m: Machine, line: str) -> str { render(step(mut m, parse(line))) }

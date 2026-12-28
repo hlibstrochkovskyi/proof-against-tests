@@ -1,0 +1,25 @@
+{
+  "rules": {
+    "R1": {
+      "status": "tested",
+      "how": "The model orders requests at successful CAS operations within their calls and checks each answer against FIFO replay in two-thread races and 1000 randomized schedules."
+    },
+    "R2": {
+      "status": "tested",
+      "how": "After per-word crash choices the model checks that memory retains a contiguous prefix including every answered request and every previously recovered entry, then exercises the recovered queue."
+    },
+    "R3": {
+      "status": "tested",
+      "how": "The model compares each ready count and result with the surviving requests of that thread, including interrupted requests and repeated crashes during recovery."
+    },
+    "R4": {
+      "status": "tested",
+      "how": "The simulator enforces the 3000-step limit during solo execution, including paused competitors, a 120-entry backlog and recovery of all 160 entries."
+    },
+    "R5": {
+      "status": "tested",
+      "how": "The simulator counts saves during each solo stretch of a put or take and rejects the eleventh, including when a stalled writer needs its entry saved."
+    }
+  },
+  "bugs": []
+}

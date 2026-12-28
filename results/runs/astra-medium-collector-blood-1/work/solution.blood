@@ -1,0 +1,262 @@
+namespace solution
+
+@derive(Copy, Eq, Hash)
+pub struct Obj { pub id: u8 }
+
+@derive(Copy, Eq, Hash)
+pub enum Field { Left, Right }
+
+@derive(Copy, Eq, Hash)
+pub struct Slot { pub obj: Obj, pub field: Field }
+
+@derive(Copy, Eq, Hash)
+pub enum Request { Read(Slot), Write(Slot, Obj), New, Drop(Obj), Rest }
+
+@derive(Copy, Eq, Hash)
+pub enum Op {
+    Load(u8), Store(u8, u32), Get(Slot), Put(Slot, Obj), Take, Free(Obj), Pause,
+    Done, Value(Obj)
+}
+
+fn bit(o: Obj) -> u32 {
+    if o.id == 0 { return 0 }
+    let one: u32 = 1
+    one << o.id
+}
+
+fn message(p: Phase) -> u32 {
+    match p { .Reset => 1, .Report => 3 }
+}
+
+fn allocation(o: Obj) -> u8 { 4 + o.id }
+
+@derive(Copy, Eq, Hash)
+enum AppStep { Poll(Request), Ack(Request), Reading, Taking, Allocated(Obj), Finish }
+
+@derive(Copy, Eq, Hash)
+pub struct App {
+    word: u8,
+    held: u32,
+    log: u32,
+    pc: AppStep
+}
+
+pub fn client(word: u8) -> App {
+    App { word, held: 2, log: 2, pc: .Finish }
+}
+
+pub fn begin(mut a: App, req: Request) -> Op {
+    a.pc = .Poll(req)
+    .Load(a.word)
+}
+
+fn perform(mut a: App, req: Request) -> Op {
+    a.pc = .Finish
+    match req {
+        .Read(s) => { a.pc = .Reading; .Get(s) },
+        .Write(s, v) => .Put(s, v),
+        .New => { a.pc = .Taking; .Take },
+        .Drop(o) => { a.held &= ~bit(o); .Done },
+        .Rest => .Done,
+    }
+}
+
+pub fn resume_app(mut a: App, reply: u32) -> Op {
+    match a.pc {
+        .Poll(req) => {
+            if reply == message(.Reset) { a.log = a.held }
+            if (reply & 1) != 0 {
+                a.pc = .Ack(req)
+                return .Store(a.word, a.log)
+            }
+            perform(mut a, req)
+        },
+        .Ack(req) => perform(mut a, req),
+        .Reading | .Taking => {
+            let o = Obj { id: reply.to_u8() }
+            a.held |= bit(o)
+            a.log |= bit(o)
+            if a.pc is .Taking {
+                a.pc = .Allocated(o)
+                return .Store(allocation(o), 1)
+            }
+            .Value(o)
+        },
+        .Allocated(o) => .Value(o),
+        .Finish => .Done,
+    }
+}
+
+@derive(Copy, Eq, Hash)
+enum Phase { Reset, Report }
+
+@derive(Copy, Eq, Hash)
+enum Scan {
+    Signal(Phase, u8), Wait(Phase, u8), Yielded(Phase, u8),
+    Check(Obj), Edge(Slot), Retire(Obj), Reclaim(Obj)
+}
+
+@derive(Copy, Eq, Hash)
+pub struct Collector {
+    apps: u8,
+    size: u8,
+    pc: Scan,
+    candidates: u32,
+    marked: u32,
+    edges: [u32; 16]
+}
+
+pub fn collector(apps: u8, size: u8) -> Collector {
+    Collector {
+        apps, size, pc: .Signal(.Reset, 0), candidates: 0, marked: 2,
+        edges: [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+    }
+}
+
+fn signal(mut c: Collector, phase: Phase, i: u8) -> Op {
+    c.pc = .Signal(phase, i)
+    .Store(i, message(phase))
+}
+
+pub fn collect(mut c: Collector) -> Op {
+    c = collector(c.apps, c.size)
+    signal(mut c, .Reset, 0)
+}
+
+fn poll(mut c: Collector, p: Phase, i: u8) -> Op {
+    c.pc = .Wait(p, i)
+    .Load(i)
+}
+
+fn edge(mut c: Collector, o: Obj, f: Field) -> Op {
+    let slot = Slot { obj: o, field: f }
+    c.pc = .Edge(slot)
+    .Get(slot)
+}
+
+fn advance(mut c: Collector, o: Obj) -> Op {
+    if o.id == c.size { return signal(mut c, .Report, 0) }
+    let next = Obj { id: o.id + 1 }
+    c.pc = .Check(next)
+    .Load(allocation(next))
+}
+
+fn sweep(mut c: Collector) -> Op {
+    for i in 2..=c.size.to_u64() {
+        let o = Obj { id: i.to_u8() }
+        if (c.candidates & ~c.marked & bit(o)) != 0 {
+            c.candidates &= ~bit(o)
+            c.pc = .Retire(o)
+            return .Store(allocation(o), 0)
+        }
+    }
+    .Done
+}
+
+fn trace(mut c: Collector) -> Op {
+    loop {
+        let before = c.marked
+        for i in 0..c.size.to_u64() {
+            if (before & bit(Obj { id: (i + 1).to_u8() })) != 0 {
+                c.marked |= c.edges[i]
+            }
+        }
+        if before == c.marked { break }
+    }
+    sweep(mut c)
+}
+
+pub fn resume_gc(mut c: Collector, reply: u32) -> Op {
+    match c.pc {
+        .Signal(p, i) => {
+            if i + 1 < c.apps { return signal(mut c, p, i + 1) }
+            poll(mut c, p, 0)
+        },
+        .Wait(p, i) => {
+            if (reply & 1) != 0 {
+                c.pc = .Yielded(p, i)
+                return .Pause
+            }
+            if p is .Report { c.marked |= reply }
+            if i + 1 < c.apps { return poll(mut c, p, i + 1) }
+            if p is .Reset { return edge(mut c, Obj { id: 1 }, .Left) }
+            trace(mut c)
+        },
+        .Yielded(p, i) => poll(mut c, p, i),
+        .Check(o) => {
+            if reply == 0 { return advance(mut c, o) }
+            c.candidates |= bit(o)
+            edge(mut c, o, .Left)
+        },
+        .Edge(s) => {
+            c.edges[s.obj.id.to_u64() - 1] |= bit(Obj { id: reply.to_u8() })
+            if s.field is .Left { return edge(mut c, s.obj, .Right) }
+            advance(mut c, s.obj)
+        },
+        .Retire(o) => { c.pc = .Reclaim(o); .Free(o) },
+        .Reclaim(_) => sweep(mut c),
+    }
+}
+
+@derive(Copy)
+pub enum Machine { Boot, Worker(App), Manager(Collector) }
+
+pub fn new() -> Machine { .Boot }
+
+fn number(s: str) -> u32 { (std.num.parse_u64(s) ?? 0).to_u32() }
+
+fn slot(parts: [str]) -> Slot {
+    Slot { obj: Obj { id: number(parts[1]).to_u8() }, field: if parts[2] == "0" { .Left } else { .Right } }
+}
+
+fn address(s: Slot) -> str {
+    let f = if s.field is .Left { "0" } else { "1" }
+    "${s.obj.id} $f"
+}
+
+fn render(op: Op) -> str {
+    match op {
+        .Load(w) => "load $w",
+        .Store(w, v) => "store $w $v",
+        .Get(s) => "get ${address(s)}",
+        .Put(s, v) => "put ${address(s)} ${v.id}",
+        .Take => "take",
+        .Free(o) => "free ${o.id}",
+        .Pause => "pause",
+        .Done => "done",
+        .Value(o) => "done ${o.id}",
+    }
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    let parts = line.split(" ")
+    match m {
+        .Boot => {
+            if parts[0] == "app" {
+                m = .Worker(client((number(parts[1]) % number(parts[2])).to_u8()))
+            } else {
+                m = .Manager(collector(number(parts[1]).to_u8(), number(parts[2]).to_u8()))
+            }
+            "done"
+        },
+        .Worker(a) => {
+            let worker = a
+            let op = match parts[0] {
+                "read" => begin(mut worker, .Read(slot(parts))),
+                "write" => begin(mut worker, .Write(slot(parts), Obj { id: number(parts[3]).to_u8() })),
+                "drop" => begin(mut worker, .Drop(Obj { id: number(parts[1]).to_u8() })),
+                "new" => begin(mut worker, .New),
+                "rest" => begin(mut worker, .Rest),
+                _ => resume_app(mut worker, number(line)),
+            }
+            m = .Worker(worker)
+            render(op)
+        },
+        .Manager(c) => {
+            let gc = c
+            let op = if line == "collect" { collect(mut gc) } else { resume_gc(mut gc, number(line)) }
+            m = .Manager(gc)
+            render(op)
+        },
+    }
+}

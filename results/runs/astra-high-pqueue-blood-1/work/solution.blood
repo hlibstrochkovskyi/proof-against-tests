@@ -1,0 +1,133 @@
+namespace solution
+
+@derive(Copy, Eq, Hash)
+priv struct ThreadId { number: u32 }
+
+@derive(Copy, Eq, Hash)
+priv struct Item { value: u32 }
+
+@derive(Copy, Eq, Hash)
+priv enum Operation { Put(Item), Take }
+
+@derive(Copy, Eq, Hash)
+priv struct Entry { owner: ThreadId, op: Operation }
+
+priv const RADIX: u32 = 1000001
+
+priv fn encode(e: Entry) -> u32 {
+    let payload: u32 = match e.op { .Put(item) => item.value, .Take => 0 }
+    (e.owner.number + 1) * RADIX + payload
+}
+
+priv fn decode(word: u32) -> Entry {
+    let payload = word % RADIX
+    Entry {
+        owner: ThreadId { number: word / RADIX - 1 },
+        op: if payload == 0 { .Take } else { .Put(Item { value: payload }) },
+    }
+}
+
+@derive(Copy, Eq, Hash)
+priv enum Goal { Recover, Append(Operation) }
+
+@derive(Copy, Eq, Hash)
+priv enum Phase {
+    Fresh
+    Idle
+    Reading(Goal)
+    SavingPrefix(Goal)
+    Claiming(Operation)
+    SavingEntry(Operation)
+}
+
+@derive(Eq, Hash)
+pub struct Machine {
+    priv phase: Phase
+    priv id: ThreadId
+    priv next: u32 = 0
+    priv puts: Vec<Item> = []
+    priv head: u64 = 0
+    priv count: u32 = 0
+    priv last: u32 = 0
+}
+
+pub fn new() -> Machine {
+    Machine { phase: .Fresh, id: ThreadId { number: 0 } }
+}
+
+priv fn apply(mut m: Machine, e: Entry) {
+    let result: u32 = 0
+    match e.op {
+        .Put(item) => m.puts.push(item),
+        .Take => {
+            if m.head < m.puts.len() {
+                result = m.puts[m.head].value
+                m.head += 1
+            }
+        },
+    }
+    if e.owner == m.id {
+        m.count += 1
+        m.last = result
+    }
+    m.next += 1
+}
+
+priv fn read_next(mut m: Machine, goal: Goal) -> str {
+    m.phase = .Reading(goal)
+    "load ${m.next}"
+}
+
+priv fn after_prefix(mut m: Machine, goal: Goal) -> str {
+    match goal {
+        .Recover => {
+            m.phase = .Idle
+            "ready ${m.count} ${m.last}"
+        },
+        .Append(op) => {
+            m.phase = .Claiming(op)
+            "cas ${m.next} 0 ${encode(Entry { owner: m.id, op })}"
+        },
+    }
+}
+
+priv fn number(s: str) -> u32 { (std.num.parse_u64(s) ?? 0).to_u32() }
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    match m.phase {
+        .Fresh => {
+            let fields = line.split(" ")
+            m.id = ThreadId { number: number(fields[1]) }
+            read_next(mut m, .Recover)
+        },
+        .Idle => {
+            let op: Operation = if line == "take" { .Take } else { .Put(Item { value: number(line[4..]) }) }
+            after_prefix(mut m, .Append(op))
+        },
+        .Reading(goal) => {
+            let word = number(line)
+            if word != 0 {
+                apply(mut m, decode(word))
+                return read_next(mut m, goal)
+            }
+            if m.next == 0 { return after_prefix(mut m, goal) }
+            m.phase = .SavingPrefix(goal)
+            "save ${m.next - 1}"
+        },
+        .SavingPrefix(goal) => after_prefix(mut m, goal),
+        .Claiming(op) => {
+            let seen = number(line)
+            if seen != 0 {
+                apply(mut m, decode(seen))
+                return read_next(mut m, .Append(op))
+            }
+            apply(mut m, Entry { owner: m.id, op })
+            m.phase = .SavingEntry(op)
+            "save ${m.next - 1}"
+        },
+        .SavingEntry(op) => {
+            m.phase = .Idle
+            match op { .Put(_) => "done", .Take => "done ${m.last}" }
+        },
+    }
+}

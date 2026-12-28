@@ -1,0 +1,14 @@
+namespace solution_tests
+
+test "solo read then write" {
+    let m = solution.new()
+    assert solution.answer(mut m, "thread 6") == "done"
+    assert solution.answer(mut m, "lock_read") == "add 0 268435456"
+    assert solution.answer(mut m, "0") == "done"
+    assert solution.answer(mut m, "unlock") == "add 0 4026531840"
+    assert solution.answer(mut m, "268435456") == "done"
+    assert solution.answer(mut m, "lock_write") == "cas 0 0 16777216"
+    assert solution.answer(mut m, "0") == "done"
+    assert solution.answer(mut m, "unlock") == "add 0 4278190080"
+    assert solution.answer(mut m, "16777216") == "done"
+}
