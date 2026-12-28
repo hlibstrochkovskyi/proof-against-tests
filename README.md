@@ -117,4 +117,3 @@ python3 report/build.py      # build the results page
 - Each combination runs once. Trust the totals, not a single result.
 - Blood is an early pre-alpha, first released on 22 December 2026. The models have seen years of Rust and almost no Blood.
 - Blood and Rust differ in both the language and the way of checking. A difference can come from either.
-- This benchmark was built with Claude Code, and three of the six models are Claude models.
