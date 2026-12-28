@@ -73,9 +73,9 @@ That's too few to call a winner. The [results page](https://hlibstrochkovskyi.gi
 1. An agent gets a task, strict rules and a small working example. It works alone, without internet access.
 2. It writes the program and checks it: with random tests in Rust, with proofs in Blood.
 3. The simulator runs the program thousands of times. It pauses threads at the worst moment, cuts the power and loses messages. One broken rule, and the program has failed.
-4. We compare what held, how long it took and what it cost.
+4. I compare what held, how long it took and what it cost.
 
-The simulator gets tested too. It has to accept our own correct solutions and catch every bug we planted. [METHOD.md](METHOD.md) has the details.
+The simulator gets tested too. It has to accept my own correct solutions and catch every bug I planted. [METHOD.md](METHOD.md) has the details.
 
 ## The tasks
 
@@ -95,7 +95,7 @@ The cheapest models also get six well-known ones: [money transfers](tasks/transf
 |---|---|
 | [tasks](tasks) | What the agents have to build |
 | [arms](arms) | The rules, and a starter project for each language |
-| [judge](judge) | The simulator, our correct solutions and the planted bugs |
+| [judge](judge) | The simulator, my correct solutions and the planted bugs |
 | [bench](bench) | The code that runs the agents |
 | [results/runs](results/runs) | Every program, everything its agent did, and the verdict |
 | [report](report) | The results page |
