@@ -1,0 +1,50 @@
+namespace world_tests
+
+fn prove(bounds: str, m: Sim) needs { std.test.Asserts } {
+    let proof = explore(m)
+    let _ = dbg("$bounds: ${tell(m, proof)}")
+    proof.assert_proved()
+}
+
+fn catches(bug: str, rule: str, m: Sim) needs { std.test.Asserts } {
+    let proof = explore(m)
+    let _ = dbg(tell(m, proof))
+    verify.assert_all_break([verify.breaks(bug, proof, op: .Some(rule.clone()))])
+}
+
+@timeout(ms: 580000)
+test "R1 R2 R3 R4 R5 hold in every reachable state within the bounds" {
+    prove("2 threads, 3 calls, 1 crash", Sim { threads: 2, calls: 3, crashes: 1, words: 8, prefill: 0, tamper: .Honest })
+    prove("2 threads, 2 calls, 3 crashes", Sim { threads: 2, calls: 2, crashes: 3, words: 6, prefill: 0, tamper: .Honest })
+    prove("3 threads, 1 call, 2 crashes", Sim { threads: 3, calls: 1, crashes: 2, words: 6, prefill: 0, tamper: .Honest })
+    prove("4 threads, 2 put 2 take, 1 crash", Sim { threads: 4, calls: 1, crashes: 1, words: 6, prefill: 0, tamper: .Honest, roles: true })
+    prove("2 threads, 2 calls, 3 crashes, 12 queued", Sim { threads: 2, calls: 2, crashes: 3, words: 18, prefill: 12, tamper: .Honest })
+}
+
+test "R1 check catches a thread that believes a lost claim" {
+    catches("lost claim", "R1", Sim { threads: 2, calls: 2, crashes: 0, words: 6, prefill: 0, tamper: .BelievesLostClaim })
+}
+
+test "R2 check catches a missing save of the own entry" {
+    catches("own save", "R2", Sim { threads: 1, calls: 1, crashes: 1, words: 3, prefill: 0, tamper: .ForgetsOwnSave })
+}
+
+test "R2 check catches a missing save of the previous entry" {
+    catches("previous save", "R2", Sim { threads: 2, calls: 1, crashes: 1, words: 4, prefill: 0, tamper: .ForgetsPreviousSave })
+}
+
+test "R3 check catches a restart that leaves the empty tail unsaved" {
+    catches("tail save", "R3", Sim { threads: 1, calls: 1, crashes: 2, words: 3, prefill: 0, tamper: .ForgetsTailSave })
+}
+
+test "R3 check catches a ready that drops the last result" {
+    catches("last result", "R3", Sim { threads: 1, calls: 1, crashes: 1, words: 4, prefill: 1, tamper: .ReadyDropsResult })
+}
+
+test "R4 check catches a thread that waits for another writer" {
+    catches("waiting", "R4", Sim { threads: 2, calls: 1, crashes: 0, words: 4, prefill: 0, tamper: .WaitsForWriter })
+}
+
+test "R5 check catches saving every scanned word" {
+    catches("saving on scan", "R5", Sim { threads: 1, calls: 1, crashes: 0, words: 16, prefill: 12, tamper: .SavesWhileScanning })
+}

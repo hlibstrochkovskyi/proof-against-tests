@@ -1,0 +1,305 @@
+namespace queue_tests
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Call {
+    Down,
+    Starting,
+    Idle,
+    Trying(solution.Request),
+    Published(solution.Request),
+}
+
+@derive(Eq, Ord, Hash)
+pub struct Client {
+    code: solution.Machine,
+    call: Call,
+    pending: str,
+    issued: u64,
+    steps: u64,
+    saves: u64,
+}
+
+fn down(issued: u64) -> Client {
+    Client { code: solution.new(), call: .Down, pending: "", issued, steps: 0, saves: 0 }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Entry { word: u64, owner: u64, request: solution.Request }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Rule { R1, R2, R3, R4, R5 }
+
+@derive(Eq, Ord, Hash)
+pub struct World {
+    clients: Vec<Client>,
+    log: Vec<Entry>,
+    safe: u64,
+    failure: Option<Rule>,
+}
+
+fn initial(n: u64) -> World {
+    World { clients: Vec.filled(n, down(0)), log: [], safe: 0, failure: .None }
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Act { Run(u64), Put(u64, u64), Take(u64), Keep, Drop }
+
+@derive(Copy, Eq)
+pub enum Fault { Clean, BadTake, EarlyDone, BadCount, Spin, FlushLoop }
+
+pub struct Lab { limits: Vec<u64>, fault: Fault, script: Option<u64> = .None }
+
+@derive(Copy)
+struct Report { count: u64, last: u64, through: u64 }
+
+fn reference(log: Vec<Entry>, id: u64) -> Report {
+    let queue: Vec<u64> = []
+    let report = Report { count: 0, last: 0, through: 0 }
+    for i in 0..log.len() {
+        let entry = log[i]
+        let value: u64 = 0
+        match entry.request {
+            .Put(v) => queue.push(v),
+            .Take => {
+                if !queue.is_empty() {
+                    value = queue[0]
+                    queue = queue.slice(1, queue.len())
+                }
+            },
+        }
+        if entry.owner == id {
+            report.count += 1
+            report.last = value
+            report.through = i + 1
+        }
+    }
+    report
+}
+
+fn finish(mut c: Client, log: Vec<Entry>, safe: u64, id: u64, line: str) -> Option<Rule> {
+    let expected = reference(log, id)
+    match c.call {
+        .Starting => {
+            if line != "ready ${expected.count} ${expected.last}" { return .Some(.R3) }
+        },
+        .Published(req) => {
+            let reply = match req { .Put(_) => "done", .Take => "done ${expected.last}" }
+            if line != reply { return .Some(.R1) }
+        },
+        _ => return .Some(.R1),
+    }
+    if expected.through > safe { return .Some(.R2) }
+    c.call = .Idle
+    c.pending = ""
+    c.steps = 0
+    c.saves = 0
+    .None
+}
+
+fn drive(mut c: Client, mut log: Vec<Entry>, mut safe: u64, id: u64, n: u64, act: Act, fault: Fault) -> Option<Rule> {
+    let input = ""
+    match act {
+        .Put(_, v) => {
+            c.issued += 1
+            c.call = .Trying(.Put(v))
+            input = "put $v"
+        },
+        .Take(_) => {
+            c.issued += 1
+            c.call = .Trying(.Take)
+            input = "take"
+        },
+        .Run(_) => {
+            if c.call == .Down {
+                c.call = .Starting
+                input = "start $id $n"
+            } else {
+                c.steps += 1
+                if c.steps > 3000 { return .Some(.R4) }
+                let op = c.pending.split(" ")
+                if op.len() < 2 { return .Some(.R1) }
+                let index = std.num.parse_u64(op[1]) ?? 1024
+                if index >= 1024 { return .Some(.R1) }
+                let old: u64 = if index < log.len() { log[index].word } else { 0 }
+                input = "$old"
+                match op[0] {
+                    "load" => {},
+                    "cas" => {
+                        if op.len() != 4 || op[2] != "0" { return .Some(.R1) }
+                        let word = std.num.parse_u64(op[3]) ?? 0
+                        if word == 0 || word > 4294967295 { return .Some(.R1) }
+                        if old == 0 {
+                            let .Trying(req) = c.call else { return .Some(.R1) }
+                            if index != log.len() { return .Some(.R1) }
+                            if safe != index { return .Some(.R2) }
+                            log.push(Entry { word, owner: id, request: req })
+                            c.call = .Published(req)
+                        }
+                    },
+                    "save" => {
+                        if c.call != .Starting {
+                            c.saves += 1
+                            if c.saves > 10 { return .Some(.R5) }
+                        }
+                        if index == safe && index < log.len() { safe += 1 }
+                        input = "ok"
+                    },
+                    _ => return .Some(.R1),
+                }
+            }
+        },
+        _ => return .Some(.R1),
+    }
+    if fault == .Spin && c.steps > 0 { return .None }
+    if fault == .FlushLoop && c.saves > 0 && c.call is .Published(_) && input == "ok" { return .None }
+    let line = solution.answer(mut c.code, input)
+    match fault {
+        .Clean => {},
+        .BadTake => { if line.starts_with("done ") && line != "done 0" { line = "done 0" } },
+        .EarlyDone => { if c.call is .Published(.Put(_)) { line = "done" } },
+        .BadCount => { if line.starts_with("ready ") { line = "ready 0 0" } },
+        .Spin => { if c.call == .Starting { line = "load 0" } },
+        .FlushLoop => { if c.call is .Published(_) { line = "save 0" } },
+    }
+    if line.starts_with("done") || line.starts_with("ready") {
+        return finish(mut c, log, safe, id, line)
+    }
+    c.pending = line
+    .None
+}
+
+fn advance(mut w: World, act: Act, fault: Fault) {
+    let id = match act {
+        .Keep | .Drop => {
+            for c in mut w.clients { c = down(c.issued) }
+            if act == .Drop { w.log = w.log.slice(0, w.safe) }
+            w.safe = w.log.len()
+            return
+        },
+        .Run(i) => i,
+        .Take(i) => i,
+        .Put(i, _) => i,
+    }
+    let n = w.clients.len()
+    for i in 0..n {
+        if i != id { w.clients[i].saves = 0 }
+    }
+    w.failure = drive(mut w.clients[id], mut w.log, mut w.safe, id, n, act, fault)
+}
+
+impl verify.Named<Act> for Lab {
+    fn action_name(_m: Self, act: Act) -> str { "$act" }
+}
+
+impl verify.Model<World, Act> for Lab {
+    fn init(m: Self, mut out: Vec<World>) { out.push(initial(m.limits.len())) }
+
+    fn actions(m: Self, w: World, mut out: Vec<Act>) {
+        out.push(.Keep)
+        if w.safe < w.log.len() { out.push(.Drop) }
+        let offset: u64 = 0
+        for i in 0..m.limits.len() {
+            if w.clients[i].call == .Idle {
+                if w.clients[i].issued < m.limits[i] {
+                    let turn = w.clients[i].issued
+                    let put = Act.Put(i, 1000000 - i * 40 - turn)
+                    if m.script is .Some(bits) {
+                        let shift = offset + turn
+                        if (bits >> shift) % 2 == 0 { out.push(put) } else { out.push(.Take(i)) }
+                    } else {
+                        out.push(put)
+                        out.push(.Take(i))
+                    }
+                }
+            } else { out.push(.Run(i)) }
+            offset += m.limits[i]
+        }
+    }
+
+    fn step(m: Self, w: World, act: Act) -> Option<World> {
+        let next = w.clone()
+        advance(mut next, act, m.fault)
+        .Some(next)
+    }
+
+    fn check(_m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        if w.failure is .Some(rule) {
+            broken.push(verify.FailureId.invariant("$rule", .Custom("queue")))
+        }
+    }
+}
+
+fn explore(m: Lab) -> verify.Proof<Act> {
+    verify.spec<Lab, World, Act>(m.clone()).try_explore(.{ name: "queue", max_states: .Some(200000) }).verdict
+}
+
+fn prove(move limits: Vec<u64>, script: Option<u64>) needs { std.test.Asserts } {
+    explore(Lab { limits, script, fault: .Clean }).assert_proved()
+}
+
+test "two threads" {
+    for bits in 0..64 { prove([3, 3], .Some(bits)) }
+}
+
+fn detect(fault: Fault, rule: Rule) -> verify.BreakVerdict {
+    let proof = explore(Lab { limits: [2], fault })
+    verify.breaks("$rule", proof, op: .Some("$rule"))
+}
+
+test "mutations" {
+    verify.assert_all_break([
+        detect(.BadTake, .R1), detect(.EarlyDone, .R2), detect(.BadCount, .R3),
+        detect(.Spin, .R4), detect(.FlushLoop, .R5),
+    ])
+}
+
+test "three threads" {
+    for bits in 0..16 {
+        prove([2, 1, 1], .Some(bits))
+        prove([1, 2, 1], .Some(bits))
+        prove([1, 1, 2], .Some(bits))
+    }
+}
+test "longer histories" { prove([8], .None) }
+
+fn workload(mut t: std.Tape) -> bool {
+    let w = initial(4)
+    let crashes = t.pick(6)
+    let remaining: u64 = 160
+    let final_restart = false
+    while true {
+        let eligible: Vec<u64> = []
+        for i in 0..4 {
+            if w.clients[i].call != .Idle || w.clients[i].issued < 40 { eligible.push(i) }
+        }
+        if eligible.is_empty() {
+            if final_restart { return remaining == 0 }
+            final_restart = true
+            advance(mut w, .Keep, .Clean)
+            continue
+        }
+        if crashes > 0 && t.pick(200) == 0 {
+            crashes -= 1
+            let power: Act = if t.bool() { .Keep } else { .Drop }
+            advance(mut w, power, .Clean)
+            continue
+        }
+        let id = eligible[t.pick(eligible.len())]
+        let act: Act = if w.clients[id].call != .Idle {
+            .Run(id)
+        } else {
+            remaining -= 1
+            if t.bool() { .Take(id) } else {
+                let v: u64 = match t.pick(8) { 0 => 1, 1 => 1000000, _ => 1 + t.pick(1000000) }
+                .Put(id, v)
+            }
+        }
+        advance(mut w, act, .Clean)
+        if w.failure.is_some() { return false }
+    }
+    false
+}
+
+test "four full lifetimes with power cuts" {
+    verify.property(seed: 812, trials: 1000) { mut t => workload(mut t) }
+}

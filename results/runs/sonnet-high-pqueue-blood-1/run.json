@@ -1,0 +1,30 @@
+{
+ "agent": {
+  "cost": 1.4414852,
+  "ended": "success",
+  "tokens": {
+   "cached": 2512792,
+   "input": 2661735,
+   "output": 59453
+  },
+  "turns": 32,
+  "words": "The queue is written and `./check.sh` passes: 16 of 16 tests, 0 lint findings, about 110 s with a 1.65 GB memory peak.\n\n**Design** (`solution.blood`)\n- The memory is an append-only log with one word per `put` or `take`. A thread claims the first empty word with `cas` from 0. At most 160 requests can happen, so 1024 words are enough.\n- A thread saves the previous word before claiming the next one, and saves its own word before answering. A power loss therefore can't leave a gap in the log.\n- `start` also saves the first empty word. This stops an old unsaved value there from reappearing after a second power loss.\n- Running alone, a `put` or `take` needs at most 3 saves.\n\n**What was proved**\n\nThe model checker drives the real `solution.answer`, and all five rules hold in every reachable state within these bounds:\n\n| Threads | Requests per thread | Power losses (up to) | Already queued | States |\n|---|---|---|---|---|\n| 2 | 3 | 1 | 0 | 697,571 |\n| 2 | 2 | 3 | 0 | 190,516 |\n| 3 | 1 | 2 | 0 | 266,111 |\n| 4 (2 put, 2 take) | 1 | 1 | 0 | 452,738 |\n| 2 | 2 | 3 | 12 | 198,020 |\n\n**Limits of that proof**\n- **Skipped interleavings:** to fit in memory, the model doesn't interleave steps that no other thread can observe (reading a filled word, or re-saving a saved one). The 1,500 random schedules, with up to 4 threads and 40 requests each, skip nothing.\n- **Long logs:** the 3000-step and 10-save limits (R4, R5) are proved only for short logs. Logs near 160 entries are covered by fixed worst-case tests.\n- **Crash model:** it is deliberately harsher than a likely reading of the task. An unsaved value can reappear even after a later power loss.\n\n`CLAIM.json` marks R1\u2013R5 as `proved` within these bounds. Its bug list is empty: I found no bugs in the program itself, only mistakes in my test code.\n\nEach rule's check was shown to fail with a planted bug. The test world plants these by tampering with the program's operations or answers (skipping a save, for example), not by editing `solution.blood`.\n\nI deleted `example_tests.blood`, as the rules allow. The tests are in `world_tests.blood` (the model), `model_tests.blood`, `random_tests.blood` and `solution_tests.blood`."
+ },
+ "arm": "blood",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "ok: check\nok: 0 lint findings\nok listed=0 picked=16 executed=16 passed=16 failed=0 skipped=0 refused=0\nok: built app.main -> ./solution.bin\ncheck: everything passed\nwarning[dbg_in_release]: `dbg` is stripped in release builds (called from world_tests.catches, world_tests.prove); omit `--release` or pass `--dev` to print\n"
+ },
+ "effort": "high",
+ "ended_at": 1798495236,
+ "exit": 0,
+ "full_name": "claude-sonnet-5-6",
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "sonnet",
+ "rep": 1,
+ "seconds": 2219,
+ "task": "pqueue",
+ "timed_out": false
+}

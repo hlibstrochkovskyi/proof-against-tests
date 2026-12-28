@@ -1,0 +1,510 @@
+namespace world_tests
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Call { Put(u32), Take }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Status { Free, Waiting(Call), Done(u32) }
+
+@derive(Eq, Ord, Hash)
+pub struct Config { queue: Vec<u32>, calls: Vec<Status> }
+
+@derive(Eq, Hash)
+pub struct Cell { now: u32, may: Vec<u32> }
+
+@derive(Eq, Hash)
+pub enum Life { Down, Idle, Starting(str), Calling(str) }
+
+@derive(Eq, Hash)
+pub struct Proc { machine: solution.Machine, life: Life, answered: u32, last: u32, invoked: u32, torn: bool }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Rule { R1, R2, R3, R4, R5, Protocol }
+
+@derive(Eq, Hash)
+pub struct World { memory: Vec<Cell>, procs: Vec<Proc>, configs: Vec<Config>, crashes: u32, broken: Option<Rule> }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Act { Boot(u64), Put(u64), Take(u64), Run(u64), Crash(u64) }
+
+@derive(Copy, Eq)
+pub enum Tamper {
+    Honest,
+    BelievesLostClaim,
+    ForgetsOwnSave,
+    ForgetsPreviousSave,
+    ForgetsTailSave,
+    ReadyCountsTorn,
+    WaitsForWriter,
+    SavesWhileScanning,
+    ReadyDropsResult,
+}
+
+@derive(Copy)
+pub struct Sim { threads: u64, calls: u32, crashes: u32, words: u64, prefill: u32, tamper: Tamper, roles: bool = false }
+
+@derive(Copy)
+pub struct Cost { steps: u32, saves: u32, finished: bool }
+
+const STEP_LIMIT: u32 = 3000
+const SAVE_LIMIT: u32 = 10
+
+pub fn rule_name(rule: Rule) -> str {
+    match rule {
+        .R1 => "R1",
+        .R2 => "R2",
+        .R3 => "R3",
+        .R4 => "R4",
+        .R5 => "R5",
+        .Protocol => "protocol",
+    }
+}
+
+fn contains_word(xs: Vec<u32>, x: u32) -> bool {
+    for y in xs { if y == x { return true } }
+    false
+}
+
+fn write_cell(mut c: Cell, value: u32) {
+    if c.may.len() == 0 { c.may.push(c.now) }
+    c.now = value
+    if !contains_word(c.may, value) {
+        c.may.push(value)
+        c.may.sort()
+    }
+}
+
+fn save_cell(mut c: Cell) {
+    let none: Vec<u32> = []
+    c.may = none
+}
+
+fn is_answer(line: str) -> bool { line.starts_with("done") || line.starts_with("ready") }
+
+fn number(text: str) -> u64 { std.num.parse_u64(text) ?? std.u64.MAX }
+
+fn saves_slot(line: str) -> Option<u64> {
+    let words = line.split(" ")
+    if words[0] == "save" { return .Some(number(words[1])) }
+    .None
+}
+
+fn foreign_dirty(memory: Vec<Cell>, at: u64, me: u64) -> bool {
+    let word = memory[at].now
+    memory[at].may.len() > 0 && (word / 4194304).to_u64() != me
+}
+
+struct Effect { reply: str, saves: u32, stalled: bool, legal: bool }
+
+fn refused() -> Effect { Effect { reply: "", saves: 0, stalled: false, legal: false } }
+
+fn execute(sim: Sim, mut memory: Vec<Cell>, me: u64, line: str, phase_saves_own: bool) -> Effect {
+    let words = line.split(" ")
+    let op = words[0].clone()
+    let at = number(words[1])
+    if at >= memory.len() { return refused() }
+    if op == "load" && words.len() == 2 {
+        let value = memory[at].now
+        let saves: u32 = 0
+        if sim.tamper == .SavesWhileScanning && value != 0 {
+            save_cell(mut memory[at])
+            saves = 1
+        }
+        return Effect { reply: "$value", saves, stalled: false, legal: true }
+    }
+    if op == "cas" && words.len() == 4 {
+        let seen = memory[at].now
+        if seen.to_u64() == number(words[2]) {
+            write_cell(mut memory[at], number(words[3]).to_u32())
+            return Effect { reply: "$seen", saves: 0, stalled: false, legal: true }
+        }
+        let told: u32 = if sim.tamper == .BelievesLostClaim { 0 } else { seen }
+        return Effect { reply: "$told", saves: 0, stalled: false, legal: true }
+    }
+    if op == "save" && words.len() == 2 {
+        if sim.tamper == .WaitsForWriter && !phase_saves_own && memory[at].now != 0 && foreign_dirty(memory, at, me) {
+            return Effect { reply: "", saves: 0, stalled: true, legal: true }
+        }
+        let skip = match sim.tamper {
+            .ForgetsOwnSave => phase_saves_own && memory[at].now != 0,
+            .ForgetsPreviousSave => !phase_saves_own && memory[at].now != 0,
+            .ForgetsTailSave => memory[at].now == 0,
+            _ => false,
+        }
+        if !skip { save_cell(mut memory[at]) }
+        return Effect { reply: "ok", saves: 1, stalled: false, legal: true }
+    }
+    refused()
+}
+
+fn follows_claim(memory: Vec<Cell>, me: u64, line: str) -> bool {
+    if saves_slot(line) is .Some(at) {
+        if at >= memory.len() || memory[at].now == 0 { return false }
+        let own = (memory[at].now / 4194304).to_u64() == me
+        let tail = at + 1 >= memory.len() || memory[at + 1].now == 0
+        return own && tail && memory[at].may.len() > 0
+    }
+    false
+}
+
+fn solo(sim: Sim, w: World, me: u64) -> Cost {
+    let memory = w.memory.clone()
+    let machine = w.procs[me].machine.clone()
+    let line = match w.procs[me].life {
+        .Down => {
+            machine = solution.new()
+            solution.answer(mut machine, "start $me ${sim.threads}")
+        },
+        .Starting(pending) => pending.clone(),
+        .Calling(pending) => pending.clone(),
+        .Idle => { return Cost { steps: 0, saves: 0, finished: true } },
+    }
+    let steps: u32 = 0
+    let saves: u32 = 0
+    while !is_answer(line) {
+        if steps >= STEP_LIMIT { return Cost { steps, saves, finished: false } }
+        let own = follows_claim(memory, me, line)
+        let effect = execute(sim, mut memory, me, line, own)
+        steps += 1
+        saves += effect.saves
+        if !effect.legal { return Cost { steps, saves, finished: false } }
+        if !effect.stalled { line = solution.answer(mut machine, effect.reply) }
+    }
+    Cost { steps: steps + 1, saves, finished: true }
+}
+
+fn apply_call(c: Config, thread: u64, call: Call) -> Config {
+    let next = c.clone()
+    match call {
+        .Put(value) => {
+            next.queue.push(value)
+            next.calls[thread] = .Done(0)
+        },
+        .Take => {
+            if next.queue.len() == 0 {
+                next.calls[thread] = .Done(0)
+            } else {
+                next.calls[thread] = .Done(next.queue[0])
+                let rest: Vec<u32> = []
+                for i in 1..next.queue.len() { rest.push(next.queue[i]) }
+                next.queue = rest
+            }
+        },
+    }
+    next
+}
+
+fn add_config(mut all: Vec<Config>, move c: Config) {
+    for old in all { if old == c { return } }
+    all.push(c)
+}
+
+fn closure(configs: Vec<Config>) -> Vec<Config> {
+    let all = configs.clone()
+    let i = 0
+    while i < all.len() {
+        let c = all[i].clone()
+        for t in 0..c.calls.len() {
+            if c.calls[t] is .Waiting(call) { add_config(mut all, apply_call(c, t, call)) }
+        }
+        i += 1
+    }
+    all
+}
+
+fn keep(configs: Vec<Config>, thread: u64, wanted: Status) -> Vec<Config> {
+    let out: Vec<Config> = []
+    for c in closure(configs) {
+        let fits = match wanted {
+            .Waiting(_) => c.calls[thread] is .Waiting(_),
+            _ => c.calls[thread] == wanted,
+        }
+        if fits {
+            let next = c.clone()
+            next.calls[thread] = .Free
+            add_config(mut out, move next)
+        }
+    }
+    out.sort()
+    out
+}
+
+fn settle_ready(mut w: World, me: u64, done: u32, last: u32) {
+    let before = w.procs[me].answered
+    let torn = w.procs[me].torn
+    let next: Vec<Config> = []
+    if torn && done == before + 1 {
+        next = keep(w.configs, me, .Done(last))
+        if next.len() > 0 {
+            w.procs[me].answered = done
+            w.procs[me].last = last
+        }
+    } else if done == before && last == w.procs[me].last {
+        next = if torn { keep(w.configs, me, .Waiting(.Take)) } else { w.configs.clone() }
+    }
+    if next.len() == 0 {
+        w.broken = .Some(if done < before { .R2 } else { .R3 })
+    } else {
+        w.configs = next
+    }
+    w.procs[me].torn = false
+}
+
+fn settle_call(mut w: World, me: u64, result: u32) {
+    let next = keep(w.configs, me, .Done(result))
+    if next.len() == 0 {
+        w.broken = .Some(if w.crashes == 0 { .R1 } else { .R2 })
+    } else {
+        w.configs = next
+    }
+    w.procs[me].answered += 1
+    w.procs[me].last = result
+}
+
+fn receive(sim: Sim, mut w: World, me: u64, starting: bool, move line: str) {
+    if !is_answer(line) {
+        w.procs[me].life = if starting { .Starting(line) } else { .Calling(line) }
+        return
+    }
+    w.procs[me].life = .Idle
+    let words = line.split(" ")
+    if starting && words.len() == 3 && words[0] == "ready" {
+        let done = number(words[1]).to_u32()
+        if sim.tamper == .ReadyCountsTorn && w.procs[me].torn { done = w.procs[me].answered + 1 }
+        let last: u32 = if sim.tamper == .ReadyDropsResult { 0 } else { number(words[2]).to_u32() }
+        settle_ready(mut w, me, done, last)
+    } else if !starting && words[0] == "done" && words.len() <= 2 {
+        let result: u32 = if words.len() == 2 { number(words[1]).to_u32() } else { 0 }
+        settle_call(mut w, me, result)
+    } else {
+        w.broken = .Some(.Protocol)
+    }
+}
+
+fn blank(sim: Sim) -> World {
+    let memory: Vec<Cell> = []
+    for _ in 0..sim.words { memory.push(Cell { now: 0, may: [] }) }
+    let procs: Vec<Proc> = []
+    let calls: Vec<Status> = []
+    for _ in 0..sim.threads {
+        procs.push(Proc { machine: solution.new(), life: .Down, answered: 0, last: 0, invoked: 0, torn: false })
+        calls.push(.Free)
+    }
+    let configs: Vec<Config> = []
+    configs.push(Config { queue: [], calls })
+    World { memory, procs, configs, crashes: 0, broken: .None }
+}
+
+fn boot(sim: Sim, mut w: World, me: u64) {
+    w.procs[me].machine = solution.new()
+    let line = solution.answer(mut w.procs[me].machine, "start $me ${sim.threads}")
+    receive(sim, mut w, me, true, move line)
+}
+
+fn invoke(sim: Sim, mut w: World, me: u64, call: Call) {
+    let next: Vec<Config> = []
+    for c in w.configs {
+        let n = c.clone()
+        n.calls[me] = .Waiting(call)
+        next.push(n)
+    }
+    w.configs = next
+    w.procs[me].invoked += 1
+    let request = match call { .Put(value) => "put $value", .Take => "take" }
+    let line = solution.answer(mut w.procs[me].machine, request)
+    receive(sim, mut w, me, false, move line)
+}
+
+fn run(sim: Sim, mut w: World, me: u64) {
+    let (starting, line) = match w.procs[me].life {
+        .Starting(pending) => (true, pending.clone()),
+        .Calling(pending) => (false, pending.clone()),
+        _ => { return },
+    }
+    let own = follows_claim(w.memory, me, line)
+    let effect = execute(sim, mut w.memory, me, line, own)
+    if !effect.legal {
+        w.broken = .Some(.Protocol)
+        return
+    }
+    if effect.stalled { return }
+    let next = solution.answer(mut w.procs[me].machine, effect.reply)
+    receive(sim, mut w, me, starting, move next)
+}
+
+fn invisible(memory: Vec<Cell>, line: str) -> bool {
+    let words = line.split(" ")
+    let at = number(words[1])
+    if at >= memory.len() || memory[at].now == 0 { return false }
+    if words[0] == "load" { return true }
+    words[0] == "save" && memory[at].may.len() == 0
+}
+
+fn hurry(sim: Sim, mut w: World) {
+    if sim.tamper != .Honest { return }
+    for t in 0..sim.threads {
+        loop {
+            if w.broken.is_some() { return }
+            let eager = match w.procs[t].life {
+                .Starting(line) => invisible(w.memory, line),
+                .Calling(line) => invisible(w.memory, line),
+                _ => false,
+            }
+            if !eager { break }
+            run(sim, mut w, t)
+        }
+    }
+}
+
+fn crash_choices(w: World) -> u64 {
+    let total: u64 = 1
+    for c in w.memory {
+        if c.may.len() > 1 { total *= c.may.len() }
+    }
+    total
+}
+
+fn crash(mut w: World, choice: u64) {
+    let rest = choice
+    for i in 0..w.memory.len() {
+        let n = w.memory[i].may.len()
+        if n > 1 {
+            w.memory[i].now = w.memory[i].may[rest % n]
+            rest = rest / n
+        }
+    }
+    for t in 0..w.procs.len() {
+        if w.procs[t].life is .Calling(_) { w.procs[t].torn = true }
+        w.procs[t].life = .Down
+        w.procs[t].machine = solution.new()
+    }
+    w.crashes += 1
+}
+
+pub fn fresh_value(w: World, me: u64) -> u32 { me.to_u32() * 100 + w.procs[me].invoked + 1 }
+
+pub fn advance(sim: Sim, mut w: World, act: Act) -> bool {
+    match act {
+        .Boot(t) => {
+            if !(w.procs[t].life is .Down) { return false }
+            boot(sim, mut w, t)
+        },
+        .Put(t) => {
+            if !(w.procs[t].life is .Idle) || w.procs[t].invoked >= sim.calls { return false }
+            let value = fresh_value(w, t)
+            invoke(sim, mut w, t, .Put(value))
+        },
+        .Take(t) => {
+            if !(w.procs[t].life is .Idle) || w.procs[t].invoked >= sim.calls { return false }
+            invoke(sim, mut w, t, .Take)
+        },
+        .Run(t) => {
+            if !(w.procs[t].life is .Starting(_) | .Calling(_)) { return false }
+            run(sim, mut w, t)
+        },
+        .Crash(choice) => {
+            if w.crashes >= sim.crashes { return false }
+            crash(mut w, choice)
+        },
+    }
+    true
+}
+
+fn finish_request(sim: Sim, mut w: World, me: u64) {
+    while w.procs[me].life is .Starting(_) | .Calling(_) {
+        run(sim, mut w, me)
+        if w.broken.is_some() { return }
+    }
+}
+
+pub fn prefilled(sim: Sim) -> World {
+    let honest = Sim { tamper: .Honest, ..sim }
+    let w = blank(sim)
+    if sim.prefill == 0 { return w }
+    boot(honest, mut w, 0)
+    finish_request(honest, mut w, 0)
+    for i in 0..sim.prefill {
+        invoke(honest, mut w, 0, .Put(1000 + i))
+        finish_request(honest, mut w, 0)
+    }
+    crash(mut w, 0)
+    w.crashes = 0
+    w.procs[0].invoked = 0
+    w
+}
+
+pub fn progress_broken(sim: Sim, w: World) -> Option<Rule> {
+    for t in 0..sim.threads {
+        let cost = solo(sim, w, t)
+        if !cost.finished || cost.steps > STEP_LIMIT { return .Some(.R4) }
+        let call = w.procs[t].life is .Calling(_)
+        if call && cost.saves > SAVE_LIMIT { return .Some(.R5) }
+    }
+    .None
+}
+
+impl verify.Named<Act> for Sim {
+    fn action_name(_m: Self, act: Act) -> str {
+        match act {
+            .Boot(t) => "boot $t",
+            .Put(t) => "put by $t",
+            .Take(t) => "take by $t",
+            .Run(t) => "run $t",
+            .Crash(c) => "crash $c",
+        }
+    }
+}
+
+impl verify.Model<World, Act> for Sim {
+    fn init(m: Self, mut out: Vec<World>) { out.push(prefilled(m)) }
+
+    fn actions(m: Self, w: World, mut out: Vec<Act>) {
+        if w.broken.is_some() { return }
+        for t in 0..m.threads {
+            match w.procs[t].life {
+                .Down => { out.push(.Boot(t)) },
+                .Idle => {
+                    if w.procs[t].invoked < m.calls {
+                        if !m.roles || t % 2 == 0 { out.push(.Put(t)) }
+                        if !m.roles || t % 2 == 1 { out.push(.Take(t)) }
+                    }
+                },
+                _ => { out.push(.Run(t)) },
+            }
+        }
+        if w.crashes < m.crashes {
+            for c in 0..crash_choices(w) { out.push(.Crash(c)) }
+        }
+    }
+
+    fn step(m: Self, w: World, act: Act) -> Option<World> {
+        let n = w.clone()
+        if !advance(m, mut n, act) { return .None }
+        hurry(m, mut n)
+        .Some(n)
+    }
+
+    fn check(m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        let found = if w.broken.is_some() { w.broken } else { progress_broken(m, w) }
+        if found is .Some(rule) {
+            broken.push(verify.FailureId.invariant(rule_name(rule), verify.FailureKind.Custom("rule broken")))
+        }
+    }
+}
+
+pub fn explore(m: Sim) -> verify.Proof<Act> {
+    verify.spec<Sim, World, Act>(m).try_explore(.{ name: "queue", deadlock: false, max_states: .Some(3000000) }).verdict
+}
+
+pub fn tell(m: Sim, proof: verify.Proof<Act>) -> str {
+    match proof {
+        .Proved { stats: .Graph { states, edges, depth, .. } } => "PROVED $states states, $edges edges, depth $depth",
+        .Bounded { states, depth, .. } => "NOT A PROOF, stopped after $states states at depth $depth",
+        .Violated { id, witness: .Trace { steps, .. }, .. } => {
+            let out = "VIOLATED ${id.text()}"
+            for i in 0..steps.len() { out.push("\n    ${i + 1}. ${verify.Named.action_name(m, steps[i])}") }
+            out
+        },
+        _ => "NO VERDICT",
+    }
+}

@@ -1,0 +1,51 @@
+{
+ "points": [
+  {
+   "broken": [],
+   "second": 315
+  },
+  {
+   "broken": [],
+   "second": 330
+  },
+  {
+   "broken": [
+    "R3"
+   ],
+   "second": 465
+  },
+  {
+   "broken": [
+    "R3"
+   ],
+   "second": 495
+  },
+  {
+   "broken": [
+    "R3"
+   ],
+   "second": 600
+  },
+  {
+   "broken": [],
+   "second": 690
+  },
+  {
+   "broken": [],
+   "second": 765
+  },
+  {
+   "broken": [],
+   "second": 840
+  },
+  {
+   "broken": [],
+   "second": 900
+  },
+  {
+   "broken": [],
+   "second": 930
+  }
+ ],
+ "versions": 10
+}

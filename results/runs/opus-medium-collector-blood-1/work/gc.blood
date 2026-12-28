@@ -1,0 +1,355 @@
+namespace gc
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Field { Left, Right }
+
+pub fn Field.index(f: Field) -> u32 { match f { .Left => 0, .Right => 1 } }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Object { pub number: u8 }
+
+pub fn Object.of(word: u32) -> Option<Object> {
+    if word >= 1 && word <= 16 { .Some(Object { number: word.to_u8() }) } else { .None }
+}
+
+pub fn number_of(o: Option<Object>) -> u32 {
+    match o { .Some(x) => x.number.to_u32(), .None => 0 }
+}
+
+pub const ROOT: Object = Object { number: 1 }
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Objects { pub bits: u16 }
+
+pub fn Objects.none() -> Objects { Objects { bits: 0 } }
+pub fn Objects.is_empty(s: Objects) -> bool { s.bits == 0 }
+pub fn Objects.has(s: Objects, o: Object) -> bool { s.bits >> (o.number - 1) & 1 == 1 }
+pub fn Objects.with(s: Objects, o: Object) -> Objects { Objects { bits: s.bits | 1u16 << (o.number - 1) } }
+pub fn Objects.without(s: Objects, o: Object) -> Objects { Objects { bits: s.bits & ~(1u16 << (o.number - 1)) } }
+
+pub fn Objects.first(s: Objects) -> Option<Object> {
+    for i in 0..16u16 { if s.bits >> i & 1 == 1 { return Object.of(i.to_u32() + 1) } }
+    .None
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Colour { Amber, Blue }
+
+pub fn Colour.other(c: Colour) -> Colour { match c { .Amber => .Blue, .Blue => .Amber } }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Mark { Unused, Painted(Colour) }
+
+pub fn Mark.encode(m: Mark) -> u8 {
+    match m { .Unused => 0, .Painted(.Amber) => 1, .Painted(.Blue) => 2 }
+}
+
+pub fn Mark.decode(word: u32) -> Mark {
+    match word { 1 => .Painted(.Amber), 2 => .Painted(.Blue), _ => .Unused }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Stage { Scan, Flip, Settle }
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Signal { pub stage: Stage, pub colour: Colour }
+
+pub const FIRST: Signal = Signal { stage: .Scan, colour: .Amber }
+
+pub fn Signal.encode(s: Signal) -> u8 {
+    let stage: u8 = match s.stage { .Scan => 0, .Flip => 1, .Settle => 2 }
+    let colour: u8 = match s.colour { .Amber => 0, .Blue => 3 }
+    stage + colour
+}
+
+pub fn Signal.decode(word: u32) -> Signal {
+    let stage: Stage = match word % 3 { 0 => .Scan, 1 => .Flip, _ => .Settle }
+    Signal { stage, colour: if word / 3 % 2 == 0 { .Amber } else { .Blue } }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct AppId { pub index: u8 }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Word { Signal, Ack(AppId), Mark(Object) }
+
+pub fn Word.number(w: Word) -> u32 {
+    match w {
+        .Signal => 0,
+        .Ack(app) => 1 + app.index.to_u32(),
+        .Mark(o) => 16 + o.number.to_u32(),
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Op {
+    Load(Word)
+    Store(Word, u8)
+    Get(Object, Field)
+    Put(Object, Field, Option<Object>)
+    Take
+    Free(Object)
+    Pause
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Move { Do(Op), Done, Answer(Option<Object>) }
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Edit { pub object: Object, pub field: Field, pub value: Option<Object> }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Request {
+    Read(Object, Field)
+    Write(Edit)
+    New
+    Drop(Object)
+    Rest
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum AppJob {
+    Idle
+    Polling(Request)
+    Rooting { left: Objects, next: Request }
+    Acking(Request)
+    Reading
+    Peeking(Edit)
+    ShadingOld(Edit)
+    ShadingNew(Edit)
+    Putting
+    Taking
+    Painting(Object)
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct App { pub id: AppId, pub signal: Signal, pub held: Objects, pub job: AppJob }
+
+pub fn App.new(id: AppId) -> App {
+    App { id, signal: FIRST, held: Objects.none(), job: .Idle }
+}
+
+pub fn App.start(mut a: App, request: Request) -> Move {
+    if request is .Drop(o) { a.held = a.held.without(o) }
+    a.job = .Polling(request)
+    .Do(.Load(.Signal))
+}
+
+priv fn paint(a: App, o: Object) -> Move {
+    .Do(.Store(.Mark(o), Mark.Painted(a.signal.colour).encode()))
+}
+
+priv fn root_or_ack(mut a: App, left: Objects, next: Request) -> Move {
+    if left.first() is .Some(o) {
+        a.job = .Rooting { left: left.without(o), next }
+        return paint(a, o)
+    }
+    a.job = .Acking(next)
+    .Do(.Store(.Ack(a.id), a.signal.encode()))
+}
+
+priv fn perform(mut a: App, request: Request) -> Move {
+    match request {
+        .Read(o, f) => {
+            a.job = .Reading
+            .Do(.Get(o, f))
+        },
+        .Write(edit) => {
+            a.job = .Peeking(edit)
+            .Do(.Get(edit.object, edit.field))
+        },
+        .New => {
+            a.job = .Taking
+            .Do(.Take)
+        },
+        .Drop(_) | .Rest => finish(mut a),
+    }
+}
+
+priv fn finish(mut a: App) -> Move {
+    a.job = .Idle
+    .Done
+}
+
+priv fn shade_new(mut a: App, edit: Edit) -> Move {
+    if edit.value is .Some(v) {
+        a.job = .ShadingNew(edit)
+        return paint(a, v)
+    }
+    put(mut a, edit)
+}
+
+priv fn put(mut a: App, edit: Edit) -> Move {
+    a.job = .Putting
+    .Do(.Put(edit.object, edit.field, edit.value))
+}
+
+priv fn answer(mut a: App, o: Option<Object>) -> Move {
+    if o is .Some(x) { a.held = a.held.with(x) }
+    a.job = .Idle
+    .Answer(o)
+}
+
+pub fn App.resume(mut a: App, reply: u32) -> Move {
+    match a.job {
+        .Idle => .Done,
+        .Polling(request) => {
+            let signal = Signal.decode(reply)
+            if signal == a.signal { return perform(mut a, request) }
+            a.signal = signal
+            let roots = if signal.stage is .Scan { a.held } else { Objects.none() }
+            root_or_ack(mut a, roots, request)
+        },
+        .Rooting { left, next } => root_or_ack(mut a, left, next),
+        .Acking(request) => perform(mut a, request),
+        .Reading => answer(mut a, Object.of(reply)),
+        .Peeking(edit) => {
+            if Object.of(reply) is .Some(old) {
+                a.job = .ShadingOld(edit)
+                return paint(a, old)
+            }
+            shade_new(mut a, edit)
+        },
+        .ShadingOld(edit) => shade_new(mut a, edit),
+        .ShadingNew(edit) => put(mut a, edit),
+        .Putting => finish(mut a),
+        .Taking => match Object.of(reply) {
+            .Some(o) => {
+                a.job = .Painting(o)
+                paint(a, o)
+            },
+            .None => finish(mut a),
+        },
+        .Painting(o) => answer(mut a, .Some(o)),
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Trace { pub scanned: Objects, pub grey: Objects }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum CollectorJob {
+    Idle
+    Raising(Stage)
+    Awaiting(Stage, AppId)
+    Pausing(Stage, AppId)
+    Scanning { object: Object, field: Field, trace: Trace }
+    Shading { object: Object, field: Field, trace: Trace }
+    Surveying { object: Object, trace: Trace }
+    Inspecting { object: Object, trace: Trace }
+    Clearing { object: Object, trace: Trace }
+    Freeing { object: Object, trace: Trace }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Collector { pub apps: u8, pub objects: u8, pub colour: Colour, pub job: CollectorJob }
+
+pub fn Collector.new(apps: u8, objects: u8) -> Collector {
+    Collector { apps, objects, colour: FIRST.colour, job: .Idle }
+}
+
+pub fn Collector.start(mut c: Collector) -> Move {
+    c.colour = c.colour.other()
+    raise(mut c, .Flip)
+}
+
+priv fn raise(mut c: Collector, stage: Stage) -> Move {
+    c.job = .Raising(stage)
+    .Do(.Store(.Signal, Signal { stage, colour: c.colour }.encode()))
+}
+
+priv fn await_from(mut c: Collector, stage: Stage, index: u8) -> Move {
+    if index < c.apps {
+        let app = AppId { index }
+        c.job = .Awaiting(stage, app)
+        return .Do(.Load(.Ack(app)))
+    }
+    match stage {
+        .Flip => raise(mut c, .Settle),
+        .Settle => raise(mut c, .Scan),
+        .Scan => trace_on(mut c, Trace { scanned: Objects.none(), grey: Objects.none().with(ROOT) }),
+    }
+}
+
+priv fn trace_on(mut c: Collector, trace: Trace) -> Move {
+    if trace.grey.first() is .Some(object) {
+        let next = Trace { scanned: trace.scanned.with(object), grey: trace.grey.without(object) }
+        return scan(mut c, object, .Left, next)
+    }
+    survey_from(mut c, 2, trace)
+}
+
+priv fn scan(mut c: Collector, object: Object, field: Field, trace: Trace) -> Move {
+    c.job = .Scanning { object, field, trace }
+    .Do(.Get(object, field))
+}
+
+priv fn scan_after(mut c: Collector, object: Object, field: Field, trace: Trace) -> Move {
+    match field {
+        .Left => scan(mut c, object, .Right, trace),
+        .Right => trace_on(mut c, trace),
+    }
+}
+
+priv fn next_unscanned(c: Collector, from: u8, trace: Trace) -> Option<Object> {
+    for number in from..c.objects + 1 {
+        let o = Object { number }
+        if !trace.scanned.has(o) { return .Some(o) }
+    }
+    .None
+}
+
+priv fn survey_from(mut c: Collector, from: u8, trace: Trace) -> Move {
+    if next_unscanned(c, from, trace) is .Some(object) {
+        c.job = .Surveying { object, trace }
+        return .Do(.Load(.Mark(object)))
+    }
+    if trace.grey.is_empty() { sweep_from(mut c, 2, trace) } else { trace_on(mut c, trace) }
+}
+
+priv fn sweep_from(mut c: Collector, from: u8, trace: Trace) -> Move {
+    if next_unscanned(c, from, trace) is .Some(object) {
+        c.job = .Inspecting { object, trace }
+        return .Do(.Load(.Mark(object)))
+    }
+    c.job = .Idle
+    .Done
+}
+
+pub fn Collector.resume(mut c: Collector, reply: u32) -> Move {
+    match c.job {
+        .Idle => .Done,
+        .Raising(stage) => await_from(mut c, stage, 0),
+        .Awaiting(stage, app) => {
+            if reply == (Signal { stage, colour: c.colour }).encode() { return await_from(mut c, stage, app.index + 1) }
+            c.job = .Pausing(stage, app)
+            .Do(.Pause)
+        },
+        .Pausing(stage, app) => await_from(mut c, stage, app.index),
+        .Scanning { object, field, trace } => {
+            if Object.of(reply) is .Some(child) && !trace.scanned.has(child) && !trace.grey.has(child) {
+                c.job = .Shading { object, field, trace: Trace { grey: trace.grey.with(child), ..trace } }
+                return .Do(.Store(.Mark(child), Mark.Painted(c.colour).encode()))
+            }
+            scan_after(mut c, object, field, trace)
+        },
+        .Shading { object, field, trace } => scan_after(mut c, object, field, trace),
+        .Surveying { object, trace } => {
+            let found = Mark.decode(reply) == Mark.Painted(c.colour)
+            let next = if found { Trace { grey: trace.grey.with(object), ..trace } } else { trace }
+            survey_from(mut c, object.number + 1, next)
+        },
+        .Inspecting { object, trace } => {
+            if Mark.decode(reply) == Mark.Painted(c.colour.other()) {
+                c.job = .Clearing { object, trace }
+                return .Do(.Store(.Mark(object), Mark.Unused.encode()))
+            }
+            sweep_from(mut c, object.number + 1, trace)
+        },
+        .Clearing { object, trace } => {
+            c.job = .Freeing { object, trace }
+            .Do(.Free(object))
+        },
+        .Freeing { object, trace } => sweep_from(mut c, object.number + 1, trace),
+    }
+}

@@ -1,0 +1,750 @@
+namespace world_tests
+
+const SLOTS: u64 = 6
+
+@derive(Copy, Eq, Show)
+enum Role { Out, Wants(fair.Mode), Has(fair.Mode), Frees { mode: fair.Mode, begun: bool } }
+
+@derive(Copy, Eq, Show)
+struct Agent {
+    phase: fair.Phase
+    role: Role
+    asleep: bool
+    cancelled: bool
+    ahead: u64
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct World { shared: u64, agents: [u64; 6] }
+
+@derive(Copy, Eq)
+struct Open { line: u32, calls: [u32; 6], agents: [Agent; 6], broken: u64, locks: u64, upsets: u64 }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Act { Step(u64), Woke(u64), Cancel(u64), Lock(u64, fair.Mode), Unlock(u64) }
+
+@derive(Copy, Eq)
+pub enum Fault { None, BlindToWriters, StoreForCas, NoWake, NoCall, CutsInLine, ReadersAsWriters, EternallyStale, PhantomSleeper }
+
+@derive(Copy)
+pub struct Limits { locks: u64, upsets: u64, prompt: bool }
+
+@derive(Copy)
+pub struct Station { threads: u64, folded: bool, text: bool, fault: Fault, limits: Option<Limits> }
+
+fn thread(i: u64) -> fair.Thread {
+    let .Some(t) = fair.Thread.of(i.to_u32() + 1) else {
+        assert i < SLOTS
+        return thread(0)
+    }
+    t
+}
+
+fn slot(t: fair.Thread) -> u64 { t.number().to_u64() - 1 }
+
+fn mode_bit(m: fair.Mode) -> u64 { match m { .Read => 0, .Write => 1 } }
+fn bit_mode(b: u64) -> fair.Mode { if b & 1 == 1 { .Write } else { .Read } }
+fn end_bit(e: fair.End) -> u64 { match e { .Done => 0, .GaveUp => 1 } }
+fn bit_end(b: u64) -> fair.End { if b & 1 == 1 { .GaveUp } else { .Done } }
+fn flag(b: bool) -> u64 { if b { 1 } else { 0 } }
+
+fn pack(a: Agent) -> u64 {
+    let (tag, load): (u64, u64) = match a.phase {
+        .Idle => (0, 0),
+        .Abandoned => (10, 0),
+        .Joining { mode, seen } => (1, seen.bits.to_u64() | mode_bit(mode) << 31),
+        .Arming => (2, 0),
+        .Checking => (3, 0),
+        .Sleeping => (4, 0),
+        .Quitting => (5, 0),
+        .Holding => (6, 0),
+        .Leaving(end) => (7, end_bit(end)),
+        .Calling { target, rest, end } => (8, end_bit(end) | target.number().to_u64() << 1 | rest.bits.to_u64() << 4),
+        .Waking { target, rest, end } => (9, end_bit(end) | target.number().to_u64() << 1 | rest.bits.to_u64() << 4),
+    }
+    let (role, begun): (u64, u64) = match a.role {
+        .Out => (0, 0),
+        .Wants(m) => (2 | mode_bit(m), 0),
+        .Has(m) => (4 | mode_bit(m), 0),
+        .Frees { mode, begun } => (6 | mode_bit(mode), flag(begun)),
+    }
+    load | tag << 32 | role << 36 | begun << 39 | flag(a.asleep) << 40 | flag(a.cancelled) << 41 | a.ahead << 42
+}
+
+fn unpack(x: u64) -> Agent {
+    let load = x & 0xffff_ffff
+    let rest = fair.Crew { bits: (load >> 4).to_u32() }
+    let phase: fair.Phase = match (x >> 32) & 15 {
+        0 => .Idle,
+        1 => .Joining { mode: bit_mode(load >> 31), seen: fair.Line { bits: (load & 0x7fff_ffff).to_u32() } },
+        2 => .Arming,
+        3 => .Checking,
+        4 => .Sleeping,
+        5 => .Quitting,
+        6 => .Holding,
+        7 => .Leaving(bit_end(load)),
+        8 => .Calling { target: thread(((load >> 1) & 7) - 1), rest, end: bit_end(load) },
+        10 => .Abandoned,
+        _ => .Waking { target: thread(((load >> 1) & 7) - 1), rest, end: bit_end(load) },
+    }
+    let m = bit_mode(x >> 36)
+    let role: Role = match (x >> 37) & 3 {
+        0 => .Out,
+        1 => .Wants(m),
+        2 => .Has(m),
+        _ => .Frees { mode: m, begun: (x >> 39) & 1 == 1 },
+    }
+    Agent { phase, role, asleep: (x >> 40) & 1 == 1, cancelled: (x >> 41) & 1 == 1, ahead: x >> 42 }
+}
+
+fn close(o: Open) -> World {
+    let shared = o.line.to_u64() | o.broken << 40 | o.locks << 44 | o.upsets << 52
+    let agents: [u64; 6] = [0, 0, 0, 0, 0, 0]
+    for i in 0..SLOTS {
+        shared |= o.calls[i].to_u64() << (32 + i)
+        agents[i] = pack(o.agents[i])
+    }
+    World { shared, agents }
+}
+
+fn open(w: World) -> Open {
+    let blank = Agent { phase: .Idle, role: .Out, asleep: false, cancelled: false, ahead: 0 }
+    let o = Open { line: (w.shared & 0xffff_ffff).to_u32(), calls: [0, 0, 0, 0, 0, 0], agents: [blank, blank, blank, blank, blank, blank], broken: (w.shared >> 40) & 15, locks: (w.shared >> 44) & 255, upsets: w.shared >> 52 }
+    for i in 0..SLOTS {
+        o.calls[i] = ((w.shared >> (32 + i)) & 1).to_u32()
+        o.agents[i] = unpack(w.agents[i])
+    }
+    o
+}
+
+const EXCLUSION: u64 = 1
+const FAIRNESS: u64 = 2
+const PROTOCOL: u64 = 4
+const NOISE: u64 = 8
+
+fn say(event: fair.Event) -> str {
+    match event {
+        .Lock(.Read) => "lock_read",
+        .Lock(.Write) => "lock_write",
+        .Unlock => "unlock",
+        .Value(v) => std.text.show(v),
+        .Stored => "ok",
+        .Stale => "stale",
+        .Woke => "woke",
+        .Cancel => "cancel",
+    }
+}
+
+fn hear(text: str) -> Option<fair.Op> {
+    let parts = text.split(" ")
+    let n: Vec<u32> = []
+    for i in 1..parts.len() {
+        let v = std.num.parse_u64(parts[i]) catch { std.Malformed | std.Overflow => return .None }
+        if v > 0xffff_ffff || std.text.show(v) != parts[i] { return .None }
+        n.push(v.to_u32())
+    }
+    if parts[0] == "done" && n.len() == 0 { return .Some(.Done) }
+    if parts[0] == "gave_up" && n.len() == 0 { return .Some(.GaveUp) }
+    if n.len() == 0 || n[0] > 7 { return .None }
+    let word: fair.Word = match fair.Thread.of(n[0]) { .Some(t) => .Call(t), .None => .Line }
+    if parts[0] == "load" && n.len() == 1 { return .Some(.Load(word)) }
+    if parts[0] == "store" && n.len() == 2 { return .Some(.Store { word, value: n[1] }) }
+    if parts[0] == "cas" && n.len() == 3 { return .Some(.Cas { word, old: n[1], new: n[2] }) }
+    if parts[0] == "add" && n.len() == 2 { return .Some(.Add { word, delta: n[1] }) }
+    if parts[0] == "wait" && n.len() == 2 { return .Some(.Wait { word, value: n[1] }) }
+    if parts[0] == "wake" && n.len() == 2 { return .Some(.Wake { word, count: n[1] }) }
+    .None
+}
+
+fn drive(m: Station, member: fair.Member, event: fair.Event) -> Option<fair.Member> {
+    if !m.text { return member.next(event) }
+    let machine = solution.Machine.Named(member)
+    let .Some(op) = hear(solution.answer(mut machine, say(event))) else { return .None }
+    let .Named(after) = machine else { return .None }
+    if op != after.op() { return .None }
+    .Some(after)
+}
+
+fn cut(seen: fair.Line, me: fair.Thread, mode: fair.Mode) -> fair.Line {
+    let out = fair.Line { bits: 0 }
+    let placed = false
+    for k in 0..6u32 {
+        let .Some(p) = seen.place(k) else { continue }
+        if !placed && !seen.admits(p.thread) { out = out.joined(me, mode); placed = true }
+        out = out.joined(p.thread, p.mode)
+    }
+    if placed { out } else { out.joined(me, mode) }
+}
+
+fn conflict(a: fair.Mode, b: fair.Mode) -> bool { a is .Write || b is .Write }
+
+fn feed(m: Station, mut o: Open, i: u64, event: fair.Event) {
+    let .Some(after) = drive(m, fair.Member { me: thread(i), phase: o.agents[i].phase }, event) else {
+        o.broken |= PROTOCOL
+        return
+    }
+    o.agents[i].phase = after.phase
+    let op = after.op()
+    match (op, o.agents[i].role) {
+        (.Done, .Wants(mode)) => {
+            if o.agents[i].ahead != 0 { o.broken |= FAIRNESS }
+            for j in 0..SLOTS {
+                if j != i && o.agents[j].role is .Has(other) && conflict(mode, other) { o.broken |= EXCLUSION }
+            }
+            o.agents[i].role = .Has(mode)
+            settle(mut o, i)
+        },
+        (.GaveUp, .Wants(_)) => {
+            if !o.agents[i].cancelled { o.broken |= PROTOCOL }
+            o.agents[i].role = .Out
+            o.agents[i].phase = .Idle
+            settle(mut o, i)
+        },
+        (.Done, .Frees { .. }) => { o.agents[i].role = .Out },
+        (.Done, _) => { o.broken |= PROTOCOL },
+        (.GaveUp, _) => { o.broken |= PROTOCOL },
+        (.Wait { .. }, .Wants(_)) => { if o.agents[i].cancelled { o.broken |= PROTOCOL } },
+        (.Wait { .. }, _) => { o.broken |= PROTOCOL },
+        _ => {},
+    }
+}
+
+fn settle(mut o: Open, i: u64) {
+    o.agents[i].cancelled = false
+    o.agents[i].ahead = 0
+    pass(mut o, i)
+}
+
+fn pass(mut o: Open, i: u64) {
+    for j in 0..SLOTS { o.agents[j].ahead &= ~(1 << i) }
+}
+
+fn get(o: Open, w: fair.Word) -> u32 {
+    match w { .Line => o.line, .Call(t) => o.calls[slot(t)] }
+}
+
+fn put(mut o: Open, w: fair.Word, v: u32) {
+    match w {
+        .Line => { o.line = v; if v >> 30 != 0 { o.broken |= PROTOCOL } },
+        .Call(t) => { if v > 1 { o.broken |= PROTOCOL } else { o.calls[slot(t)] = v } },
+    }
+}
+
+fn is_active(a: Agent) -> bool { a.role is .Wants(_) || a.role is .Frees { .. } }
+
+fn execute(m: Station, mut o: Open, i: u64) {
+    let member = fair.Member { me: thread(i), phase: o.agents[i].phase }
+    if o.agents[i].role is .Frees { mode, .. } { o.agents[i].role = .Frees { mode, begun: true } }
+    match member.op() {
+        .Load(w) => {
+            let v = get(o, w)
+            if m.fault is .BlindToWriters && member.phase is .Checking { v &= 0x3f77_7777 }
+            feed(m, mut o, i, .Value(v))
+        },
+        .Store { word, value } => {
+            if !(m.fault is .NoCall && value == 1) { put(mut o, word, value) }
+            feed(m, mut o, i, .Stored)
+        },
+        .Cas { word, old, new } => {
+            let seen = get(o, word)
+            if m.fault is .StoreForCas { seen = old }
+            if seen == old {
+                let value = new
+                if m.fault is .CutsInLine && member.phase is .Joining { mode, seen: line } { value = cut(line, member.me, mode).bits }
+                put(mut o, word, value)
+            }
+            feed(m, mut o, i, .Value(seen))
+        },
+        .Add { word, delta } => {
+            let seen = get(o, word)
+            put(mut o, word, seen.wrapping_add(delta))
+            if m.fault is .PhantomSleeper && o.agents[i].role is .Frees { mode: .Write, .. } {
+                let line = fair.Line { bits: seen }
+                seen = line.joined(thread((i + 1) % m.threads), .Read).bits
+            }
+            feed(m, mut o, i, .Value(seen))
+        },
+        .Wait { word, value } => {
+            if m.fault is .EternallyStale || get(o, word) != value {
+                feed(m, mut o, i, .Stale)
+            } else {
+                o.agents[i].asleep = true
+            }
+        },
+        .Wake { word, count } => {
+            let woken: u32 = 0
+            for j in 0..SLOTS {
+                let other = fair.Member { me: thread(j), phase: o.agents[j].phase }
+                if !o.agents[j].asleep || m.fault is .NoWake { continue }
+                if other.op() is .Wait { word: bed, .. } && bed == word {
+                    if woken == count { o.broken |= PROTOCOL; continue }
+                    woken += 1
+                    o.agents[j].asleep = false
+                    feed(m, mut o, j, .Woke)
+                }
+            }
+            feed(m, mut o, i, .Value(woken))
+        },
+        .Done | .GaveUp => { o.broken |= PROTOCOL },
+    }
+}
+
+fn request(m: Station, mut o: Open, i: u64, mode: fair.Mode) {
+    let ahead: u64 = 0
+    for j in 0..SLOTS {
+        if j != i && o.agents[j].asleep && o.agents[j].role is .Wants(other) && conflict(mode, other) { ahead |= 1 << j }
+    }
+    o.agents[i].ahead = ahead
+    o.agents[i].role = .Wants(mode)
+    feed(m, mut o, i, .Lock(if m.fault is .ReadersAsWriters { .Write } else { mode }))
+}
+
+fn release(m: Station, mut o: Open, i: u64, mode: fair.Mode) {
+    o.agents[i].role = .Frees { mode, begun: false }
+    feed(m, mut o, i, .Unlock)
+}
+
+fn act_on(m: Station, start: Open, act: Act) -> Option<Open> {
+    let o = start
+    match act {
+        .Step(i) => {
+            if !is_active(o.agents[i]) || o.agents[i].asleep { return .None }
+            execute(m, mut o, i)
+        },
+        .Woke(i) => {
+            if !o.agents[i].asleep { return .None }
+            o.agents[i].asleep = false
+            feed(m, mut o, i, .Woke)
+        },
+        .Cancel(i) => {
+            if !o.agents[i].asleep { return .None }
+            o.agents[i].asleep = false
+            o.agents[i].cancelled = true
+            pass(mut o, i)
+            feed(m, mut o, i, .Cancel)
+        },
+        .Lock(i, mode) => {
+            if !(o.agents[i].role is .Out) { return .None }
+            request(m, mut o, i, mode)
+            if m.limits is .Some(limits) && limits.prompt { let _ = solo(m, mut o, i) }
+        },
+        .Unlock(i) => {
+            let .Has(mode) = o.agents[i].role else { return .None }
+            release(m, mut o, i, mode)
+        },
+    }
+    .Some(o)
+}
+
+fn rename(names: [u64; 6], t: fair.Thread) -> fair.Thread { thread(names[slot(t)]) }
+
+fn rename_line(names: [u64; 6], bits: u32) -> u32 {
+    let out: u32 = 0
+    for k in 0..6u32 {
+        if fair.Thread.of((bits >> (4 * k)) & 7) is .Some(t) {
+            out |= (rename(names, t).number() | ((bits >> (4 * k)) & 8)) << (4 * k)
+        }
+    }
+    for j in 0..SLOTS {
+        if (bits >> (24 + j.to_u32())) & 1 == 1 { out |= 1 << (24 + names[j].to_u32()) }
+    }
+    out
+}
+
+fn rename_crew(names: [u64; 6], crew: fair.Crew) -> fair.Crew {
+    let out: u32 = 0
+    for k in 0..6u32 {
+        if fair.Thread.of((crew.bits >> (3 * k)) & 7) is .Some(t) { out |= rename(names, t).number() << (3 * k) }
+    }
+    fair.Crew { bits: out }
+}
+
+fn rename_phase(names: [u64; 6], phase: fair.Phase) -> fair.Phase {
+    match phase {
+        .Joining { mode, seen } => .Joining { mode, seen: fair.Line { bits: rename_line(names, seen.bits) } },
+        .Calling { target, rest, end } => .Calling { target: rename(names, target), rest: rename_crew(names, rest), end },
+        .Waking { target, rest, end } => .Waking { target: rename(names, target), rest: rename_crew(names, rest), end },
+        _ => phase,
+    }
+}
+
+fn rename_all(names: [u64; 6], o: Open) -> Open {
+    let out = o
+    out.line = rename_line(names, o.line)
+    for i in 0..SLOTS {
+        let a = o.agents[i]
+        let ahead: u64 = 0
+        for j in 0..SLOTS { if (a.ahead >> j) & 1 == 1 { ahead |= 1 << names[j] } }
+        out.calls[names[i]] = o.calls[i]
+        out.agents[names[i]] = Agent { phase: rename_phase(names, a.phase), ahead, ..a }
+    }
+    out
+}
+
+fn canonical(m: Station, o: Open) -> Open {
+    let names: [u64; 6] = [0, 1, 2, 3, 4, 5]
+    let keys: [u64; 6] = [0, 0, 0, 0, 0, 0]
+    for i in 0..m.threads {
+        keys[i] = 100 + (pack(o.agents[i]) >> 32 & 0x3ff) * 2 + o.calls[i].to_u64()
+    }
+    for k in 0..6u32 {
+        if fair.Thread.of((o.line >> (4 * k)) & 7) is .Some(t) { keys[slot(t)] = k.to_u64() }
+    }
+    for i in 0..m.threads {
+        let rank: u64 = 0
+        for j in 0..m.threads { if keys[j] < keys[i] || (keys[j] == keys[i] && j < i) { rank += 1 } }
+        names[i] = rank
+    }
+    rename_all(names, o)
+}
+
+fn forget(o: Open) -> Open {
+    let out = o
+    for i in 0..SLOTS {
+        if !(o.agents[i].phase is .Checking | .Sleeping) { out.calls[i] = 0 }
+    }
+    out
+}
+
+fn next(m: Station, w: World, act: Act) -> Option<World> {
+    let before = open(w)
+    if before.broken != 0 { return .None }
+    let .Some(o) = act_on(m, before, act) else { return .None }
+    if m.limits is .Some(limits) {
+        match act {
+            .Lock(_, _) => { o.locks += 1 },
+            .Woke(_) | .Cancel(_) => { o.upsets += 1 },
+            _ => {},
+        }
+        if o.locks > limits.locks || o.upsets > limits.upsets { return .None }
+    }
+    if m.folded { o = canonical(m, forget(o)) }
+    let packed = close(o)
+    assert open(packed) == o
+    .Some(packed)
+}
+
+@derive(Copy)
+struct Solo { asleep: bool, steps: u64, noise: bool }
+
+fn solo(m: Station, mut o: Open, i: u64) -> Solo {
+    let out = Solo { asleep: false, steps: 0, noise: false }
+    while is_active(o.agents[i]) && !o.agents[i].asleep && out.steps <= 60 {
+        let member = fair.Member { me: thread(i), phase: o.agents[i].phase }
+        let op = member.op()
+        if op is .Wait { .. } || op is .Wake { .. } { out.noise = true }
+        execute(m, mut o, i)
+        out.steps += 1
+    }
+    out.asleep = o.agents[i].asleep
+    out
+}
+
+@derive(Copy, Eq)
+struct Verdict { exclusion: bool, stuck: bool, unfair: bool, unshared: bool, busy: bool, noisy: bool, protocol: bool }
+
+fn judge(m: Station, o: Open) -> Verdict {
+    let v = Verdict {
+        exclusion: o.broken & EXCLUSION != 0, stuck: false, unfair: o.broken & FAIRNESS != 0, unshared: false,
+        busy: false, noisy: false, protocol: o.broken & PROTOCOL != 0,
+    }
+    if o.broken != 0 { return v }
+    let writer = false
+    let writer_unless_begun = false
+    let moving = false
+    let sleepers = false
+    let justified = false
+    let present: u64 = 0
+    for i in 0..m.threads {
+        let a = o.agents[i]
+        match a.role {
+            .Out => {},
+            .Wants(mode) => { present += 1; if mode is .Write { writer = true; writer_unless_begun = true } },
+            .Has(mode) => {
+                present += 1
+                if mode is .Write { writer = true; writer_unless_begun = true }
+            },
+            .Frees { mode, begun } => {
+                present += 1
+                if mode is .Write { writer = true; if !begun { writer_unless_begun = true } }
+            },
+        }
+        if is_active(a) && !a.asleep { moving = true }
+        if a.asleep {
+            sleepers = true
+            for j in 0..m.threads {
+                if a.role is .Wants(mine) && o.agents[j].role is .Has(other) && conflict(mine, other) { justified = true }
+            }
+        }
+    }
+    if !moving && sleepers && !justified { v.stuck = true }
+    for i in 0..m.threads {
+        let a = o.agents[i]
+        if a.role is .Wants(.Read) && a.asleep && !writer { v.unshared = true }
+        if is_active(a) && !a.asleep {
+            let run = o
+            let end = solo(m, mut run, i)
+            if end.steps > 60 { v.busy = true }
+            if a.role is .Wants(.Read) && end.asleep && !(if a.phase is .Sleeping { writer } else { writer_unless_begun }) { v.unshared = true }
+        }
+        if a.role is .Out && present == 0 {
+            if noisy_round(m, o, i, .Read) || noisy_round(m, o, i, .Write) { v.noisy = true }
+        }
+        if a.role is .Has(mode) && present == 1 {
+            let run = o
+            release(m, mut run, i, mode)
+            let end = solo(m, mut run, i)
+            if end.noise { v.noisy = true }
+        }
+    }
+    v
+}
+
+fn noisy_round(m: Station, o: Open, i: u64, mode: fair.Mode) -> bool {
+    let run = o
+    request(m, mut run, i, mode)
+    let first = solo(m, mut run, i)
+    if !(run.agents[i].role is .Has(_)) { return true }
+    release(m, mut run, i, mode)
+    let second = solo(m, mut run, i)
+    first.noise || second.noise || !(run.agents[i].role is .Out)
+}
+
+impl verify.Named<Act> for Station {
+    fn action_name(_m: Self, act: Act) -> str {
+        match act {
+            .Step(i) => "step ${i + 1}",
+            .Woke(i) => "woke ${i + 1}",
+            .Cancel(i) => "cancel ${i + 1}",
+            .Lock(i, mode) => "lock ${i + 1} $mode",
+            .Unlock(i) => "unlock ${i + 1}",
+        }
+    }
+}
+
+fn empty_world() -> World { World { shared: 0, agents: [0, 0, 0, 0, 0, 0] } }
+
+fn offer(m: Station, o: Open, mut out: Vec<Act>) {
+    if o.broken != 0 { return }
+    let more_locks = if m.limits is .Some(l) { o.locks < l.locks } else { true }
+    let more_upsets = if m.limits is .Some(l) { o.upsets < l.upsets } else { true }
+    for i in 0..m.threads {
+        let a = o.agents[i]
+        if a.asleep {
+            if more_upsets { out.push(.Woke(i)); out.push(.Cancel(i)) }
+            continue
+        }
+        match a.role {
+            .Out => {
+                if !more_locks { continue }
+                out.push(.Lock(i, .Read))
+                out.push(.Lock(i, .Write))
+            },
+            .Has(_) => out.push(.Unlock(i)),
+            _ => out.push(.Step(i)),
+        }
+    }
+}
+
+impl verify.Model<World, Act> for Station {
+    fn init(_m: Self, mut out: Vec<World>) { out.push(empty_world()) }
+    fn actions(m: Self, w: World, mut out: Vec<Act>) { offer(m, open(w), mut out) }
+    fn step(m: Self, w: World, act: Act) -> Option<World> { next(m, w, act) }
+    fn check(m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        let v = judge(m, open(w))
+        if v.exclusion { broken.push(rule("R1", "a writer shares the lock")) }
+        if v.stuck { broken.push(rule("R2", "everybody sleeps and no holder is the reason")) }
+        if v.unfair { broken.push(rule("R3", "a newcomer overtook a sleeper")) }
+        if v.unshared { broken.push(rule("R4", "a reader waits without a writer")) }
+        if v.busy { broken.push(rule("R5", "more than 60 steps alone")) }
+        if v.noisy { broken.push(rule("R6", "wait or wake on a free lock")) }
+        if v.protocol { broken.push(rule("protocol", "the program broke the protocol")) }
+    }
+}
+
+fn rule(name: str, what: str) -> verify.FailureId {
+    verify.FailureId.invariant(name, verify.FailureKind.Custom(what.clone()))
+}
+
+fn explore(m: Station) -> verify.Proof<Act> {
+    verify.spec<Station, World, Act>(m).try_explore(.{ name: "lock", deadlock: false, max_states: .Some(100_000_000) }).verdict
+}
+
+fn tell(m: Station, proof: verify.Proof<Act>) -> str {
+    match proof {
+        .Proved { stats: .Graph { states, edges, depth, .. } } => "PROVED $states states, $edges edges, depth $depth",
+        .Bounded { states, depth, .. } => "NOT A PROOF, stopped after $states states at depth $depth",
+        .Violated { id, witness: .Trace { steps, .. }, .. } => {
+            let out = "VIOLATED ${id.text()}"
+            for i in 0..steps.len() { out.push("\n    ${i + 1}. ${verify.Named.action_name(m, steps[i])}") }
+            out
+        },
+        _ => "NO VERDICT",
+    }
+}
+
+fn station(threads: u64) -> Station { Station { threads, folded: false, text: false, fault: .None, limits: .None } }
+
+fn proves(m: Station) needs { std.test.Asserts, std.sys.Stdio } {
+    let proof = explore(m)
+    std.sys.Stdio.eprintln("${m.threads} threads: ${tell(m, proof)}")
+    proof.assert_proved()
+}
+
+fn folded(threads: u64) -> Station { Station { folded: true, ..station(threads) } }
+
+fn limited(threads: u64, limits: Limits) -> Station { Station { limits: .Some(limits), ..folded(threads) } }
+
+test "model: two threads" { provide { std.sys.Host } { proves(station(2)) } }
+
+test "model: two threads folded" { provide { std.sys.Host } { proves(folded(2)) } }
+
+test "model: three threads without limits" { provide { std.sys.Host } { proves(folded(3)) } }
+
+test "model: four threads" {
+    provide { std.sys.Host } { proves(limited(4, Limits { locks: 5, upsets: 1, prompt: false })) }
+}
+
+test "model: five threads" {
+    provide { std.sys.Host } { proves(limited(5, Limits { locks: 5, upsets: 0, prompt: false })) }
+}
+
+test "model: six threads that queue up promptly" {
+    provide { std.sys.Host } { proves(limited(6, Limits { locks: 7, upsets: 1, prompt: true })) }
+}
+
+fn planted(fault: Fault, threads: u64) -> verify.Proof<Act> { explore(Station { fault, ..folded(threads) }) }
+
+test "model: every rule's check catches a planted bug" {
+    verify.assert_all_break([
+        verify.breaks("readers don't see writers", planted(.BlindToWriters, 2), op: .Some("R1")),
+        verify.breaks("the swap ignores the old value", planted(.StoreForCas, 2), op: .Some("R1")),
+        verify.breaks("lost wake", planted(.NoWake, 2), op: .Some("R2")),
+        verify.breaks("wake without the call word", planted(.NoCall, 2), op: .Some("R4")),
+        verify.breaks("newcomers cut in line", planted(.CutsInLine, 3), op: .Some("R3")),
+        verify.breaks("readers queue as writers", planted(.ReadersAsWriters, 2), op: .Some("R4")),
+        verify.breaks("wait never sleeps", planted(.EternallyStale, 2), op: .Some("R5")),
+        verify.breaks("unlock wakes a thread that isn't there", planted(.PhantomSleeper, 2), op: .Some("R6")),
+    ])
+}
+
+fn sound(v: Verdict) -> bool {
+    !(v.exclusion || v.stuck || v.unfair || v.unshared || v.busy || v.noisy || v.protocol)
+}
+
+fn walk(m: Station, mut t: std.Tape, steps: u64) -> Verdict {
+    let o = open(empty_world())
+    let arrivals = 1 + t.pick(8)
+    let upsets = t.pick(8)
+    let writers = 1 + t.pick(7)
+    let favourite = t.pick(m.threads)
+    for _ in 0..steps {
+        let i = if t.pick(3) == 0 { favourite } else { t.pick(m.threads) }
+        let a = o.agents[i]
+        let act: Act = match a.role {
+            .Out => {
+                if t.pick(8) >= arrivals { continue }
+                .Lock(i, if t.pick(8) < writers { .Write } else { .Read })
+            },
+            .Has(_) => {
+                if t.pick(8) >= arrivals { continue }
+                .Unlock(i)
+            },
+            _ => {
+                if a.asleep {
+                    if t.pick(16) >= upsets { continue }
+                    if t.bool() { .Woke(i) } else { .Cancel(i) }
+                } else {
+                    .Step(i)
+                }
+            },
+        }
+        if act_on(m, o, act) is .Some(after) { o = after }
+        let v = judge(m, o)
+        if !sound(v) { return v }
+    }
+    judge(m, o)
+}
+
+fn talking(fault: Fault) -> Station { Station { text: true, fault, ..station(6) } }
+
+test "random: six threads through the text protocol" {
+    verify.property(seed: 11, trials: 3000) { mut t => sound(walk(talking(.None), mut t, 300)) }
+}
+
+test "random: the walk catches the planted bugs of every rule" {
+    let all: [Fault; 8] = [.BlindToWriters, .StoreForCas, .NoWake, .NoCall, .CutsInLine, .ReadersAsWriters, .EternallyStale, .PhantomSleeper]
+    for k in 0..8 {
+        let proof = verify.check(.{ name: "walk", seed: 5, trials: 1000 }) { mut t =>
+            let v = walk(talking(all[k]), mut t, 300)
+            !(match k {
+                0 | 1 => v.exclusion,
+                2 | 3 => v.stuck,
+                4 => v.unfair,
+                5 => v.unshared,
+                6 => v.busy,
+                _ => v.noisy,
+            })
+        }
+        assert proof is .Violated { .. }
+    }
+}
+
+fn rename_act(names: [u64; 6], act: Act) -> Act {
+    match act {
+        .Step(i) => .Step(names[i]),
+        .Woke(i) => .Woke(names[i]),
+        .Cancel(i) => .Cancel(names[i]),
+        .Lock(i, mode) => .Lock(names[i], mode),
+        .Unlock(i) => .Unlock(names[i]),
+    }
+}
+
+test "random: threads are interchangeable" {
+    verify.property(seed: 23, trials: 1000) { mut t =>
+        let m = station(6)
+        let names: [u64; 6] = [0, 1, 2, 3, 4, 5]
+        for k in 1..SLOTS {
+            let other = t.pick(k + 1)
+            let kept = names[k]
+            names[k] = names[other]
+            names[other] = kept
+        }
+        let o = open(empty_world())
+        let same = true
+        for _ in 0..200u64 {
+            let acts: Vec<Act> = []
+            offer(m, o, mut acts)
+            let act = acts[t.pick(acts.len())]
+            let .Some(plain) = act_on(m, o, act) else { return false }
+            let .Some(renamed) = act_on(m, rename_all(names, o), rename_act(names, act)) else { return false }
+            if rename_all(names, plain) != renamed { same = false }
+            o = plain
+            if open(close(o)) != o { same = false }
+        }
+        same
+    }
+}
+
+test "a thread that gave up is as good as idle" {
+    let events: [fair.Event; 8] = [.Lock(.Read), .Lock(.Write), .Unlock, .Value(0), .Stored, .Stale, .Woke, .Cancel]
+    for i in 0..SLOTS {
+        for k in 0..8 {
+            let idle = fair.Member { me: thread(i), phase: .Idle }
+            let gone = fair.Member { me: thread(i), phase: .Abandoned }
+            assert idle.next(events[k]) == gone.next(events[k])
+        }
+    }
+}
+
+test "text: a whole conversation" {
+    let machine = solution.new()
+    let talk: [(str, str); 20] = [
+        ("lock_read", "refused"), ("thread 7", "refused"), ("thread 2", "done"), ("thread 3", "refused"),
+        ("lock_write", "cas 0 0 10"), ("0", "done"), ("unlock", "add 0 33554432"), ("10", "done"),
+        ("lock_read", "cas 0 0 2"), ("9", "cas 0 9 41"), ("9", "store 2 0"), ("ok", "load 0"),
+        ("41", "wait 2 0"), ("4294967296", "refused"), ("cancel", "load 0"), ("41", "add 0 33554432"),
+        ("41", "gave_up"), ("lock_write", "cas 0 0 10"), ("33554473", "cas 0 33554473 169"), ("nonsense", "refused"),
+    ]
+    for i in 0..20 { assert solution.answer(mut machine, talk[i].0) == talk[i].1 }
+}

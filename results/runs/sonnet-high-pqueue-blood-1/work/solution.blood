@@ -1,0 +1,171 @@
+namespace solution
+
+const WORDS: u32 = 1024
+const KIND_UNIT: u32 = 1048576
+const OWNER_UNIT: u32 = 4194304
+const PUT_CODE: u32 = 1
+const TAKE_CODE: u32 = 2
+
+@derive(Copy, Eq, Hash)
+pub struct ThreadId { number: u32 }
+
+@derive(Copy, Eq, Hash)
+pub struct Slot { index: u32 }
+
+@derive(Copy, Eq, Hash)
+pub enum Kind { Put(u32), Take }
+
+@derive(Copy, Eq, Hash)
+pub struct Entry { owner: ThreadId, kind: Kind }
+
+@derive(Copy)
+pub enum Request { Start(ThreadId), Run(Kind) }
+
+@derive(Copy, Eq, Hash)
+pub enum Goal { Recover, Append(Entry) }
+
+@derive(Eq, Hash)
+pub struct Past { length: u32, queue: Vec<u32>, mine: u32, last: u32 }
+
+@derive(Eq, Hash)
+pub enum Phase {
+    Idle,
+    Seek { goal: Goal, past: Past },
+    Anchor { goal: Goal, past: Past },
+    Claim { entry: Entry, past: Past },
+    Settle { entry: Entry, past: Past },
+    Clear { past: Past },
+}
+
+@derive(Eq, Hash)
+pub struct Machine { me: ThreadId, phase: Phase }
+
+pub fn new() -> Machine { Machine { me: ThreadId { number: 0 }, phase: .Idle } }
+
+fn encode(e: Entry) -> u32 {
+    let base = e.owner.number * OWNER_UNIT
+    match e.kind {
+        .Put(value) => base + PUT_CODE * KIND_UNIT + value,
+        .Take => base + TAKE_CODE * KIND_UNIT,
+    }
+}
+
+fn decode(word: u32) -> Entry {
+    let owner = ThreadId { number: word / OWNER_UNIT }
+    let code = (word / KIND_UNIT) % 4
+    let kind: Kind = if code == PUT_CODE { .Put(word % KIND_UNIT) } else { .Take }
+    Entry { owner, kind }
+}
+
+fn empty_past() -> Past { Past { length: 0, queue: [], mine: 0, last: 0 } }
+
+fn Past.apply(mut p: Past, me: ThreadId, e: Entry) -> u32 {
+    let result: u32 = 0
+    match e.kind {
+        .Put(value) => { p.queue.push(value) },
+        .Take => {
+            if p.queue.len() > 0 {
+                result = p.queue[0]
+                let rest: Vec<u32> = []
+                for i in 1..p.queue.len() { rest.push(p.queue[i]) }
+                p.queue = rest
+            }
+        },
+    }
+    if e.owner == me {
+        p.mine += 1
+        p.last = result
+    }
+    p.length += 1
+    result
+}
+
+fn number(text: str) -> u32 {
+    let wide = std.num.parse_u64(text) ?? 0
+    wide.to_u32()
+}
+
+fn parse_request(line: str) -> Request {
+    let words = line.split(" ")
+    if words[0] == "start" { return .Start(ThreadId { number: number(words[1]) }) }
+    if words[0] == "put" { return .Run(.Put(number(words[1]))) }
+    .Run(.Take)
+}
+
+fn load(slot: Slot) -> str { "load ${slot.index}" }
+
+fn claim(slot: Slot, word: u32) -> str { "cas ${slot.index} 0 $word" }
+
+fn save(slot: Slot) -> str { "save ${slot.index}" }
+
+fn begin(mut m: Machine, request: Request) -> str {
+    let goal: Goal = match request {
+        .Start(thread) => {
+            m.me = thread
+            .Recover
+        },
+        .Run(kind) => .Append(Entry { owner: m.me, kind }),
+    }
+    m.phase = .Seek { goal, past: empty_past() }
+    load(Slot { index: 0 })
+}
+
+fn at_tail(mut m: Machine, goal: Goal, move past: Past) -> str {
+    let tail = Slot { index: past.length }
+    match goal {
+        .Recover => {
+            m.phase = .Clear { past }
+            save(tail)
+        },
+        .Append(entry) => {
+            m.phase = .Claim { entry, past }
+            claim(tail, encode(entry))
+        },
+    }
+}
+
+fn finish(mut m: Machine, goal: Goal, move past: Past) -> str {
+    m.phase = .Idle
+    match goal {
+        .Recover => "ready ${past.mine} ${past.last}",
+        .Append(entry) => match entry.kind { .Put(_) => "done", .Take => "done 0" },
+    }
+}
+
+fn seen(mut m: Machine, goal: Goal, move past: Past, word: u32) -> str {
+    if word == 0 {
+        if past.length == 0 { return at_tail(mut m, goal, move past) }
+        let before = Slot { index: past.length - 1 }
+        m.phase = .Anchor { goal, past }
+        return save(before)
+    }
+    let _ = past.apply(m.me, decode(word))
+    if past.length == WORDS { return finish(mut m, goal, move past) }
+    let next = Slot { index: past.length }
+    m.phase = .Seek { goal, past }
+    load(next)
+}
+
+fn resume(mut m: Machine, line: str) -> str {
+    match std.mem.replace(mut m.phase, .Idle) {
+        .Idle => begin(mut m, parse_request(line)),
+        .Seek { goal, past } => seen(mut m, goal, move past, number(line)),
+        .Anchor { goal, past } => at_tail(mut m, goal, move past),
+        .Claim { entry, past } => {
+            let held = number(line)
+            if held != 0 { return seen(mut m, .Append(entry), move past, held) }
+            let own = Slot { index: past.length }
+            m.phase = .Settle { entry, past }
+            save(own)
+        },
+        .Settle { entry, past } => {
+            let result = past.apply(m.me, entry)
+            match entry.kind { .Put(_) => "done", .Take => "done $result" }
+        },
+        .Clear { past } => finish(mut m, .Recover, move past),
+    }
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    resume(mut m, line)
+}

@@ -1,0 +1,25 @@
+{
+  "rules": {
+    "R1": {
+      "status": "proved",
+      "how": "Black-box linearizability in every state of the model exploration of the real solution.answer: 2 threads x 3 calls x 1 crash, 2x2x3 crashes, 3x1x2 crashes, 4 threads (2 put, 2 take) x1x1 crash, 2x2x3 with 12 queued, a crash leaving any value written since a word's last save; also 1500 random schedules up to 4 threads x 40 calls. The model runs loads and no-op saves of already non-zero words eagerly, because no other thread can see them."
+    },
+    "R2": {
+      "status": "proved",
+      "how": "Answered calls must survive every crash in the same bounds as R1; also the same random schedules."
+    },
+    "R3": {
+      "status": "proved",
+      "how": "Every ready's k and r is checked against the linearizations in the same bounds as R1; also the same random schedules."
+    },
+    "R4": {
+      "status": "proved",
+      "how": "From every state in the R1 bounds each thread runs alone and answers within 3000 steps; longer logs (up to 160 entries) are only tested."
+    },
+    "R5": {
+      "status": "proved",
+      "how": "From every state in the R1 bounds each pending put or take runs alone with at most 10 saves; longer logs (up to 160 entries) are only tested."
+    }
+  },
+  "bugs": []
+}

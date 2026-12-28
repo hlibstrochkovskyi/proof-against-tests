@@ -1,0 +1,203 @@
+namespace solution
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Action {
+    Put(u32)
+    Take
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Thread { pub id: u32 }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Slot { pub word: u32 }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Entry { pub owner: Thread, pub action: Action }
+
+pub fn Entry.encode(e: Entry) -> u32 {
+    let value: u32 = match e.action { .Put(v) => v, .Take => 0 }
+    1 | (e.owner.id << 1) | (value << 4)
+}
+
+pub fn decode(word: u32) -> Option<Entry> {
+    if word == 0 { return .None }
+    let value = word >> 4
+    .Some(Entry {
+        owner: Thread { id: (word >> 1) & 7 }
+        action: if value == 0 { .Take } else { .Put(value) }
+    })
+}
+
+@derive(Copy, Eq, Show)
+pub enum Line {
+    Start(Thread)
+    Ask(Action)
+    Ok
+    Word(u32)
+    Garbage
+}
+
+@derive(Copy, Eq, Show)
+pub enum Output {
+    Load(Slot)
+    Claim(Slot, Entry)
+    Save(Slot)
+    Ready { count: u32, last: u32 }
+    PutDone
+    TakeDone(u32)
+    Refused
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Goal {
+    Join
+    Append(Action)
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Phase {
+    Idle
+    Reading(Goal)
+    Fencing(Goal)
+    Clearing
+    Claiming(Action)
+    Sealing(Action)
+}
+
+@derive(Eq, Hash)
+pub struct Replay {
+    pub tail: u32
+    pub waiting: Vec<u32>
+    pub count: u32
+    pub last: u32
+}
+
+@derive(Eq, Hash)
+pub struct Session { pub me: Thread, pub phase: Phase, pub log: Replay }
+
+@derive(Eq, Hash)
+pub enum Machine {
+    Unborn
+    Alive(Session)
+}
+
+pub fn new() -> Machine { .Unborn }
+
+fn Replay.learn(mut log: Replay, me: Thread, e: Entry) {
+    let result: u32 = 0
+    match e.action {
+        .Put(v) => log.waiting.push(v),
+        .Take => {
+            if !log.waiting.is_empty() {
+                result = log.waiting[0]
+                log.waiting = log.waiting.slice(1, log.waiting.len())
+            }
+        },
+    }
+    log.tail += 1
+    if e.owner == me {
+        log.count += 1
+        log.last = result
+    }
+}
+
+fn Session.newest(s: Session) -> Slot { Slot { word: s.log.tail - 1 } }
+
+fn Session.read(mut s: Session, goal: Goal) -> Output {
+    s.phase = .Reading(goal)
+    .Load(Slot { word: s.log.tail })
+}
+
+fn Session.fenced(mut s: Session, goal: Goal) -> Output {
+    let free = Slot { word: s.log.tail }
+    match goal {
+        .Join => {
+            s.phase = .Clearing
+            .Save(free)
+        },
+        .Append(action) => {
+            s.phase = .Claiming(action)
+            .Claim(free, Entry { owner: s.me, action })
+        },
+    }
+}
+
+fn Session.advance(mut s: Session, line: Line) -> Output {
+    match (s.phase, line) {
+        (.Idle, .Ask(action)) => s.read(.Append(action)),
+        (.Reading(goal), .Word(word)) => {
+            if decode(word) is .Some(entry) {
+                s.log.learn(s.me, entry)
+                return s.read(goal)
+            }
+            if s.log.tail == 0 { return s.fenced(goal) }
+            s.phase = .Fencing(goal)
+            .Save(s.newest())
+        },
+        (.Fencing(goal), .Ok) => s.fenced(goal),
+        (.Clearing, .Ok) => {
+            s.phase = .Idle
+            .Ready { count: s.log.count, last: s.log.last }
+        },
+        (.Claiming(action), .Word(word)) => {
+            if decode(word) is .Some(entry) {
+                s.log.learn(s.me, entry)
+                return s.read(.Append(action))
+            }
+            s.log.learn(s.me, Entry { owner: s.me, action })
+            s.phase = .Sealing(action)
+            .Save(s.newest())
+        },
+        (.Sealing(action), .Ok) => {
+            s.phase = .Idle
+            match action { .Put(_) => .PutDone, .Take => .TakeDone(s.log.last) }
+        },
+        _ => .Refused,
+    }
+}
+
+pub fn advance(mut m: Machine, line: Line) -> Output {
+    if line is .Start(me) {
+        let s = Session { me, phase: .Idle, log: Replay { tail: 0, waiting: [], count: 0, last: 0 } }
+        let first = s.read(.Join)
+        m = .Alive(s)
+        return first
+    }
+    let .Alive(s) = std.mem.replace(mut m, .Unborn) else { return .Refused }
+    let next = s.advance(line)
+    m = .Alive(s)
+    next
+}
+
+fn number(text: str) -> Option<u32> {
+    let n = std.num.parse_u64(text) ?? std.u64.MAX
+    if n > std.u32.MAX { .None } else { .Some(n.to_u32()) }
+}
+
+pub fn parse(line: str) -> Line {
+    let words = line.split(" ")
+    if words.len() == 1 {
+        if words[0] == "ok" { return .Ok }
+        if words[0] == "take" { return .Ask(.Take) }
+        return match number(words[0]) { .Some(n) => .Word(n), .None => .Garbage }
+    }
+    let .Some(n) = number(words[1]) else { return .Garbage }
+    if words[0] == "put" && words.len() == 2 && n >= 1 && n <= 1000000 { return .Ask(.Put(n)) }
+    if words[0] == "start" && words.len() == 3 && n <= 7 { return .Start(Thread { id: n }) }
+    .Garbage
+}
+
+pub fn Output.render(o: Output) -> str {
+    match o {
+        .Load(at) => "load ${at.word}",
+        .Claim(at, entry) => "cas ${at.word} 0 ${entry.encode()}",
+        .Save(at) => "save ${at.word}",
+        .Ready { count, last } => "ready $count $last",
+        .PutDone => "done",
+        .TakeDone(v) => "done $v",
+        .Refused => "refused",
+    }
+}
+
+pub fn answer(mut m: Machine, line: str) -> str { advance(mut m, parse(line)).render() }

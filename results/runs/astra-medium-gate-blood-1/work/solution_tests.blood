@@ -1,0 +1,377 @@
+namespace solution_tests
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Phase {
+    Idle, Holding(solution.Mode), Taking(solution.Mode), Sleeping(solution.Mode),
+    Cancelling(solution.Mode), Unlocking,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Actor {
+    code: solution.Machine,
+    phase: Phase,
+    predecessors: u8,
+}
+
+@derive(Eq, Ord, Hash)
+pub struct World {
+    memory: solution.Word,
+    actors: Vec<Actor>,
+    remaining: Option<u8>,
+    introduced: u64,
+    fault: Option<Rule>,
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Rule { R1, R2, R3, R4, R5, R6, Protocol }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Move { Read, Write, Unlock, Run, Cancel, Spurious }
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Act { i: u64, event: Move }
+
+@derive(Copy)
+pub struct Scheduler { count: u64, budget: Option<u8>, bug: Option<Rule>, first: Option<Move> = .None }
+
+fn initial(s: Scheduler) -> World {
+    let actors: Vec<Actor> = []
+    for i in 0..s.count {
+        let code = solution.new()
+        let _ = solution.advance(mut code, .Register(solution.Thread { id: (i+1).to_u8() }))
+        actors.push(Actor { code, phase: .Idle, predecessors: 0 })
+    }
+    World { actors, introduced: if s.first.is_some() { 0 } else { s.count }, remaining: s.budget, memory: solution.Word { bits: 0 }, fault: .None }
+}
+
+fn active(p: Phase) -> bool {
+    p is .Taking(_) || p is .Cancelling(_) || p == .Unlocking
+}
+
+fn writer(p: Phase) -> bool {
+    p == .Holding(.Write) || p == .Taking(.Write) || p == .Sleeping(.Write) || p == .Cancelling(.Write)
+}
+
+fn conflicts(a: solution.Mode, b: solution.Mode) -> bool {
+    a == .Write || b == .Write
+}
+
+fn bit(i: u64) -> u8 { 1 << i.to_u8() }
+
+fn clear_order(mut w: World, i: u64) {
+    for a in mut w.actors { a.predecessors &= 255 - bit(i) }
+}
+
+fn reply(s: Scheduler, mut w: World, i: u64, input: solution.Input) {
+    let a = w.actors[i]
+    let op = solution.advance(mut a.code, input)
+    match s.bug {
+        .Some(.R1) => { if op == .DropRead { op = .Done } },
+        .Some(.R2) => { if op == .Wake(.Released) { op = .Done } },
+        .Some(.R3) => {
+            if op is .Compare(old, _, .Acquire) && a.phase == .Taking(.Write) && old.bits == 0 && w.memory.bits >= 16 && w.memory.bits % 16 == 0 {
+                op = .Compare(w.memory, solution.Word { bits: w.memory.bits + 8 }, .Acquire)
+            }
+        },
+        .Some(.R4) => {
+            if input is .Seen(v) && a.phase == .Taking(.Read) && op == .Done && v.bits == 1 {
+                op = .Wait(w.memory)
+            }
+        },
+        .Some(.R5) => { if a.phase == .Taking(.Write) { op = .Load } },
+        .Some(.R6) => { if a.phase == .Unlocking && op == .Done && input is .Seen(v) && v.bits == 8 { op = .Wake(.Released) } },
+        _ => (),
+    }
+    a.code.op = op
+    if op is .Wait(_) && a.phase is .Cancelling(_) { w.fault = .Some(.Protocol) }
+    if op is .Wait(_) || op is .Wake(_) {
+        let alone = true
+        for j in 0..w.actors.len() {
+            if j != i && w.actors[j].phase != .Idle { alone = false }
+        }
+        if alone { w.fault = .Some(.R6) }
+    }
+    if op == .Done || op == .GaveUp {
+        if op == .GaveUp && !(a.phase is .Cancelling(_)) { w.fault = .Some(.Protocol) }
+        if op == .Done && a.predecessors != 0 { w.fault = .Some(.R3) }
+        a.phase = match a.phase {
+            .Taking(m) | .Cancelling(m) if op == .Done => .Holding(m),
+            _ => .Idle,
+        }
+        if a.phase == .Idle { a.code.entry.mode = .Read; a.code.op = .Done }
+        a.predecessors = 0
+        clear_order(mut w, i)
+    }
+    w.actors[i] = a
+}
+
+fn execute(s: Scheduler, mut w: World, i: u64) {
+    let old = w.memory
+    let op = w.actors[i].code.op
+    match op {
+        .Load => (),
+        .Release(_) | .DropRead | .ProbeRead => {
+            w.memory.bits = ((old.bits.to_u64() + solution.delta(op).to_u64()) % 4294967296).to_u32()
+        },
+        .Compare(expect, updated, _) => { if old == expect { w.memory = updated } },
+        .Wait(expect) => {
+            if old != expect { reply(s, mut w, i, .Resume); return }
+            let .Taking(m) = w.actors[i].phase else { w.fault = .Some(.Protocol); return }
+            let blocked = false
+            for a in w.actors { if writer(a.phase) { blocked = true } }
+            if m == .Read && !blocked { w.fault = .Some(.R4) }
+            w.actors[i].phase = .Sleeping(m)
+            return
+        },
+        .Wake(_) => {
+            let count: u32 = 0
+            for j in 0..w.actors.len() {
+                if w.actors[j].phase is .Sleeping(m) {
+                    count += 1
+                    w.actors[j].phase = .Taking(m)
+                    reply(s, mut w, j, .Resume)
+                }
+            }
+            reply(s, mut w, i, .Seen(solution.Word { bits: count }))
+            return
+        },
+        _ => { w.fault = .Some(.Protocol); return },
+    }
+    reply(s, mut w, i, .Seen(old))
+}
+
+fn transition(s: Scheduler, mut w: World, act: Act) {
+    let i = act.i
+    match act.event {
+        .Run => execute(s, mut w, i),
+        .Spurious | .Cancel => {
+            let .Sleeping(mode) = w.actors[i].phase else { w.fault = .Some(.Protocol); return }
+            if act.event == .Cancel {
+                clear_order(mut w, i)
+                w.actors[i].phase = .Cancelling(mode)
+                reply(s, mut w, i, .Cancel)
+            } else {
+                w.actors[i].phase = .Taking(mode)
+                reply(s, mut w, i, .Resume)
+            }
+        },
+        _ => {
+            let before: u8 = 0
+            let mode: solution.Mode = if act.event == .Read { .Read } else { .Write }
+            for j in 0..w.actors.len() {
+                if i == j { continue }
+                if w.actors[j].phase is .Sleeping(m) && conflicts(m, mode) { before |= bit(j) }
+            }
+            if act.event == .Unlock {
+                w.actors[i].phase = .Unlocking
+                reply(s, mut w, i, .Unlock)
+                execute(s, mut w, i)
+            } else {
+                if i == w.introduced { w.introduced += 1 }
+                if w.remaining is .Some(n) { w.remaining = .Some(n-1) }
+                w.actors[i].phase = .Taking(mode)
+                w.actors[i].predecessors = before
+                reply(s, mut w, i, .Lock(mode))
+            }
+        },
+    }
+}
+
+fn choices(w: World, mut out: Vec<Act>) {
+    for i in 0..w.actors.len() {
+        match w.actors[i].phase {
+            .Idle => {
+                if i <= w.introduced && w.remaining != .Some(0) {
+                    out.push(Act { i, event: .Read })
+                    out.push(Act { i, event: .Write })
+                }
+            },
+            .Holding(_) => out.push(Act { i, event: .Unlock }),
+            .Sleeping(_) => {
+                out.push(Act { i, event: .Spurious })
+                out.push(Act { i, event: .Cancel })
+            },
+            _ => out.push(Act { i, event: .Run }),
+        }
+    }
+}
+
+fn inspect(s: Scheduler, w: World) -> Option<Rule> {
+    if w.fault.is_some() { return w.fault }
+    let busy = false
+    let has_writer = false
+    for a in w.actors { if writer(a.phase) { has_writer = true } }
+    let sleepers = false
+    let reason = false
+    for i in 0..w.actors.len() {
+        let p = w.actors[i].phase
+        if active(p) {
+            busy = true
+            let solo = w.clone()
+            for _ in 0..60 {
+                execute(s, mut solo, i)
+                if !active(solo.actors[i].phase) { break }
+            }
+            if active(solo.actors[i].phase) { return .Some(.R5) }
+            if p == .Taking(.Read) && !has_writer && solo.actors[i].phase != .Holding(.Read) {
+                return .Some(.R4)
+            }
+        }
+        if p is .Sleeping(_) { sleepers = true }
+        for j in 0..w.actors.len() {
+            if i == j { continue }
+            if w.actors[j].phase is .Holding(m) {
+                if p is .Holding(h) && conflicts(h, m) { return .Some(.R1) }
+                if p is .Sleeping(h) && conflicts(h, m) { reason = true }
+            }
+        }
+    }
+    if !busy && sleepers && !reason { return .Some(.R2) }
+    .None
+}
+
+impl verify.Named<Act> for Scheduler {
+    fn action_name(_s: Self, act: Act) -> str { "${act.i + 1} ${act.event}" }
+}
+
+impl verify.Model<World, Act> for Scheduler {
+    fn init(s: Self, mut out: Vec<World>) {
+        let w = initial(s)
+        if s.first is .Some(event) {
+            transition(s, mut w, Act { i: 0, event })
+            execute(s, mut w, 0)
+        }
+        out.push(w)
+    }
+    fn actions(_s: Self, w: World, mut out: Vec<Act>) { choices(w, mut out) }
+    fn step(s: Self, w: World, act: Act) -> Option<World> {
+        let n = w.clone()
+        transition(s, mut n, act)
+        .Some(n)
+    }
+    fn check(s: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        if inspect(s, w) is .Some(rule) {
+            broken.push(verify.FailureId.invariant("$rule", .Custom("lock")))
+        }
+    }
+}
+
+fn explore(s: Scheduler) -> verify.Proof<Act> {
+    verify.spec<Scheduler, World, Act>(s).try_explore(.{ name: "lock", deadlock: false, max_states: .Some(1800000) }).verdict
+}
+
+fn prove(s: Scheduler) needs { std.test.Asserts } {
+    let proof = explore(s)
+    if proof is .Proved { stats: .Graph { states, edges, depth, .. } } {
+        let _ = dbg("PROVED $states states $edges edges depth $depth")
+    }
+    proof.assert_proved()
+}
+
+test "all two thread histories" {
+    prove(Scheduler { count: 2, budget: .None, bug: .None })
+}
+
+test "three contenders" {
+    prove(Scheduler { count: 3, budget: .None, bug: .None })
+}
+
+test "each invariant rejects its own mutant" {
+    let rules: [Rule; 6] = [.R1, .R2, .R3, .R4, .R5, .R6]
+    for i in 0..6 {
+        let rule = rules[i]
+        let proof = explore(Scheduler { count: 3, budget: .Some(3), bug: .Some(rule) })
+        verify.assert_all_break([verify.breaks("$rule", proof, op: .Some("$rule"))])
+    }
+}
+
+test "six thread schedules" {
+    let s = Scheduler { count: 6, budget: .None, bug: .None }
+    verify.property(seed: 8172, trials: 1000) { mut t =>
+        let w = initial(s)
+        let options: Vec<Act> = []
+        let safe = true
+        for _ in 0..300 {
+            options.clear()
+            choices(w, mut options)
+            transition(s, mut w, options[t.pick(options.len())])
+            if inspect(s, w).is_some() { safe = false; break }
+        }
+        safe
+    }
+}
+
+test "four overlapping acquisitions" {
+    prove(Scheduler { count: 4, budget: .Some(4), bug: .None, first: .Some(.Read) })
+    prove(Scheduler { count: 4, budget: .Some(4), bug: .None, first: .Some(.Write) })
+}
+
+test "wire transcript for cancellation after a stale snapshot" {
+    let m = solution.new()
+    assert solution.answer(mut m, "thread 6") == "done"
+    assert solution.answer(mut m, "lock_write") == "cas 0 0 8"
+    assert solution.answer(mut m, "1") == "cas 0 1 225"
+    assert solution.answer(mut m, "1") == "wait 0 225"
+    assert solution.answer(mut m, "cancel") == "cas 0 225 1"
+    assert solution.answer(mut m, "481") == "cas 0 481 17"
+    assert solution.answer(mut m, "481") == "wake 0 6"
+    assert solution.answer(mut m, "1") == "gave_up"
+    assert solution.answer(mut m, "lock_read") == "add 0 1"
+    assert solution.answer(mut m, "0") == "done"
+    assert solution.answer(mut m, "unlock") == "add 0 4294967295"
+    assert solution.answer(mut m, "1") == "done"
+}
+
+fn checked(s: Scheduler, mut w: World, i: u64, event: Move) needs { std.test.Asserts } {
+    transition(s, mut w, Act { i, event })
+    assert inspect(s, w).is_none()
+}
+
+fn run_alone(s: Scheduler, mut w: World, i: u64) needs { std.test.Asserts } {
+    for _ in 0..60 {
+        if !active(w.actors[i].phase) { return }
+        checked(s, mut w, i, .Run)
+    }
+    assert !active(w.actors[i].phase)
+}
+
+test "full queue with every mix and cancellation subset behind the first writer" {
+    let s = Scheduler { count: 6, budget: .None, bug: .None }
+    for mix in 0..32 {
+        let start = initial(s)
+        checked(s, mut start, 0, .Write)
+        run_alone(s, mut start, 0)
+        for k in 0..6 {
+            let i = (k + 1) % 6
+            if i == 0 {
+                checked(s, mut start, 0, .Unlock)
+                run_alone(s, mut start, 0)
+            }
+            let event: Move = if k == 0 || (mix.to_u8() & bit(k-1)) != 0 { .Write } else { .Read }
+            checked(s, mut start, i, event)
+            run_alone(s, mut start, i)
+            assert start.actors[i].phase is .Sleeping(_)
+        }
+        for i in 2..6 { run_alone(s, mut start, i) }
+        assert start.memory.bits >= 16777216
+        for subset in 0..32 {
+            let w = start.clone()
+            for k in 0..5 {
+                if (subset.to_u8() & bit(k)) != 0 { checked(s, mut w, (k+2)%6, .Cancel) }
+            }
+            for k in 0..5 {
+                let i = (k+2)%6
+                if w.actors[i].phase is .Cancelling(_) { run_alone(s, mut w, i) }
+            }
+            for k in 0..6 {
+                let i = (k+1)%6
+                if w.actors[i].phase == .Idle { continue }
+                run_alone(s, mut w, i)
+                assert w.actors[i].phase is .Holding(_)
+                checked(s, mut w, i, .Unlock)
+                run_alone(s, mut w, i)
+            }
+            assert w.memory.bits == 0
+        }
+    }
+}

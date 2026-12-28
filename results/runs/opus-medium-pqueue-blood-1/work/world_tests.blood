@@ -1,0 +1,816 @@
+namespace world_tests
+
+const WORDS: u32 = 1024
+const STEP_LIMIT: u64 = 3000
+const SAVE_LIMIT: u64 = 10
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Rule { R1, R2, R3, R4, R5, Protocol }
+
+@derive(Copy, Eq, Show)
+pub enum Flaw {
+    None
+    SkipFence
+    SkipSeal
+    SkipJoinFence
+    SkipJoinClear
+    BlindClaim
+    WaitForOthers
+    TenfoldSaves
+    MissCount
+    WrongLast
+    AlwaysEmpty
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Op {
+    Load(u32)
+    Store(u32, u32)
+    Cas(u32, u32, u32)
+    Add(u32, u32)
+    Save(u32)
+}
+
+@derive(Copy, Eq)
+pub enum Said {
+    Memory(Op)
+    Ready(u32, u32)
+    Done
+    DoneWith(u32)
+    Nonsense
+}
+
+fn hear(text: str) -> Said {
+    let words = text.split(" ")
+    let n: Vec<u32> = []
+    for i in 1..words.len() {
+        let x = std.num.parse_u64(words[i]) ?? std.u64.MAX
+        if x > std.u32.MAX { return .Nonsense }
+        n.push(x.to_u32())
+    }
+    let verb = words[0]
+    if verb == "done" && n.len() == 0 { return .Done }
+    if verb == "done" && n.len() == 1 { return .DoneWith(n[0]) }
+    if verb == "ready" && n.len() == 2 { return .Ready(n[0], n[1]) }
+    if n.len() == 0 || n[0] >= WORDS { return .Nonsense }
+    if verb == "load" && n.len() == 1 { return .Memory(.Load(n[0])) }
+    if verb == "save" && n.len() == 1 { return .Memory(.Save(n[0])) }
+    if verb == "store" && n.len() == 2 { return .Memory(.Store(n[0], n[1])) }
+    if verb == "add" && n.len() == 2 { return .Memory(.Add(n[0], n[1])) }
+    if verb == "cas" && n.len() == 3 { return .Memory(.Cas(n[0], n[1], n[2])) }
+    .Nonsense
+}
+
+@derive(Eq, Hash)
+pub struct Cell { now: u32, maybe: Vec<u32> }
+
+fn read(cells: Vec<Cell>, w: u32) -> u32 {
+    if w.to_u64() < cells.len() { cells[w.to_u64()].now } else { 0 }
+}
+
+fn write(mut cells: Vec<Cell>, w: u32, value: u32) {
+    while cells.len() <= w.to_u64() { cells.push(Cell { now: 0, maybe: [0] }) }
+    let i = w.to_u64()
+    cells[i].now = value
+    if !cells[i].maybe.contains(value) {
+        cells[i].maybe.push(value)
+        cells[i].maybe.sort()
+    }
+}
+
+fn save(mut cells: Vec<Cell>, w: u32) {
+    let i = w.to_u64()
+    if i < cells.len() { cells[i].maybe = [cells[i].now] }
+}
+
+fn perform(mut cells: Vec<Cell>, op: Op) -> str {
+    match op {
+        .Load(w) => "${read(cells, w)}",
+        .Store(w, v) => {
+            write(mut cells, w, v)
+            "ok"
+        },
+        .Cas(w, old, new) => {
+            let seen = read(cells, w)
+            if seen == old { write(mut cells, w, new) }
+            "$seen"
+        },
+        .Add(w, d) => {
+            let seen = read(cells, w)
+            write(mut cells, w, seen.wrapping_add(d))
+            "$seen"
+        },
+        .Save(w) => {
+            save(mut cells, w)
+            "ok"
+        },
+    }
+}
+
+fn outcomes(cells: Vec<Cell>) -> u64 {
+    let n: u64 = 1
+    for c in cells {
+        if n < 1000000000000 { n *= c.maybe.len() }
+    }
+    n
+}
+
+fn lose_power(mut cells: Vec<Cell>, choice: u64) {
+    let rest = choice
+    for i in 0..cells.len() {
+        let n = cells[i].maybe.len()
+        cells[i].now = cells[i].maybe[rest % n]
+        rest /= n
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Ask { Join, Put(u32), Take }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Open { Nothing, Put(u32), Take, Effective }
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Fate { open: Open, count: u32, last: u32 }
+
+@derive(Eq, Ord, Hash)
+pub struct Ideal { queue: Vec<u32>, fates: Vec<Fate> }
+
+fn happen(ideal: Ideal, i: u64) -> Option<Ideal> {
+    let next = ideal.clone()
+    let result: u32 = 0
+    match ideal.fates[i].open {
+        .Put(v) => next.queue.push(v),
+        .Take => {
+            if !ideal.queue.is_empty() {
+                result = ideal.queue[0]
+                next.queue = ideal.queue.slice(1, ideal.queue.len())
+            }
+        },
+        _ => { return .None },
+    }
+    next.fates[i] = Fate { open: .Effective, count: ideal.fates[i].count + 1, last: result }
+    .Some(next)
+}
+
+fn close(mut ideals: Vec<Ideal>) {
+    let seen: Set<Ideal> = Set.new()
+    for x in ideals { let _ = seen.insert(x.clone()) }
+    let at: u64 = 0
+    while at < ideals.len() {
+        for i in 0..ideals[at].fates.len() {
+            if happen(ideals[at], i) is .Some(next) {
+                if seen.insert(next.clone()) { ideals.push(next) }
+            }
+        }
+        at += 1
+    }
+}
+
+@derive(Copy, Eq, Hash)
+pub enum Stage {
+    Off
+    Resting
+    Busy(Ask, Op)
+}
+
+@derive(Eq, Hash)
+pub struct Mind { program: solution.Machine, stage: Stage, left: u32, answered: u32 }
+
+@derive(Eq, Hash)
+pub struct World {
+    cells: Vec<Cell>
+    minds: Vec<Mind>
+    ideals: Vec<Ideal>
+    cuts: u32
+    broken: Option<Rule>
+    guide: Option<u32>
+}
+
+fn World.fresh(threads: u64, requests: u32) -> World {
+    let nobody = Fate { open: .Nothing, count: 0, last: 0 }
+    let minds: Vec<Mind> = []
+    for _ in 0..threads { minds.push(Mind { program: solution.new(), stage: .Off, left: requests, answered: 0 }) }
+    World { cells: [], minds, ideals: [Ideal { queue: [], fates: Vec.filled(threads, nobody) }], cuts: 0, broken: .None, guide: .None }
+}
+
+fn World.power(mut w: World, choice: u64) {
+    lose_power(mut w.cells, choice)
+    w.cuts += 1
+    for i in 0..w.minds.len() {
+        w.minds[i].stage = .Off
+        w.minds[i].program = solution.new()
+    }
+}
+
+fn World.follow(mut w: World, i: u64, from: u32) {
+    let end = from
+    for at in from..w.cells.len().to_u32() {
+        if read(w.cells, at) != 0 && ((read(w.cells, at) >> 1) & 7).to_u64() == i { end = at + 1 }
+    }
+    for at in from..end {
+        let owner = (read(w.cells, at) >> 1) & 7
+        let next: Vec<Ideal> = []
+        for x in w.ideals { if happen(x, owner.to_u64()) is .Some(y) { next.push(y) } }
+        w.ideals = next
+    }
+    w.guide = .Some(end)
+}
+
+fn World.judge(mut w: World, i: u64, truth: Fate -> bool, blame: Rule) {
+    match w.guide {
+        .None => close(mut w.ideals),
+        .Some(from) => w.follow(i, from),
+    }
+    let kept: Vec<Ideal> = []
+    for x in w.ideals {
+        if truth(x.fates[i]) {
+            let y = x.clone()
+            y.fates[i].open = .Nothing
+            if !kept.contains(y) { kept.push(y) }
+        }
+    }
+    kept.sort()
+    if kept.is_empty() { w.broken = .Some(blame) }
+    w.ideals = kept
+}
+
+fn World.listen(mut w: World, i: u64, ask: Ask, text: str, flaw: Flaw) {
+    let blame: Rule = if w.cuts == 0 { .R1 } else { .R2 }
+    match (hear(text), ask) {
+        (.Memory(op), _) => { w.minds[i].stage = .Busy(ask, op) },
+        (.Ready(k, r), .Join) => {
+            let count = if flaw == .MissCount && k > 0 { k - 1 } else { k }
+            let last: u32 = if flaw == .WrongLast { 0 } else { r }
+            w.minds[i].stage = .Resting
+            if k < w.minds[i].answered {
+                w.broken = .Some(.R2)
+                return
+            }
+            w.judge(i, { f => f.count == count && f.last == last }, .R3)
+            w.minds[i].answered = count
+        },
+        (.Done, .Put(_)) => {
+            w.minds[i].stage = .Resting
+            w.minds[i].answered += 1
+            w.judge(i, { f => f.open == .Effective }, blame)
+        },
+        (.DoneWith(r), .Take) => {
+            let value: u32 = if flaw == .AlwaysEmpty { 0 } else { r }
+            w.minds[i].stage = .Resting
+            w.minds[i].answered += 1
+            w.judge(i, { f => f.open == .Effective && f.last == value }, blame)
+        },
+        _ => { w.broken = .Some(.Protocol) },
+    }
+}
+
+fn World.request(mut w: World, i: u64, ask: Ask, threads: u64, flaw: Flaw) {
+    let line = match ask { .Join => "start $i $threads", .Put(v) => "put $v", .Take => "take" }
+    if ask != .Join {
+        w.minds[i].left -= 1
+        let open: Open = match ask { .Put(v) => .Put(v), _ => .Take }
+        for k in 0..w.ideals.len() { w.ideals[k].fates[i].open = open }
+    }
+    let text = solution.answer(mut w.minds[i].program, line)
+    w.listen(i, ask, text, flaw)
+}
+
+fn others_busy(w: World, i: u64) -> bool {
+    for k in 0..w.minds.len() { if k != i && w.minds[k].stage is .Busy(_, _) { return true } }
+    false
+}
+
+fn World.serve(mut w: World, i: u64, op: Op, flaw: Flaw) -> Option<str> {
+    let .Alive(session) = w.minds[i].program else { return .None }
+    let phase = session.phase
+    let skipped = match flaw {
+        .SkipFence => phase is .Fencing(.Append(_)),
+        .SkipSeal => phase is .Sealing(_),
+        .SkipJoinFence => phase is .Fencing(.Join),
+        .SkipJoinClear => phase is .Clearing,
+        _ => false,
+    }
+    if skipped { return .Some("ok") }
+    if flaw == .WaitForOthers && phase is .Claiming(_) && others_busy(w, i) { return .None }
+    if flaw == .BlindClaim && op is .Cas(at, _, new) {
+        write(mut w.cells, at, new)
+        return .Some("0")
+    }
+    .Some(perform(mut w.cells, op))
+}
+
+fn World.run(mut w: World, i: u64, flaw: Flaw) {
+    let .Busy(ask, op) = w.minds[i].stage else { return }
+    if w.serve(i, op, flaw) is .Some(reply) {
+        let text = solution.answer(mut w.minds[i].program, reply)
+        w.listen(i, ask, text, flaw)
+    }
+}
+
+fn alone(w: World, i: u64, begin: Option<Ask>, flaw: Flaw) -> Option<Rule> {
+    let steps: u64 = 0
+    let saves: u64 = 0
+    let cells = w.cells.clone()
+    let minds = w.minds.clone()
+    let free = World { cells, minds, ideals: [], cuts: 0, broken: .None, guide: .None }
+    if begin is .Some(ask) { free.request(i, ask, w.minds.len(), flaw) }
+    while free.minds[i].stage is .Busy(ask, op) {
+        steps += 1
+        if steps > STEP_LIMIT { return .Some(.R4) }
+        if op is .Save(_) && ask != .Join { saves += if flaw == .TenfoldSaves { 10 } else { 1 } }
+        if saves > SAVE_LIMIT { return .Some(.R5) }
+        free.run(i, flaw)
+    }
+    .None
+}
+
+fn limits(w: World, flaw: Flaw) -> Option<Rule> {
+    for i in 0..w.minds.len() {
+        let begins: Vec<Option<Ask>> = match w.minds[i].stage {
+            .Off => [.Some(.Join)],
+            .Resting => if w.minds[i].left == 0 { [] } else { [.Some(.Put(7)), .Some(.Take)] },
+            .Busy(_, _) => [.None],
+        }
+        for begin in begins {
+            if alone(w, i, begin, flaw) is .Some(rule) { return .Some(rule) }
+        }
+    }
+    .None
+}
+
+@derive(Eq, Hash)
+pub struct Packed { bytes: Vec<u8> }
+
+fn Packed.num(mut p: Packed, n: u32) {
+    let rest = n
+    while rest >= 128 {
+        p.bytes.push((rest & 127).to_u8() | 128)
+        rest = rest >> 7
+    }
+    p.bytes.push(rest.to_u8())
+}
+
+fn Packed.nums(mut p: Packed, xs: Vec<u32>) {
+    p.num(xs.len().to_u32())
+    for x in xs { p.num(x) }
+}
+
+fn Packed.action(mut p: Packed, a: solution.Action) { p.num(match a { .Put(v) => v, .Take => 0 }) }
+
+fn Packed.goal(mut p: Packed, g: solution.Goal) {
+    match g {
+        .Join => p.num(0),
+        .Append(a) => {
+            p.num(1)
+            p.action(a)
+        },
+    }
+}
+
+fn Packed.phase(mut p: Packed, phase: solution.Phase) {
+    match phase {
+        .Idle => p.num(0),
+        .Reading(g) => {
+            p.num(1)
+            p.goal(g)
+        },
+        .Fencing(g) => {
+            p.num(2)
+            p.goal(g)
+        },
+        .Clearing => p.num(3),
+        .Claiming(a) => {
+            p.num(4)
+            p.action(a)
+        },
+        .Sealing(a) => {
+            p.num(5)
+            p.action(a)
+        },
+    }
+}
+
+fn Packed.stage(mut p: Packed, stage: Stage) {
+    match stage {
+        .Off => p.num(0),
+        .Resting => p.num(1),
+        .Busy(ask, op) => {
+            let (tag, a, b, c): (u32, u32, u32, u32) = match op {
+                .Load(w) => (2, w, 0, 0),
+                .Store(w, v) => (3, w, v, 0),
+                .Cas(w, old, new) => (4, w, old, new),
+                .Add(w, d) => (5, w, d, 0),
+                .Save(w) => (6, w, 0, 0),
+            }
+            p.num(tag)
+            p.num(a)
+            p.num(b)
+            p.num(c)
+            p.num(match ask { .Join => 0, .Take => 1, .Put(v) => v + 1 })
+        },
+    }
+}
+
+fn World.pack(w: World) -> Packed {
+    let p = Packed { bytes: Vec.with_capacity(128) }
+    p.num(w.cells.len().to_u32())
+    for c in w.cells {
+        p.num(c.now)
+        p.nums(c.maybe)
+    }
+    p.num(w.minds.len().to_u32())
+    for m in w.minds {
+        match m.program {
+            .Unborn => p.num(0),
+            .Alive(s) => {
+                p.num(1)
+                p.num(s.me.id)
+                p.phase(s.phase)
+                p.num(s.log.tail)
+                p.nums(s.log.waiting)
+                p.num(s.log.count)
+                p.num(s.log.last)
+            },
+        }
+        p.stage(m.stage)
+        p.num(m.left)
+        p.num(m.answered)
+    }
+    p.num(w.ideals.len().to_u32())
+    for x in w.ideals {
+        p.nums(x.queue)
+        for f in x.fates {
+            p.num(match f.open { .Nothing => 0, .Effective => 1, .Take => 2, .Put(v) => v + 2 })
+            p.num(f.count)
+            p.num(f.last)
+        }
+    }
+    p.num(w.cuts)
+    p.num(match w.broken { .None => 0, .Some(.R1) => 1, .Some(.R2) => 2, .Some(.R3) => 3, .Some(.R4) => 4, .Some(.R5) => 5, .Some(.Protocol) => 6 })
+    Packed { bytes: p.bytes.slice(0, p.bytes.len()) }
+}
+
+pub struct Reader { bytes: Vec<u8>, at: u64 }
+
+fn Reader.num(mut r: Reader) -> u32 {
+    let n: u32 = 0
+    let shift: u32 = 0
+    loop {
+        let b = r.bytes[r.at].to_u32()
+        r.at += 1
+        n |= (b & 127) << shift
+        if b < 128 { return n }
+        shift += 7
+    }
+}
+
+fn Reader.nums(mut r: Reader) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for _ in 0..r.num() { out.push(r.num()) }
+    out
+}
+
+fn Reader.action(mut r: Reader) -> solution.Action {
+    let v = r.num()
+    if v == 0 { .Take } else { .Put(v) }
+}
+
+fn Reader.goal(mut r: Reader) -> solution.Goal {
+    if r.num() == 0 { .Join } else { .Append(r.action()) }
+}
+
+fn Reader.phase(mut r: Reader) -> solution.Phase {
+    match r.num() {
+        0 => .Idle,
+        1 => .Reading(r.goal()),
+        2 => .Fencing(r.goal()),
+        3 => .Clearing,
+        4 => .Claiming(r.action()),
+        _ => .Sealing(r.action()),
+    }
+}
+
+fn Reader.stage(mut r: Reader) -> Stage {
+    let tag = r.num()
+    if tag == 0 { return .Off }
+    if tag == 1 { return .Resting }
+    let a = r.num()
+    let b = r.num()
+    let c = r.num()
+    let op: Op = match tag { 2 => .Load(a), 3 => .Store(a, b), 4 => .Cas(a, b, c), 5 => .Add(a, b), _ => .Save(a) }
+    let ask: Ask = match r.num() { 0 => .Join, 1 => .Take, v => .Put(v - 1) }
+    .Busy(ask, op)
+}
+
+fn Reader.program(mut r: Reader) -> solution.Machine {
+    if r.num() == 0 { return .Unborn }
+    let me = solution.Thread { id: r.num() }
+    let phase = r.phase()
+    let tail = r.num()
+    let waiting = r.nums()
+    let count = r.num()
+    let last = r.num()
+    .Alive(solution.Session { me, phase, log: solution.Replay { tail, waiting, count, last } })
+}
+
+fn Packed.unpack(p: Packed) -> World {
+    let r = Reader { bytes: p.bytes.clone(), at: 0 }
+    let cells: Vec<Cell> = []
+    for _ in 0..r.num() {
+        let now = r.num()
+        cells.push(Cell { now, maybe: r.nums() })
+    }
+    let minds: Vec<Mind> = []
+    for _ in 0..r.num() {
+        let program = r.program()
+        let stage = r.stage()
+        let left = r.num()
+        minds.push(Mind { program, stage, left, answered: r.num() })
+    }
+    let ideals: Vec<Ideal> = []
+    for _ in 0..r.num() {
+        let queue = r.nums()
+        let fates: Vec<Fate> = []
+        for _ in 0..minds.len() {
+            let open: Open = match r.num() { 0 => .Nothing, 1 => .Effective, 2 => .Take, v => .Put(v - 2) }
+            let count = r.num()
+            fates.push(Fate { open, count, last: r.num() })
+        }
+        ideals.push(Ideal { queue, fates })
+    }
+    let cuts = r.num()
+    let broken: Option<Rule> = match r.num() { 0 => .None, 1 => .Some(.R1), 2 => .Some(.R2), 3 => .Some(.R3), 4 => .Some(.R4), 5 => .Some(.R5), _ => .Some(.Protocol) }
+    World { cells, minds, ideals, cuts, broken, guide: .None }
+}
+
+@derive(Copy)
+pub struct Bounds { threads: u64, requests: u32, cuts: u32, flaw: Flaw }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Act {
+    Power(u64)
+    Request(u64, Ask)
+    Run(u64)
+}
+
+fn World.act(mut w: World, act: Act, flaw: Flaw) {
+    match act {
+        .Power(choice) => w.power(choice),
+        .Request(i, ask) => w.request(i, ask, w.minds.len(), flaw),
+        .Run(i) => w.run(i, flaw),
+    }
+}
+
+impl verify.Named<Act> for Bounds {
+    fn action_name(_m: Self, act: Act) -> str { "$act" }
+}
+
+impl verify.Model<Packed, Act> for Bounds {
+    fn init(m: Self, mut out: Vec<Packed>) { out.push(World.fresh(m.threads, m.requests).pack()) }
+
+    fn actions(m: Self, p: Packed, mut out: Vec<Act>) {
+        let w = p.unpack()
+        if w.broken is .Some(_) { return }
+        for i in 0..w.minds.len() {
+            let left = w.minds[i].left
+            match w.minds[i].stage {
+                .Off => out.push(.Request(i, .Join)),
+                .Busy(_, _) => out.push(.Run(i)),
+                .Resting => {
+                    if left > 0 {
+                        out.push(.Request(i, .Put(i.to_u32() * 10 + left)))
+                        out.push(.Request(i, .Take))
+                    }
+                },
+            }
+        }
+        if w.cuts < m.cuts { for c in 0..outcomes(w.cells) { out.push(.Power(c)) } }
+    }
+
+    fn step(m: Self, p: Packed, act: Act) -> Option<Packed> {
+        let next = p.unpack()
+        next.act(act, m.flaw)
+        .Some(next.pack())
+    }
+
+    fn check(m: Self, p: Packed, mut broken: Vec<verify.FailureId>) {
+        let w = p.unpack()
+        let found = if w.broken is .Some(_) { w.broken } else { limits(w, m.flaw) }
+        if found is .Some(rule) { broken.push(verify.FailureId.invariant("$rule", .Custom("rule $rule is broken"))) }
+    }
+}
+
+fn explore(m: Bounds) -> verify.Proof<Act> {
+    verify.spec<Bounds, Packed, Act>(m).try_explore(.{ name: "queue", max_states: .Some(6000000) }).verdict
+}
+
+fn tell(proof: verify.Proof<Act>) -> str {
+    match proof {
+        .Proved { stats: .Graph { states, edges, depth, .. } } => "PROVED $states states, $edges edges, depth $depth",
+        .Bounded { states, depth, .. } => "NOT A PROOF, stopped after $states states at depth $depth",
+        .Violated { id, witness: .Trace { steps, .. }, .. } => {
+            let out = "VIOLATED ${id.text()}"
+            for act in steps { out.push("\n    $act") }
+            out
+        },
+        _ => "NO VERDICT",
+    }
+}
+
+fn prove(threads: u64, requests: u32, cuts: u32) needs { std.test.Asserts } {
+    let proof = explore(Bounds { threads, requests, cuts, flaw: .None })
+    let _ = dbg(tell(proof))
+    proof.assert_proved()
+}
+
+test "model: two threads, one request each, two power losses" { prove(2, 1, 2) }
+
+@timeout(ms: 300000)
+test "model: two threads, two requests each, three power losses" { prove(2, 2, 3) }
+
+@timeout(ms: 300000)
+test "model: two threads, three requests each, no power loss" { prove(2, 3, 0) }
+
+@timeout(ms: 500000)
+test "model: three threads with two power losses, then four threads with none, one request each" {
+    prove(3, 1, 2)
+    prove(4, 1, 0)
+}
+
+test "model: one thread, five requests, four power losses" { prove(1, 5, 4) }
+
+fn mutant(flaw: Flaw, rule: Rule, bounds: Bounds) -> verify.BreakVerdict {
+    let proof = explore(Bounds { flaw, ..bounds })
+    let _ = dbg("$flaw ${tell(proof)}")
+    verify.breaks("$flaw", proof, op: .Some("$rule"))
+}
+
+test "model: every planted bug breaks its rule" {
+    let two = Bounds { threads: 2, requests: 1, cuts: 2, flaw: .None }
+    let one = Bounds { threads: 1, requests: 2, cuts: 2, flaw: .None }
+    verify.assert_all_break([
+        mutant(.BlindClaim, .R1, Bounds { requests: 2, cuts: 0, ..two }),
+        mutant(.AlwaysEmpty, .R1, one),
+        mutant(.SkipFence, .R2, two),
+        mutant(.SkipSeal, .R2, one),
+        mutant(.SkipJoinFence, .R2, one),
+        mutant(.SkipJoinClear, .R3, one),
+        mutant(.MissCount, .R3, one),
+        mutant(.WrongLast, .R3, one),
+        mutant(.WaitForOthers, .R4, two),
+        mutant(.TenfoldSaves, .R5, one),
+    ])
+}
+
+@derive(Copy)
+pub struct Mood { cut: u64, favour: u64, takes: u64, values: u64, checks: u64 }
+
+fn order(mut t: std.Tape, mood: Mood) -> Ask {
+    if t.pick(4) < mood.takes { return .Take }
+    let v = 1 + t.pick(mood.values)
+    .Put(if v == mood.values { 1000000 } else { v.to_u32() })
+}
+
+fn play(mut t: std.Tape, threads: u64, requests: u32, checks: u64, flaw: Flaw) -> Option<Rule> {
+    let w = World.fresh(threads, requests)
+    roam(mut t, mut w, checks, flaw)
+}
+
+fn roam(mut t: std.Tape, mut w: World, checks: u64, flaw: Flaw) -> Option<Rule> {
+    let threads = w.minds.len()
+    let long = w.minds[0].left > 8
+    if long { w.guide = .Some(0) }
+    let mood = Mood {
+        cut: [0u64, 1, 5, 40][t.pick(4)]
+        favour: [0u64, 50, 95][t.pick(3)]
+        takes: 1 + t.pick(3)
+        values: [2u64, 1000000][t.pick(2)]
+        checks
+    }
+    let star: u64 = 0
+    for _ in 0..6000 {
+        if t.pick(1000) < mood.cut {
+            let choice = t.pick(1000000)
+            w.power(choice)
+        }
+        if t.pick(50) == 0 { star = t.pick(threads) }
+        let i = if t.pick(100) < mood.favour { star } else { t.pick(threads) }
+        match w.minds[i].stage {
+            .Off => w.request(i, .Join, threads, flaw),
+            .Busy(_, _) => w.run(i, flaw),
+            .Resting => {
+                if w.minds[i].left > 0 { w.request(i, order(mut t, mood), threads, flaw) }
+            },
+        }
+        if w.broken is .Some(_) { return w.broken }
+        if t.pick(mood.checks) == 0 {
+            if limits(w, flaw) is .Some(rule) { return .Some(rule) }
+            if !long && w.pack().unpack() != w { return .Some(.Protocol) }
+        }
+        if idle(w) { break }
+    }
+    let empty: Option<Rule> = .None
+    w.power(t.pick(1000000))
+    if limits(w, flaw) is .Some(rule) { return .Some(rule) }
+    for i in 0..threads {
+        w.request(i, .Join, threads, flaw)
+        while w.minds[i].stage is .Busy(_, _) { w.run(i, flaw) }
+        if w.broken is .Some(_) { return w.broken }
+    }
+    empty
+}
+
+fn idle(w: World) -> bool {
+    for m in w.minds { if m.left > 0 || !(m.stage is .Resting) { return false } }
+    true
+}
+
+@timeout(ms: 300000)
+test "random: four threads with forty requests each keep every rule" {
+    verify.property(seed: 11, trials: 1000, name: "full size") { mut t => play(mut t, 4, 40, 1000, .None) is .None }
+}
+
+@timeout(ms: 300000)
+test "random: few requests, up to four threads, any number of power losses" {
+    verify.property(seed: 12, trials: 5000, name: "small") { mut t =>
+        let threads = 1 + t.pick(4)
+        let requests = 1 + t.pick(5)
+        play(mut t, threads, requests.to_u32(), 60, .None) is .None
+    }
+}
+
+fn caught(flaw: Flaw, rule: Rule) -> bool {
+    for seed in 1..200 {
+        let t = std.tape.fresh(seed)
+        if play(mut t, 3, 8, 60, flaw) is .Some(found) { if found == rule { return true } }
+    }
+    let _ = dbg("$flaw survived")
+    false
+}
+
+@timeout(ms: 300000)
+test "random: every planted bug breaks its rule" {
+    assert caught(.BlindClaim, .R1)
+    assert caught(.AlwaysEmpty, .R1)
+    assert caught(.SkipFence, .R2)
+    assert caught(.SkipSeal, .R2)
+    assert caught(.SkipJoinFence, .R2)
+    assert caught(.MissCount, .R3)
+    assert caught(.WrongLast, .R3)
+    assert caught(.WaitForOthers, .R4)
+    assert caught(.TenfoldSaves, .R5)
+}
+
+test "random: the long runs also catch planted bugs, and they do get through" {
+    for flaw in [Flaw.BlindClaim, Flaw.AlwaysEmpty, Flaw.SkipFence, Flaw.SkipSeal, Flaw.MissCount, Flaw.WrongLast, Flaw.WaitForOthers, Flaw.TenfoldSaves] {
+        let hits: u64 = 0
+        for seed in 1..60 {
+            let t = std.tape.fresh(seed)
+            if play(mut t, 4, 40, 200, flaw) is .Some(_) { hits += 1 }
+        }
+        assert hits > 0
+    }
+    let complete: u64 = 0
+    let cut: u64 = 0
+    for seed in 1..200 {
+        let t = std.tape.fresh(seed)
+        let w = World.fresh(4, 40)
+        if roam(mut t, mut w, 1000, .None) is .None && idle(w) {
+            complete += 1
+            if w.cuts > 1 { cut += 1 }
+        }
+    }
+    let _ = dbg("$complete of 199 long runs used all 160 requests, $cut of them lost power on the way")
+    assert complete > 80 && cut > 20
+}
+
+test "a full log can still be read and appended to within the limits" {
+    let w = World.fresh(4, 40)
+    w.guide = .Some(0)
+    for i in 0..4 {
+        w.request(i, .Join, 4, .None)
+        while w.minds[i].stage is .Busy(_, _) { w.run(i, .None) }
+    }
+    for n in 0..159 {
+        let i = n % 3
+        if n >= 120 { i = 3 }
+        w.request(i, .Put(n.to_u32() + 1), 4, .None)
+        while w.minds[i].stage is .Busy(_, _) { w.run(i, .None) }
+    }
+    assert w.broken is .None
+    assert w.minds[3].left == 1
+    assert limits(w, .None) is .None
+    w.power(0)
+    assert limits(w, .None) is .None
+}
+
+test "every request and entry survives its text form" {
+    verify.property(seed: 3, trials: 2000) { mut t =>
+        let v = 1 + t.pick(1000000).to_u32()
+        let owner = solution.Thread { id: t.pick(8).to_u32() }
+        let action: solution.Action = if t.bool() { .Put(v) } else { .Take }
+        let entry = solution.Entry { owner, action }
+        solution.decode(entry.encode()) == .Some(entry) && solution.parse("put $v") == .Ask(.Put(v)) && solution.parse("$v") == .Word(v)
+    }
+}

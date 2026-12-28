@@ -1,0 +1,630 @@
+namespace world_tests
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Sabotage {
+    Nothing
+    NoOldShade
+    NoNewShade
+    NoRoots
+    NoFlipWait
+    NoSettleWait
+    NoClear
+    NoPaintNew
+    NoFree
+    LateRead
+    SnatchNew
+    PutTwice
+    NoPut
+    LostAck
+    SilentPause
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Verdict {
+    Fine
+    FreedLiveOrFree
+    AnsweredFreed
+    GarbageStayed
+    ReadLied
+    WriteLied
+    CollectSlow
+    NeverPaused
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Thread {
+    code: gc.App
+    next: gc.Move
+    request: gc.Request
+    held: gc.Objects
+    seen: gc.Objects
+    lost: gc.Objects
+    had: u8
+    wrote: bool
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct World {
+    apps: [Thread; 3]
+    collector: gc.Collector
+    collecting: gc.Move
+    heap: [u8; 8]
+    marks: [u8; 4]
+    acks: [u8; 3]
+    signal: u8
+    free: gc.Objects
+    doomed: gc.Objects
+    verdict: Verdict
+    requests: u8
+    turn: u8
+    spent: u16
+    unpaused: u16
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Act { Start(u8, gc.Request), Take(u8, gc.Object), Run(u8), Collect, RunCollector }
+
+@derive(Copy, Eq)
+pub enum Seed { Empty, Chain, Ring }
+
+@derive(Copy)
+pub struct Bounds {
+    apps: u8
+    objects: u8
+    fields: u8 = 2
+    holds: u8
+    requests: u8 = 0
+    turns: bool = false
+    garbage: bool = true
+    seed: Seed = .Empty
+    spent: u16 = 4000
+    unpaused: u16 = 1500
+    sabotage: Sabotage = .Nothing
+}
+
+const UNLIMITED: u8 = 0
+
+priv fn slot(o: gc.Object, f: gc.Field) -> u64 { (o.number.to_u64() - 1) * 2 + f.index().to_u64() }
+
+priv fn count(s: gc.Objects) -> u8 {
+    let n: u8 = 0
+    for i in 1..17u8 { if s.has(gc.Object { number: i }) { n += 1 } }
+    n
+}
+
+priv fn reachable(w: World, from: gc.Objects) -> gc.Objects {
+    let live = from
+    let todo = from
+    while todo.first() is .Some(o) {
+        todo = todo.without(o)
+        for f in 0..2u64 {
+            let child = gc.Object.of(w.heap[(o.number.to_u64() - 1) * 2 + f].to_u32())
+            if child is .Some(c) && !live.has(c) {
+                live = live.with(c)
+                todo = todo.with(c)
+            }
+        }
+    }
+    live
+}
+
+priv fn union(a: gc.Objects, b: gc.Objects) -> gc.Objects { gc.Objects { bits: a.bits | b.bits } }
+
+priv fn garbage(m: Bounds, w: World) -> gc.Objects {
+    let roots = gc.Objects.none().with(gc.ROOT)
+    for i in 0..m.apps { roots = union(roots, union(w.apps[i].held, w.apps[i].seen)) }
+    let kept = union(reachable(w, roots), w.free)
+    let out = gc.Objects.none()
+    for n in 1..m.objects + 1 {
+        let o = gc.Object { number: n }
+        if !kept.has(o) { out = out.with(o) }
+    }
+    out
+}
+
+priv fn live(m: Bounds, w: World) -> gc.Objects {
+    let roots = gc.Objects.none().with(gc.ROOT)
+    for i in 0..m.apps { roots = union(roots, w.apps[i].held) }
+    reachable(w, roots)
+}
+
+priv fn read_word(w: World, word: gc.Word) -> u32 {
+    match word {
+        .Signal => w.signal.to_u32(),
+        .Ack(a) => w.acks[a.index].to_u32(),
+        .Mark(o) => w.marks[o.number - 1].to_u32(),
+    }
+}
+
+priv fn write_word(mut w: World, word: gc.Word, value: u8) {
+    match word {
+        .Signal => { w.signal = value },
+        .Ack(a) => { w.acks[a.index] = value },
+        .Mark(o) => { if o != gc.ROOT { w.marks[o.number - 1] = value } },
+    }
+}
+
+priv fn swallowed(m: Bounds, job: gc.AppJob) -> bool {
+    match m.sabotage {
+        .NoOldShade => job is .ShadingOld(_),
+        .NoNewShade => job is .ShadingNew(_),
+        .NoRoots => job is .Rooting { .. },
+        .NoPaintNew => job is .Painting(_),
+        .LostAck | .SilentPause => job is .Acking(_),
+        _ => false,
+    }
+}
+
+priv fn app_op(m: Bounds, mut w: World, i: u8, op: gc.Op, taken: gc.Object) -> u32 {
+    match op {
+        .Load(word) => read_word(w, word),
+        .Store(word, value) => {
+            if m.sabotage == .SnatchNew && w.apps[i].code.job is .Painting(o) { w.free = w.free.with(o) }
+            if !swallowed(m, w.apps[i].code.job) { write_word(mut w, word, value) }
+            0
+        },
+        .Get(o, f) => {
+            let v = w.heap[slot(o, f)].to_u32()
+            if gc.Object.of(v) is .Some(x) { w.apps[i].seen = w.apps[i].seen.with(x) }
+            v
+        },
+        .Put(o, f, v) => {
+            let asked = w.apps[i].request == gc.Request.Write(gc.Edit { object: o, field: f, value: v })
+            if !asked || w.apps[i].wrote { w.verdict = .WriteLied }
+            if m.sabotage == .NoPut { return 0 }
+            if m.sabotage == .PutTwice && w.apps[i].wrote == false {
+                w.apps[i].wrote = true
+                return app_op(m, mut w, i, op, taken)
+            }
+            w.apps[i].wrote = true
+            w.heap[slot(o, f)] = gc.number_of(v).to_u8()
+            for k in 0..m.apps {
+                if w.apps[k].request is .Read(p, g) && p == o && g == f {
+                    w.apps[k].had |= 1u8 << gc.number_of(v).to_u8()
+                }
+            }
+            0
+        },
+        .Take => {
+            w.free = w.free.without(taken)
+            w.apps[i].seen = w.apps[i].seen.with(taken)
+            taken.number.to_u32()
+        },
+        .Free(_) | .Pause => {
+            w.verdict = .FreedLiveOrFree
+            0
+        },
+    }
+}
+
+priv fn settle(m: Bounds, mut w: World, i: u8) {
+    if w.apps[i].next is .Do(_) { return }
+    let t = w.apps[i]
+    let told: Option<gc.Object> = match t.next { .Answer(o) => o, _ => .None }
+    match t.request {
+        .Read(_, _) => {
+            let v = if m.sabotage == .LateRead { 0 } else { gc.number_of(told) }
+            if t.had >> v.to_u8() & 1 == 0 { w.verdict = .ReadLied }
+        },
+        .Write(_) => { if !t.wrote { w.verdict = .WriteLied } },
+        .New => { if told is .None { w.verdict = .AnsweredFreed } },
+        .Drop(_) | .Rest => {},
+    }
+    if told is .Some(o) {
+        if t.lost.has(o) || w.free.has(o) { w.verdict = .AnsweredFreed }
+        if o != gc.ROOT { w.apps[i].held = t.held.with(o) }
+    }
+    w.apps[i].request = .Rest
+    w.apps[i].seen = gc.Objects.none()
+    w.apps[i].lost = gc.Objects.none()
+    w.apps[i].had = 0
+    w.apps[i].wrote = false
+}
+
+priv fn collector_op(m: Bounds, mut w: World, op: gc.Op) -> u32 {
+    match op {
+        .Load(word) => match (m.sabotage, w.collector.job) {
+            (.NoFlipWait, .Awaiting(.Flip, _)) => w.signal.to_u32(),
+            (.NoSettleWait, .Awaiting(.Settle, _)) => w.signal.to_u32(),
+            _ => read_word(w, word),
+        },
+        .Store(word, value) => {
+            if m.sabotage == .NoClear && w.collector.job is .Clearing { .. } { return 0 }
+            write_word(mut w, word, value)
+            0
+        },
+        .Get(o, f) => w.heap[slot(o, f)].to_u32(),
+        .Free(o) => {
+            if m.sabotage == .NoFree { return 0 }
+            if w.free.has(o) || live(m, w).has(o) { w.verdict = .FreedLiveOrFree }
+            w.free = w.free.with(o)
+            w.doomed = w.doomed.without(o)
+            w.heap[slot(o, .Left)] = 0
+            w.heap[slot(o, .Right)] = 0
+            for i in 0..m.apps { if w.apps[i].seen.has(o) { w.apps[i].lost = w.apps[i].lost.with(o) } }
+            0
+        },
+        .Pause => 0,
+        .Put(_, _, _) | .Take => {
+            w.verdict = .WriteLied
+            0
+        },
+    }
+}
+
+priv fn count_collector_step(m: Bounds, mut w: World, op: gc.Op) {
+    if !m.turns { return }
+    w.spent += 1
+    w.unpaused = if op is .Pause && m.sabotage != .SilentPause { 0 } else { w.unpaused + 1 }
+    if w.spent > m.spent { w.verdict = .CollectSlow }
+    if w.unpaused > m.unpaused { w.verdict = .NeverPaused }
+}
+
+priv fn allowed(m: Bounds, w: World, i: u8, request: gc.Request) -> bool {
+    let t = w.apps[i]
+    let full = count(t.held) >= m.holds
+    let holds = t.held.with(gc.ROOT)
+    match request {
+        .Read(o, _) => holds.has(o) && !full,
+        .Write(e) => holds.has(e.object) && (match e.value { .Some(v) => holds.has(v), .None => true }),
+        .New => {
+            let wanted: u8 = 1
+            for k in 0..m.apps {
+                if w.apps[k].request is .New && w.apps[k].seen.is_empty() { wanted += 1 }
+            }
+            !full && count(w.free) >= wanted
+        },
+        .Drop(o) => t.held.has(o),
+        .Rest => m.turns || w.signal != t.code.signal.encode(),
+    }
+}
+
+priv fn advance(m: Bounds, mut w: World) {
+    if m.turns { w.turn = (w.turn + 1) % (m.apps + 1) }
+}
+
+priv fn may_move(m: Bounds, w: World, thread: u8) -> bool { !m.turns || w.turn == thread }
+
+priv fn run_app(m: Bounds, w: World, i: u8, taken: gc.Object) -> Option<World> {
+    let .Do(op) = w.apps[i].next else { return .None }
+    let n = w
+    let reply = app_op(m, mut n, i, op, taken)
+    let code = n.apps[i].code
+    n.apps[i].next = code.resume(reply)
+    n.apps[i].code = code
+    settle(m, mut n, i)
+    advance(m, mut n)
+    .Some(n)
+}
+
+priv fn idle_wait(m: Bounds, w: World) -> bool {
+    if m.turns { return false }
+    let .Do(.Load(.Ack(a))) = w.collecting else { return false }
+    let probe = w
+    let reply = collector_op(m, mut probe, .Load(.Ack(a)))
+    let code = w.collector
+    code.resume(reply) is .Do(.Pause)
+}
+
+priv fn run_collector(m: Bounds, w: World) -> Option<World> {
+    let n = w
+    let .Do(op) = w.collecting else { return .None }
+    let reply = collector_op(m, mut n, op)
+    count_collector_step(m, mut n, op)
+    n.collecting = n.collector.resume(reply)
+    if !(n.collecting is .Do(_)) {
+        if !n.doomed.is_empty() { n.verdict = .GarbageStayed }
+        n.doomed = gc.Objects.none()
+    }
+    advance(m, mut n)
+    .Some(n)
+}
+
+priv fn step_world(m: Bounds, w: World, act: Act) -> Option<World> {
+    if w.verdict != .Fine { return .None }
+    let n = w
+    match act {
+        .Start(i, request) => {
+            if !may_move(m, w, i) || w.apps[i].next is .Do(_) || !allowed(m, w, i, request) { return .None }
+            if m.requests != UNLIMITED && !(request is .Rest) {
+                if w.requests == m.requests { return .None }
+                n.requests += 1
+            }
+            if request is .Drop(o) { n.apps[i].held = w.apps[i].held.without(o) }
+            if request is .Read(o, f) { n.apps[i].had = 1u8 << w.heap[slot(o, f)] }
+            let code = w.apps[i].code
+            n.apps[i].request = request
+            n.apps[i].next = code.start(request)
+            n.apps[i].code = code
+            if !m.turns && !(request is .Drop(_)) { return run_app(m, n, i, gc.ROOT) }
+            advance(m, mut n)
+            .Some(n)
+        },
+        .Take(i, o) => {
+            if !may_move(m, w, i) || !(w.apps[i].next is .Do(.Take)) || !w.free.has(o) { return .None }
+            run_app(m, w, i, o)
+        },
+        .Run(i) => {
+            if !may_move(m, w, i) || w.apps[i].next is .Do(.Take) { return .None }
+            run_app(m, w, i, gc.ROOT)
+        },
+        .Collect => {
+            if !may_move(m, w, m.apps) || w.collecting is .Do(_) { return .None }
+            if m.garbage { n.doomed = garbage(m, w) }
+            n.spent = 0
+            n.unpaused = 0
+            n.collecting = n.collector.start()
+            if !m.turns { return run_collector(m, n) }
+            advance(m, mut n)
+            .Some(n)
+        },
+        .RunCollector => {
+            if !may_move(m, w, m.apps) { return .None }
+            if idle_wait(m, w) { return .None }
+            run_collector(m, w)
+        },
+    }
+}
+
+priv fn first_world(m: Bounds) -> World {
+    let free = gc.Objects.none()
+    for n in 2..m.objects + 1 { free = free.with(gc.Object { number: n }) }
+    let none = gc.Objects.none()
+    let t = Thread {
+        code: gc.App.new(gc.AppId { index: 0 }), next: .Done, request: .Rest,
+        held: none, seen: none, lost: none, had: 0, wrote: false,
+    }
+    let u = Thread { code: gc.App.new(gc.AppId { index: 1 }), ..t }
+    let v = Thread { code: gc.App.new(gc.AppId { index: 2 }), ..t }
+    World {
+        apps: [t, u, v],
+        collector: gc.Collector.new(m.apps, m.objects),
+        collecting: .Done,
+        heap: [0, 0, 0, 0, 0, 0, 0, 0],
+        marks: [0, 0, 0, 0],
+        acks: [0, 0, 0],
+        signal: 0,
+        free,
+        doomed: none,
+        verdict: .Fine,
+        requests: 0,
+        turn: 0,
+        spent: 0,
+        unpaused: 0,
+    }
+}
+
+priv fn link(mut w: World, from: u8, to: u8) {
+    w.heap[(from - 1) * 2] = to
+    w.marks[to - 1] = gc.Mark.Painted(.Amber).encode()
+    w.free = w.free.without(gc.Object { number: to })
+}
+
+priv fn seeded_world(m: Bounds) -> World {
+    let w = first_world(m)
+    match m.seed {
+        .Empty => {},
+        .Chain => { for n in 1..m.objects { link(mut w, n, n + 1) } },
+        .Ring => {
+            for n in 1..m.objects { link(mut w, n, n + 1) }
+            link(mut w, m.objects, 2)
+        },
+    }
+    w
+}
+
+priv fn offer(m: Bounds, w: World, act: Act, mut out: Vec<Act>) {
+    if step_world(m, w, act) is .Some(_) { out.push(act) }
+}
+
+impl verify.Named<Act> for Bounds {
+    fn action_name(_m: Self, act: Act) -> str {
+        match act {
+            .Start(i, .Read(o, f)) => "app $i: read ${o.number} ${f.index()}",
+            .Start(i, .Write(e)) => "app $i: write ${e.object.number} ${e.field.index()} ${gc.number_of(e.value)}",
+            .Start(i, .New) => "app $i: new",
+            .Start(i, .Drop(o)) => "app $i: drop ${o.number}",
+            .Start(i, .Rest) => "app $i: rest",
+            .Take(i, o) => "app $i takes ${o.number}",
+            .Run(i) => "app $i runs",
+            .Collect => "collect",
+            .RunCollector => "collector runs",
+        }
+    }
+}
+
+impl verify.Model<World, Act> for Bounds {
+    fn init(m: Self, mut out: Vec<World>) { out.push(seeded_world(m)) }
+    fn actions(m: Self, w: World, mut out: Vec<Act>) {
+        let fields: [gc.Field; 2] = [.Left, .Right]
+        for i in 0..m.apps {
+            if !may_move(m, w, i) { continue }
+            if w.apps[i].next is .Do(op) {
+                if op is .Take {
+                    for n in 2..m.objects + 1 { offer(m, w, .Take(i, gc.Object { number: n }), mut out) }
+                } else {
+                    offer(m, w, .Run(i), mut out)
+                }
+                continue
+            }
+            offer(m, w, .Start(i, .Rest), mut out)
+            offer(m, w, .Start(i, .New), mut out)
+            let holds = w.apps[i].held.with(gc.ROOT)
+            for n in 1..m.objects + 1 {
+                let o = gc.Object { number: n }
+                if !holds.has(o) { continue }
+                offer(m, w, .Start(i, .Drop(o)), mut out)
+                for k in 0..m.fields {
+                    offer(m, w, .Start(i, .Read(o, fields[k])), mut out)
+                    for v in 0..m.objects.to_u32() + 1 {
+                        let edit = gc.Edit { object: o, field: fields[k], value: gc.Object.of(v) }
+                        offer(m, w, .Start(i, .Write(edit)), mut out)
+                    }
+                }
+            }
+        }
+        offer(m, w, .Collect, mut out)
+        offer(m, w, .RunCollector, mut out)
+    }
+    fn step(m: Self, w: World, act: Act) -> Option<World> { step_world(m, w, act) }
+    fn check(_m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        if w.verdict != .Fine {
+            broken.push(verify.FailureId.invariant("rule", verify.FailureKind.Custom("${w.verdict}")))
+        }
+    }
+}
+
+priv fn explore(m: Bounds, max: u64) -> verify.Proof<Act> {
+    verify.spec<Bounds, World, Act>(m).try_explore(.{ name: "heap", deadlock: false, max_states: .Some(max) }).verdict
+}
+
+priv fn tell(m: Bounds, proof: verify.Proof<Act>) -> str {
+    match proof {
+        .Proved { stats: .Graph { states, edges, depth, .. } } => "PROVED $states states, $edges edges, depth $depth",
+        .Bounded { states, depth, .. } => "NOT A PROOF, stopped after $states states at depth $depth",
+        .Violated { id, witness: .Trace { steps, .. }, .. } => {
+            let out = "VIOLATED ${id.text()}"
+            for i in 0..steps.len() { out.push("\n    ${i + 1}. ${verify.Named.action_name(m, steps[i])}") }
+            out
+        },
+        _ => "NO VERDICT",
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Lone { code: gc.App, next: gc.Move, steps: u8 }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Event { Ask(gc.Request), Reply(u8) }
+
+@derive(Copy)
+pub struct Alone { holds: u8, limit: u8, restarts: bool = false }
+
+priv fn highest_reply(op: gc.Op) -> u8 {
+    match op { .Load(_) => 5, .Get(_, _) => 16, _ => 0 }
+}
+
+priv fn step_lone(m: Alone, s: Lone, event: Event) -> Option<Lone> {
+    let n = s
+    match event {
+        .Ask(request) => {
+            if s.next is .Do(_) || s.steps != 0 { return .None }
+            n.next = n.code.start(request)
+        },
+        .Reply(value) => {
+            let .Do(op) = s.next else { return .None }
+            if value > highest_reply(op) || s.steps > m.limit { return .None }
+            if op is .Take && value == 0 { return .None }
+            n.steps += 1
+            n.next = n.code.resume(value.to_u32())
+            if m.restarts && s.code.job is .Acking(request) { n.next = n.code.start(request) }
+        },
+    }
+    .Some(n)
+}
+
+impl verify.Named<Event> for Alone {
+    fn action_name(_m: Self, event: Event) -> str {
+        match event { .Ask(_) => "ask", .Reply(v) => "reply $v" }
+    }
+}
+
+impl verify.Model<Lone, Event> for Alone {
+    fn init(m: Self, mut out: Vec<Lone>) {
+        for colour in 0..6u32 {
+            for h in 0..m.holds + 1 {
+                let code = gc.App.new(gc.AppId { index: 0 })
+                code.signal = gc.Signal.decode(colour)
+                for k in 0..h { code.held = code.held.with(gc.Object { number: k + 2 }) }
+                out.push(Lone { code, next: .Done, steps: 0 })
+            }
+        }
+    }
+    fn actions(m: Self, s: Lone, mut out: Vec<Event>) {
+        if s.next is .Do(op) {
+            for v in 0..highest_reply(op) + 1 { if step_lone(m, s, .Reply(v)) is .Some(_) { out.push(.Reply(v)) } }
+            return
+        }
+        if s.steps != 0 { return }
+        let two = gc.Object { number: 2 }
+        let asks: [Event; 6] = [
+            .Ask(.Rest), .Ask(.New), .Ask(.Drop(two)), .Ask(.Read(two, .Left)),
+            .Ask(.Write(gc.Edit { object: two, field: .Right, value: .Some(two) })),
+            .Ask(.Write(gc.Edit { object: two, field: .Right, value: .None })),
+        ]
+        for k in 0..6 { out.push(asks[k]) }
+    }
+    fn step(m: Self, s: Lone, event: Event) -> Option<Lone> { step_lone(m, s, event) }
+    fn check(m: Self, s: Lone, mut broken: Vec<verify.FailureId>) {
+        if s.steps > m.limit { broken.push(verify.FailureId.invariant("steps", verify.FailureKind.Custom("app too slow"))) }
+    }
+}
+
+priv fn explore_alone(m: Alone) -> verify.Proof<Event> {
+    verify.spec<Alone, Lone, Event>(m).try_explore(.{ name: "alone", deadlock: false }).verdict
+}
+
+priv fn prove(m: Bounds) needs { std.test.Asserts } {
+    let proof = explore(m, 4000000)
+    if !(proof is .Proved { .. }) { std.test.fail_msg(tell(m, proof)) }
+}
+
+const TINY: Bounds = Bounds { apps: 2, objects: 2, fields: 1, holds: 1, requests: 5 }
+
+test "app alone: every request with up to seven held objects ends within 13 steps" {
+    explore_alone(Alone { holds: 7, limit: 13 }).assert_proved()
+}
+
+test "app alone: a request that restarts on every signal is caught" {
+    verify.assert_all_break([
+        verify.breaks("restarts", explore_alone(Alone { holds: 6, limit: 40, restarts: true }), op: .Some("steps")),
+    ])
+}
+
+priv fn planted(s: Sabotage, why: Verdict) -> verify.BreakVerdict {
+    let m = Bounds { sabotage: s, ..TINY }
+    verify.breaks("planted", explore(m, 3000000), op: .Some("rule"), kind: .Some(.Custom("$why")))
+}
+
+@timeout(ms: 580000)
+test "world: every planted bug is caught by the rule it breaks" {
+    verify.assert_all_break([
+        planted(.NoOldShade, .FreedLiveOrFree),
+        planted(.NoNewShade, .FreedLiveOrFree),
+        planted(.NoRoots, .FreedLiveOrFree),
+        planted(.NoFlipWait, .FreedLiveOrFree),
+        planted(.NoSettleWait, .FreedLiveOrFree),
+        planted(.NoClear, .FreedLiveOrFree),
+        planted(.SnatchNew, .AnsweredFreed),
+        planted(.NoPaintNew, .GarbageStayed),
+        planted(.NoFree, .GarbageStayed),
+        planted(.LateRead, .ReadLied),
+        planted(.PutTwice, .WriteLied),
+        planted(.NoPut, .WriteLied),
+    ])
+}
+
+test "world: the bounds of a collection are caught when an answer is lost" {
+    let base = Bounds { apps: 2, objects: 2, fields: 1, holds: 0, turns: true, requests: 1 }
+    let slow = Bounds { sabotage: .LostAck, ..base }
+    let silent = Bounds { sabotage: .SilentPause, ..base }
+    verify.assert_all_break([
+        verify.breaks("lost ack", explore(slow, 3000000), op: .Some("rule"), kind: .Some(.Custom("Verdict.CollectSlow"))),
+        verify.breaks("no pause", explore(silent, 3000000), op: .Some("rule"), kind: .Some(.Custom("Verdict.NeverPaused"))),
+    ])
+}
+
+@timeout(ms: 580000)
+test "world: every schedule keeps every rule" {
+    prove(TINY)
+    prove(Bounds { apps: 1, objects: 2, holds: 1 })
+    prove(Bounds { apps: 2, objects: 3, fields: 1, holds: 2, requests: 4, seed: .Chain })
+    prove(Bounds { apps: 3, objects: 2, fields: 1, holds: 1, requests: 3, seed: .Chain })
+    prove(Bounds { apps: 2, objects: 2, holds: 1, requests: 4, seed: .Ring })
+    prove(Bounds { apps: 3, objects: 3, fields: 1, holds: 1, requests: 3, seed: .Chain })
+    prove(Bounds { apps: 2, objects: 3, holds: 1, requests: 3, seed: .Ring })
+    prove(Bounds { apps: 2, objects: 4, fields: 1, holds: 1, requests: 3, seed: .Ring })
+    prove(Bounds { apps: 1, objects: 2, fields: 1, holds: 1, turns: true })
+    prove(Bounds { apps: 2, objects: 2, fields: 1, holds: 1, turns: true, requests: 3 })
+    prove(Bounds { apps: 1, objects: 3, fields: 1, holds: 2, turns: true, requests: 4, seed: .Chain })
+}

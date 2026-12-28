@@ -1,0 +1,119 @@
+namespace solution
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Thread { id: u64 }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Request { Put(u64), Take }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Job { Recover, Append(Request) }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Phase {
+    Offline,
+    Idle,
+    Scan(Job),
+    Seal(Job),
+    Claim(Request),
+    Commit(Request),
+}
+
+@derive(Eq, Ord, Hash)
+pub struct Machine {
+    owner: Thread,
+    phase: Phase,
+    cursor: u64,
+    puts: Vec<u64>,
+    head: u64,
+    count: u64,
+    last: u64,
+}
+
+pub fn new() -> Machine {
+    Machine {
+        owner: Thread { id: 0 }, phase: .Offline, cursor: 0,
+        puts: [], head: 0, count: 0, last: 0,
+    }
+}
+
+fn encode(owner: Thread, request: Request) -> u64 {
+    let value: u64 = match request { .Take => 0, .Put(v) => v }
+    (owner.id + 1) * 1048576 + value
+}
+
+fn replay(mut m: Machine, word: u64) {
+    let value = word % 1048576
+    let result: u64 = 0
+    if value != 0 {
+        m.puts.push(value)
+    } else if m.head < m.puts.len() {
+        result = m.puts[m.head]
+        m.head += 1
+    }
+    if word / 1048576 == m.owner.id + 1 {
+        m.count += 1
+        m.last = result
+    }
+    m.cursor += 1
+}
+
+fn scan(mut m: Machine, job: Job) -> str {
+    m.phase = .Scan(job)
+    "load ${m.cursor}"
+}
+
+fn sealed(mut m: Machine, job: Job) -> str {
+    match job {
+        .Recover => {
+            m.phase = .Idle
+            "ready ${m.count} ${m.last}"
+        },
+        .Append(request) => {
+            m.phase = .Claim(request)
+            "cas ${m.cursor} 0 ${encode(m.owner, request)}"
+        },
+    }
+}
+
+fn number(line: str) -> u64 { std.num.parse_u64(line) ?? 0 }
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    match m.phase {
+        .Offline => {
+            let parts = line.split(" ")
+            m.owner = Thread { id: number(parts[1]) }
+            scan(mut m, .Recover)
+        },
+        .Idle => {
+            let request: Request = if line == "take" { .Take } else { .Put(number(line[4..])) }
+            scan(mut m, .Append(request))
+        },
+        .Scan(job) => {
+            let word = number(line)
+            if word != 0 {
+                replay(mut m, word)
+                return scan(mut m, job)
+            }
+            if m.cursor == 0 { return sealed(mut m, job) }
+            m.phase = .Seal(job)
+            "save ${m.cursor - 1}"
+        },
+        .Seal(job) => sealed(mut m, job),
+        .Claim(request) => {
+            let seen = number(line)
+            if seen != 0 {
+                replay(mut m, seen)
+                return scan(mut m, .Append(request))
+            }
+            let word = encode(m.owner, request)
+            replay(mut m, word)
+            m.phase = .Commit(request)
+            "save ${m.cursor - 1}"
+        },
+        .Commit(request) => {
+            m.phase = .Idle
+            match request { .Put(_) => "done", .Take => "done ${m.last}" }
+        },
+    }
+}

@@ -1,0 +1,23 @@
+{
+ "points": [
+  {
+   "broken": [],
+   "second": 165
+  },
+  {
+   "broken": [],
+   "second": 390
+  },
+  {
+   "broken": [
+    "R4"
+   ],
+   "second": 555
+  },
+  {
+   "broken": [],
+   "second": 570
+  }
+ ],
+ "versions": 4
+}

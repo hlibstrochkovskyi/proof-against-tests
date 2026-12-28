@@ -1,0 +1,106 @@
+namespace solution
+
+@derive(Copy)
+pub enum Machine { Unknown, App(gc.App), Collector(gc.Collector) }
+
+@derive(Copy)
+pub enum Input {
+    BeApp(gc.AppId)
+    BeCollector { apps: u8, objects: u8 }
+    Ask(gc.Request)
+    Collect
+    Reply(u32)
+}
+
+pub fn new() -> Machine { .Unknown }
+
+priv fn number(words: Vec<str>, at: u64) -> u32 {
+    let word = words.get_view(at) ?? return 0
+    (std.num.parse_u64(word) ?? 0).to_u32()
+}
+
+priv fn object(words: Vec<str>, at: u64) -> gc.Object {
+    gc.Object.of(number(words, at)) ?? gc.ROOT
+}
+
+priv fn field(words: Vec<str>, at: u64) -> gc.Field {
+    if number(words, at) == 0 { .Left } else { .Right }
+}
+
+priv fn slot(i: u32, apps: u32) -> gc.AppId {
+    gc.AppId { index: (i % std.num.max(apps, 1)).to_u8() }
+}
+
+pub fn parse(line: str) -> Input {
+    let words = line.split(" ")
+    match words[0] {
+        "app" => .BeApp(slot(number(words, 1), number(words, 2))),
+        "collector" => .BeCollector { apps: number(words, 1).to_u8(), objects: number(words, 2).to_u8() },
+        "read" => .Ask(.Read(object(words, 1), field(words, 2))),
+        "write" => .Ask(.Write(gc.Edit {
+            object: object(words, 1), field: field(words, 2), value: gc.Object.of(number(words, 3)),
+        })),
+        "new" => .Ask(.New),
+        "drop" => .Ask(.Drop(object(words, 1))),
+        "rest" => .Ask(.Rest),
+        "collect" => .Collect,
+        "ok" => .Reply(0),
+        _ => .Reply(number(words, 0)),
+    }
+}
+
+pub fn render(move_: gc.Move) -> str {
+    match move_ {
+        .Done => "done",
+        .Answer(o) => "done ${gc.number_of(o)}",
+        .Do(.Load(w)) => "load ${w.number()}",
+        .Do(.Store(w, v)) => "store ${w.number()} $v",
+        .Do(.Get(o, f)) => "get ${o.number} ${f.index()}",
+        .Do(.Put(o, f, v)) => "put ${o.number} ${f.index()} ${gc.number_of(v)}",
+        .Do(.Take) => "take",
+        .Do(.Free(o)) => "free ${o.number}",
+        .Do(.Pause) => "pause",
+    }
+}
+
+pub fn react(mut m: Machine, input: Input) -> gc.Move {
+    match input {
+        .BeApp(id) => {
+            m = .App(gc.App.new(id))
+            .Done
+        },
+        .BeCollector { apps, objects } => {
+            m = .Collector(gc.Collector.new(apps, objects))
+            .Done
+        },
+        .Ask(request) => {
+            let .App(a) = m else { return .Done }
+            let out = a.start(request)
+            m = .App(a)
+            out
+        },
+        .Collect => {
+            let .Collector(c) = m else { return .Done }
+            let out = c.start()
+            m = .Collector(c)
+            out
+        },
+        .Reply(value) => match m {
+            .Unknown => .Done,
+            .App(a) => {
+                let next = a
+                let out = next.resume(value)
+                m = .App(next)
+                out
+            },
+            .Collector(c) => {
+                let next = c
+                let out = next.resume(value)
+                m = .Collector(next)
+                out
+            },
+        },
+    }
+}
+
+pub fn answer(mut m: Machine, line: str) -> str { render(react(mut m, parse(line))) }

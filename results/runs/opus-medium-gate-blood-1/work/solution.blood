@@ -1,0 +1,70 @@
+namespace solution
+
+@derive(Copy)
+pub enum Machine { Unnamed, Named(fair.Member) }
+
+pub fn new() -> Machine { .Unnamed }
+
+@derive(Copy)
+enum Input { Name(fair.Thread), Event(fair.Event) }
+
+priv fn number(text: str) -> Option<u32> {
+    let wide = std.num.parse_u64(text) catch { std.Malformed | std.Overflow => return .None }
+    if wide > std.u32.MAX.to_u64() { return .None }
+    .Some(wide.to_u32())
+}
+
+priv fn parse(line: str) -> Option<Input> {
+    if line.starts_with("thread ") {
+        let .Some(index) = number(line[7..line.len()]) else { return .None }
+        let .Some(thread) = fair.Thread.of(index) else { return .None }
+        return .Some(.Name(thread))
+    }
+    let event: fair.Event = match line {
+        "lock_read" => .Lock(.Read),
+        "lock_write" => .Lock(.Write),
+        "unlock" => .Unlock,
+        "ok" => .Stored,
+        "stale" => .Stale,
+        "woke" => .Woke,
+        "cancel" => .Cancel,
+        _ => {
+            let .Some(value) = number(line) else { return .None }
+            .Value(value)
+        },
+    }
+    .Some(.Event(event))
+}
+
+priv fn index(word: fair.Word) -> u32 {
+    match word { .Line => 0, .Call(thread) => thread.number() }
+}
+
+priv fn render(op: fair.Op) -> str {
+    match op {
+        .Load(word) => "load ${index(word)}",
+        .Store { word, value } => "store ${index(word)} $value",
+        .Cas { word, old, new } => "cas ${index(word)} $old $new",
+        .Add { word, delta } => "add ${index(word)} $delta",
+        .Wait { word, value } => "wait ${index(word)} $value",
+        .Wake { word, count } => "wake ${index(word)} $count",
+        .Done => "done",
+        .GaveUp => "gave_up",
+    }
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    let .Some(input) = parse(line) else { return "refused" }
+    match (m, input) {
+        (.Unnamed, .Name(me)) => {
+            m = .Named(fair.Member { me, phase: .Idle })
+            "done"
+        },
+        (.Named(member), .Event(event)) => {
+            let .Some(after) = member.next(event) else { return "refused" }
+            m = .Named(after)
+            render(after.op())
+        },
+        _ => "refused",
+    }
+}

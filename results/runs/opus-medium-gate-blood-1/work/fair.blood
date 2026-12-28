@@ -1,0 +1,181 @@
+namespace fair
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Mode { Read, Write }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Thread { priv index: u32 }
+
+pub fn Thread.of(index: u32) -> Option<Thread> {
+    if index >= 1 && index <= 6 { .Some(Thread { index }) } else { .None }
+}
+
+pub fn Thread.number(t: Thread) -> u32 { t.index }
+
+priv fn Thread.left_mark(t: Thread) -> u32 { 1 << (23 + t.index) }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Word { Line, Call(Thread) }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Op {
+    Load(Word)
+    Store { word: Word, value: u32 }
+    Cas { word: Word, old: u32, new: u32 }
+    Add { word: Word, delta: u32 }
+    Wait { word: Word, value: u32 }
+    Wake { word: Word, count: u32 }
+    Done
+    GaveUp
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Event {
+    Lock(Mode)
+    Unlock
+    Value(u32)
+    Stored
+    Stale
+    Woke
+    Cancel
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Place { thread: Thread, mode: Mode }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Line { bits: u32 }
+
+pub fn Line.place(line: Line, k: u32) -> Option<Place> {
+    let four = (line.bits >> (4 * k)) & 15
+    let .Some(thread) = Thread.of(four & 7) else { return .None }
+    if line.bits & thread.left_mark() != 0 { return .None }
+    .Some(Place { thread, mode: if four & 8 != 0 { .Write } else { .Read } })
+}
+
+pub fn Line.admits(line: Line, me: Thread) -> bool {
+    let anyone = false
+    let writer = false
+    for k in 0..6u32 {
+        let .Some(place) = line.place(k) else { continue }
+        if place.thread == me {
+            return match place.mode { .Write => !anyone, .Read => !writer }
+        }
+        anyone = true
+        if place.mode is .Write { writer = true }
+    }
+    false
+}
+
+pub fn Line.joined(line: Line, me: Thread, mode: Mode) -> Line {
+    let bits: u32 = 0
+    let used: u32 = 0
+    for k in 0..6u32 {
+        let .Some(place) = line.place(k) else { continue }
+        if place.thread == me { continue }
+        bits |= Line.encode(place) << used
+        used += 4
+    }
+    Line { bits: bits | Line.encode(Place { thread: me, mode }) << used }
+}
+
+priv fn Line.encode(place: Place) -> u32 {
+    place.thread.index | match place.mode { .Read => 0, .Write => 8 }
+}
+
+pub fn Line.admitted_without(line: Line, me: Thread) -> Crew {
+    let after = Line { bits: line.bits | me.left_mark() }
+    let crew = Crew { bits: 0 }
+    let used: u32 = 0
+    for k in 0..6u32 {
+        let .Some(place) = after.place(k) else { continue }
+        if after.admits(place.thread) && !line.admits(place.thread) {
+            crew.bits |= place.thread.index << used
+            used += 3
+        }
+    }
+    crew
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Crew { bits: u32 }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum End { Done, GaveUp }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Phase {
+    Idle
+    Abandoned
+    Holding
+    Joining { mode: Mode, seen: Line }
+    Arming
+    Checking
+    Sleeping
+    Quitting
+    Leaving(End)
+    Calling { target: Thread, rest: Crew, end: End }
+    Waking { target: Thread, rest: Crew, end: End }
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Member { me: Thread, phase: Phase }
+
+pub fn Member.op(m: Member) -> Op {
+    match m.phase {
+        .Idle | .Holding => .Done,
+        .Abandoned => .GaveUp,
+        .Joining { mode, seen } => .Cas { word: .Line, old: seen.bits, new: seen.joined(m.me, mode).bits },
+        .Arming => .Store { word: .Call(m.me), value: 0 },
+        .Checking | .Quitting => .Load(.Line),
+        .Sleeping => .Wait { word: .Call(m.me), value: 0 },
+        .Leaving(_) => .Add { word: .Line, delta: m.me.left_mark() },
+        .Calling { target, .. } => .Store { word: .Call(target), value: 1 },
+        .Waking { target, .. } => .Wake { word: .Call(target), count: 1 },
+    }
+}
+
+priv fn call(crew: Crew, end: End) -> Phase {
+    if Thread.of(crew.bits & 7) is .Some(target) {
+        return .Calling { target, rest: Crew { bits: crew.bits >> 3 }, end }
+    }
+    match end { .Done => .Idle, .GaveUp => .Abandoned }
+}
+
+pub fn Member.next(m: Member, event: Event) -> Option<Member> {
+    let phase: Phase = match (m.phase, event) {
+        (.Idle, .Lock(mode)) => .Joining { mode, seen: Line { bits: 0 } },
+        (.Abandoned, .Lock(mode)) => .Joining { mode, seen: Line { bits: 0 } },
+        (.Joining { mode, seen }, .Value(now)) => {
+            let joined = seen.joined(m.me, mode)
+            if now != seen.bits {
+                .Joining { mode, seen: Line { bits: now } }
+            } else if joined.admits(m.me) {
+                .Holding
+            } else {
+                .Arming
+            }
+        },
+        (.Arming, .Stored) => .Checking,
+        (.Checking, .Value(now)) => {
+            let line = Line { bits: now }
+            if line.admits(m.me) { .Holding } else { .Sleeping }
+        },
+        (.Sleeping, .Stale) => .Arming,
+        (.Sleeping, .Woke) => .Arming,
+        (.Sleeping, .Cancel) => .Quitting,
+        (.Quitting, .Value(now)) => {
+            let line = Line { bits: now }
+            if line.admits(m.me) { .Holding } else { .Leaving(.GaveUp) }
+        },
+        (.Holding, .Unlock) => .Leaving(.Done),
+        (.Leaving(end), .Value(now)) => {
+            let line = Line { bits: now }
+            call(line.admitted_without(m.me), end)
+        },
+        (.Calling { target, rest, end }, .Stored) => .Waking { target, rest, end },
+        (.Waking { rest, end, .. }, .Value(_)) => call(rest, end),
+        _ => return .None,
+    }
+    .Some(Member { me: m.me, phase })
+}

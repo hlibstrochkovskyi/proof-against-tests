@@ -1,0 +1,29 @@
+{
+ "points": [
+  {
+   "broken": null,
+   "second": 150
+  },
+  {
+   "broken": [],
+   "second": 165
+  },
+  {
+   "broken": [],
+   "second": 210
+  },
+  {
+   "broken": [],
+   "second": 240
+  },
+  {
+   "broken": [],
+   "second": 255
+  },
+  {
+   "broken": [],
+   "second": 360
+  }
+ ],
+ "versions": 6
+}

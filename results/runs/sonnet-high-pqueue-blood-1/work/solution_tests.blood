@@ -1,0 +1,100 @@
+namespace world_tests
+
+priv fn drive(mut memory: Vec<u32>, mut m: solution.Machine, request: str) -> str {
+    let line = solution.answer(mut m, request)
+    while !line.starts_with("done") && !line.starts_with("ready") {
+        let words = line.split(" ")
+        let at = std.num.parse_u64(words[1]) ?? 0
+        let reply: str = "ok"
+        if words[0] == "load" { reply = "${memory[at]}" }
+        if words[0] == "cas" {
+            let held = memory[at]
+            reply = "$held"
+            if held == 0 { memory[at] = (std.num.parse_u64(words[3]) ?? 0).to_u32() }
+        }
+        line = solution.answer(mut m, reply)
+    }
+    line
+}
+
+test "the protocol speaks the lines of the task" {
+    let m = solution.new()
+    assert solution.answer(mut m, "start 1 2") == "load 0"
+    assert solution.answer(mut m, "0") == "save 0"
+    assert solution.answer(mut m, "ok") == "ready 0 0"
+    assert solution.answer(mut m, "put 1000000") == "load 0"
+    assert solution.answer(mut m, "0") == "cas 0 0 6242880"
+    assert solution.answer(mut m, "0") == "save 0"
+    assert solution.answer(mut m, "ok") == "done"
+    assert solution.answer(mut m, "take") == "load 0"
+    assert solution.answer(mut m, "6242880") == "load 1"
+    assert solution.answer(mut m, "0") == "save 0"
+    assert solution.answer(mut m, "ok") == "cas 1 0 6291456"
+    assert solution.answer(mut m, "0") == "save 1"
+    assert solution.answer(mut m, "ok") == "done 1000000"
+}
+
+test "four threads fill all 160 requests in order" {
+    let memory = Vec.filled<u32>(1024, 0)
+    let threads: Vec<solution.Machine> = []
+    for i in 0..4 {
+        threads.push(solution.new())
+        assert drive(mut memory, mut threads[i], "start $i 4") == "ready 0 0"
+    }
+    for k in 0..80 {
+        assert drive(mut memory, mut threads[k % 4], "put ${k + 1}") == "done"
+    }
+    for k in 0..80 {
+        assert drive(mut memory, mut threads[k % 4], "take") == "done ${k + 1}"
+    }
+    for i in 0..4 {
+        let again = solution.new()
+        assert drive(mut memory, mut again, "start $i 4") == "ready 40 ${77 + i}"
+    }
+}
+
+test "R4 R5 hold alone at the end of the longest log" {
+    let sim = Sim { threads: 4, calls: 40, crashes: 1, words: 200, prefill: 156, tamper: .Honest }
+    let w = prefilled(sim)
+    for me in 0..4 {
+        assert advance(sim, mut w, .Boot(me))
+        assert progress_broken(sim, w) == .None
+        while advance(sim, mut w, .Run(me)) {}
+    }
+    for me in 0..4 {
+        assert advance(sim, mut w, .Take(me))
+    }
+    for _ in 0..1000 {
+        assert progress_broken(sim, w) == .None
+        for me in 0..4 {
+            let _ = advance(sim, mut w, .Run(me))
+        }
+    }
+    assert w.broken == .None
+    for me in 0..4 {
+        assert w.procs[me].life is .Idle
+    }
+}
+
+test "R4 R5 hold for a thread that slept while 120 entries were appended" {
+    let sim = Sim { threads: 4, calls: 40, crashes: 0, words: 200, prefill: 0, tamper: .Honest }
+    let w = prefilled(sim)
+    for me in 0..4 {
+        assert advance(sim, mut w, .Boot(me))
+        while advance(sim, mut w, .Run(me)) {}
+    }
+    assert advance(sim, mut w, .Put(0))
+    assert advance(sim, mut w, .Run(0))
+    for _ in 0..40 {
+        for me in 1..4 {
+            assert advance(sim, mut w, .Put(me))
+            while advance(sim, mut w, .Run(me)) {}
+        }
+        assert progress_broken(sim, w) == .None
+    }
+    assert w.broken == .None
+    while advance(sim, mut w, .Run(0)) {
+        assert progress_broken(sim, w) == .None
+    }
+    assert w.broken == .None
+}

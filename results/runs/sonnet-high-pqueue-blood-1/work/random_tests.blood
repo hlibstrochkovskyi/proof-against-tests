@@ -1,0 +1,62 @@
+namespace world_tests
+
+priv fn random_act(mut t: std.Tape, sim: Sim, w: World, me: u64) -> Act {
+    if w.crashes < sim.crashes && t.pick(60) == 0 { return .Crash(t.pick(crash_choices(w))) }
+    match w.procs[me].life {
+        .Down => .Boot(me),
+        .Idle => if t.bool() { .Put(me) } else { .Take(me) },
+        _ => .Run(me),
+    }
+}
+
+priv fn random_schedule(mut t: std.Tape, tamper: Tamper) -> Option<Rule> {
+    let threads = 1 + t.pick(4)
+    let prefill: u32 = if t.pick(16) == 0 { t.pick(100).to_u32() } else { 0 }
+    let calls: u32 = if prefill == 0 { 1 + t.pick(40).to_u32() } else { 1 + t.pick(15).to_u32() }
+    let sim = Sim { threads, calls, crashes: t.pick(12).to_u32(), words: threads * calls.to_u64() + prefill.to_u64() + 2, prefill, tamper }
+    let w = prefilled(sim)
+    let me: u64 = 0
+    let patience = 2 + t.pick(30)
+    for _ in 0..(100 + t.pick(700)) {
+        if t.pick(patience) == 0 { me = t.pick(threads) }
+        let act = random_act(mut t, sim, w, me)
+        let _ = advance(sim, mut w, act)
+        if w.broken.is_some() { return w.broken }
+        if t.pick(40) == 0 {
+            let stuck = progress_broken(sim, w)
+            if stuck.is_some() { return stuck }
+        }
+    }
+    .None
+}
+
+@timeout(ms: 580000)
+test "R1 R2 R3 R4 R5 hold on random schedules with up to 4 threads and 40 calls each" {
+    verify.property(seed: 7, trials: 1500) { mut t => random_schedule(mut t, .Honest).is_none() }
+}
+
+@timeout(ms: 580000)
+test "random schedules catch a missing save of the previous entry" {
+    let proof = verify.check(.{ name: "mutant", seed: 7, trials: 1000, shrink_replays: 50 }) { mut t =>
+        random_schedule(mut t, .ForgetsPreviousSave).is_none()
+    }
+    proof.assert_violated()
+}
+
+@timeout(ms: 580000)
+test "random schedules catch a thread that believes a lost claim" {
+    let proof = verify.check(.{ name: "mutant", seed: 7, trials: 1000, shrink_replays: 50 }) { mut t =>
+        random_schedule(mut t, .BelievesLostClaim).is_none()
+    }
+    proof.assert_violated()
+}
+
+test "log words keep every owner, kind and value apart" {
+    verify.property(seed: 11, trials: 2000) { mut t =>
+        let owner = solution.ThreadId { number: t.pick(1024).to_u32() }
+        let kind: solution.Kind = if t.bool() { .Put(1 + t.pick(1000000).to_u32()) } else { .Take }
+        let entry = solution.Entry { owner, kind }
+        let word = solution.encode(entry)
+        word != 0 && solution.decode(word) == entry
+    }
+}

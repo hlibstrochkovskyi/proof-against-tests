@@ -1,0 +1,30 @@
+{
+ "agent": {
+  "cost": 3.2256329999999998,
+  "ended": "success",
+  "tokens": {
+   "cached": 3961785,
+   "input": 4108253,
+   "output": 63091
+  },
+  "turns": 40,
+  "words": "The garbage collector is written and `./check.sh` passes. The exhaustive model checks came back `Proved`, and no real bugs turned up in the program, so the `bugs` list in `CLAIM.json` is empty.\n\n**How it works** (`gc.blood`; `solution.blood` handles the text in and out)\n- Every object has a mark word: unused, or one of two colours that swap roles on each collection.\n- A collection goes through three handshakes, which app threads answer at the start of their next request. The first switches the colour, the second waits out writes still in flight, and the third has each app mark what it holds.\n- `write` marks both the old and the new value before its single `put`.\n- The collector traces until a full pass finds nothing new. It then clears an object's mark before freeing it, so a reused object can't be confused with the old one.\n- Garbage is freed by the collection that starts after it becomes garbage, one earlier than R2 requires.\n\n**What was checked**\n\n| Check | Coverage | Result |\n|---|---|---|\n| R1\u2013R3, every interleaving | 1 app with unlimited requests; 2\u20133 apps with 3\u20135 requests in total; 2\u20134 objects; unlimited collections | proved, up to about 3.9 million states per run |\n| R4, app code against any possible replies | up to 7 held objects | at most 13 steps (limit 40) |\n| R5, threads taking turns | 1\u20132 apps, 2\u20133 objects | proved |\n| All rules through the real text interface | 4,000 random schedules, up to 4 apps and 16 objects | no violations |\n\n- **Collection length:** in 2,000 further random runs, collections with threads taking turns stayed under 200 steps (limit 4,000).\n- **Planted bugs:** each rule's check caught the bugs planted for it, including skipping any one of the three handshakes.\n- **Built program:** a short run of the compiled binary with one app and the collector also behaved correctly.\n\n**Limits and one ambiguity**\n- **Full size is tested, not proved:** the proofs for R1, R2, R3 and R5 cover only the small sizes above. 4 apps with 16 objects was only covered by random schedules, and `CLAIM.json` says so.\n- **App numbering:** `TASK.md` doesn't say whether app threads count from 0 or 1, so the program accepts both."
+ },
+ "arm": "blood",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "ok: check\ntext_tests.blood:12:1: advice lint[unmarked_copy] (text_tests.Dice): `struct` holds only values that copy, and is not declared `@derive(Copy)` | fix: add `@derive(Copy)` if copying is intended; to keep it move-only, use `linear struct` (must be consumed) or list `text_tests.Dice` under `\"affine\"` in `blood-lint.json`\nworld_tests.blood:47:1: advice lint[large_copy_struct] (world_tests.World): `@derive(Copy)` struct `world_tests.World` is 154 bytes (limit 64 bytes) | fix: remove `Copy` from `@derive(...)` so values move instead of copying implicitly (parameters borrow by default), or allow `large_copy_struct` in blood-lint.json\nok listed=0 picked=9 executed=9 passed=9 failed=0 skipped=0 refused=0\nok: built app.main -> ./solution.bin\ncheck: everything passed\n"
+ },
+ "effort": "medium",
+ "ended_at": 1798496427,
+ "exit": 0,
+ "full_name": "claude-opus-5-6",
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "opus",
+ "rep": 1,
+ "seconds": 1199,
+ "task": "collector",
+ "timed_out": false
+}

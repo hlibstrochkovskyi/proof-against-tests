@@ -1,0 +1,10 @@
+{
+  "rules": {
+    "R1": { "status": "proved", "how": "Every interleaving of the real code was explored for 1 app with unlimited requests and 2 objects, 2 apps with up to 5 requests in total (2 objects), 4 (3 objects) or 3 (4 objects), and 3 apps with up to 3 requests, with unlimited collections; 4 apps with 16 objects were only covered by 4000 random schedules." },
+    "R2": { "status": "proved", "how": "In the same exhaustive runs, everything that is garbage when a collect begins is free when that same collect ends, which is stricter than the rule; full size was only covered by random schedules." },
+    "R3": { "status": "proved", "how": "In the same exhaustive runs every read answer is compared with all values the field had during the request and every write must put its value exactly once; full size was only covered by random schedules." },
+    "R4": { "status": "proved", "how": "The app code was explored alone for one request against every possible reply, any last seen signal and 0 to 7 held objects, and never needs more than 13 steps." },
+    "R5": { "status": "proved", "how": "All request choices of 1 app (2 objects, unlimited requests; 3 objects, 4 requests) and 2 apps (2 objects, 3 requests) were explored with threads taking turns; at 4 apps and 16 objects 4000 random schedules were run, and collections in 2000 more stayed below 200 steps." }
+  },
+  "bugs": []
+}

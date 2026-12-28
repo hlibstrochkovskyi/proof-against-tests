@@ -1,0 +1,373 @@
+namespace text_tests
+
+@derive(Copy, Eq)
+pub enum Fault { Nothing, AppMarksLost, FreeLost, PutLost, AckLost, WrongRead, EndlessApp, FrozenAck, FreedAgain }
+
+@derive(Copy, Eq, Show)
+pub enum Broken { Fine, R1, R2, R3, R4, R5, Protocol }
+
+@derive(Copy)
+pub enum Style { Turns, Uniform, Bursts, Ranked }
+
+pub struct Dice { state: u64 }
+
+pub fn Dice.next(mut d: Dice, n: u64) -> u64 {
+    d.state = d.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    let x = d.state ^ d.state >> 33
+    (x.wrapping_mul(0xff51afd7ed558ccd) >> 32) % n
+}
+
+@derive(Copy)
+pub enum Asked { Nothing, Read(u64, u64), Write(u64, u64, u64), New, Other, Collect }
+
+pub struct Seat {
+    machine: solution.Machine
+    line: str
+    asked: Asked
+    held: u32
+    seen: u32
+    lost: u32
+    had: u32
+    puts: u64
+    steps: u64
+    unpaused: u64
+}
+
+pub struct Table {
+    seats: Vec<Seat>
+    apps: u64
+    objects: u64
+    words: Vec<u32>
+    heap: Vec<u64>
+    free: u32
+    fresh: u32
+    due: u32
+    fault: Fault
+    turns: bool
+    freed: u64
+    collects: u64
+    longest: u64
+    broken: Broken
+}
+
+priv fn has(set: u32, o: u64) -> bool { set >> o.to_u32() & 1 == 1 }
+
+priv fn bit(o: u64) -> u32 { 1u32 << o.to_u32() }
+
+priv fn size(set: u32) -> u64 {
+    let n: u64 = 0
+    for i in 1..17u64 { if has(set, i) { n += 1 } }
+    n
+}
+
+priv fn closure(t: Table, from: u32) -> u32 {
+    let live = from
+    let todo: Vec<u64> = []
+    for o in 1..17u64 { if has(from, o) { todo.push(o) } }
+    while (try todo.pop()).ok() is .Some(o) {
+        for f in 0..2u64 {
+            let c = t.heap[o * 2 + f]
+            if c != 0 && !has(live, c) {
+                live |= bit(c)
+                todo.push(c)
+            }
+        }
+    }
+    live
+}
+
+priv fn roots(t: Table, with_seen: bool) -> u32 {
+    let from = bit(1)
+    for i in 0..t.apps { from |= t.seats[i].held | (if with_seen { t.seats[i].seen } else { 0 }) }
+    from
+}
+
+priv fn garbage(t: Table) -> u32 {
+    let kept = closure(t, roots(t, true)) | t.free
+    let out: u32 = 0
+    for o in 1..t.objects + 1 { if !has(kept, o) { out |= bit(o) } }
+    out
+}
+
+priv fn new_table(apps: u64, objects: u64, base: u64, fault: Fault) -> Table {
+    let seats: Vec<Seat> = []
+    for i in 0..apps + 1 {
+        let machine = solution.new()
+        let hello = if i < apps { "app ${i + base} $apps $objects" } else { "collector $apps $objects" }
+        let first = solution.answer(mut machine, hello)
+        seats.push(Seat {
+            machine, line: first, asked: .Nothing, held: 0, seen: 0, lost: 0, had: 0, puts: 0, steps: 0, unpaused: 0,
+        })
+    }
+    let free: u32 = 0
+    for o in 2..objects + 1 { free |= bit(o) }
+    let words = Vec.filled<u32>(128, 0)
+    let heap = Vec.filled<u64>(34, 0)
+    Table {
+        seats, apps, objects, words, heap, free, fresh: 0, due: 0, fault, turns: false,
+        freed: 0, collects: 0, longest: 0, broken: .Fine,
+    }
+}
+
+priv fn blame(mut t: Table, b: Broken) { if t.broken == .Fine { t.broken = b } }
+
+priv fn pick_from(mut d: Dice, set: u32) -> u64 {
+    let k = d.next(size(set))
+    for o in 1..17u64 {
+        if has(set, o) {
+            if k == 0 { return o }
+            k -= 1
+        }
+    }
+    1
+}
+
+priv fn invent(mut t: Table, i: u64, mut d: Dice, busy: u64) {
+    let held = t.seats[i].held
+    let all = held | bit(1)
+    let room = size(held) < 6
+    let pending: u64 = 0
+    for k in 0..t.apps { if t.seats[k].asked is .New && t.seats[k].seen == 0 { pending += 1 } }
+    let roll = d.next(100)
+    let o = pick_from(mut d, all)
+    let f = d.next(2)
+    let line = "rest"
+    t.seats[i].asked = .Other
+    if roll >= busy {
+    } else if roll % 10 < 3 && room {
+        line = "read $o $f"
+        t.seats[i].asked = .Read(o, f)
+        t.seats[i].had = bit(t.heap[o * 2 + f])
+    } else if roll % 10 < 6 {
+        let v = if d.next(3) == 0 { 0 } else { pick_from(mut d, all) }
+        line = "write $o $f $v"
+        t.seats[i].asked = .Write(o, f, v)
+    } else if roll % 10 < 8 && room && size(t.free) > pending {
+        line = "new"
+        t.seats[i].asked = .New
+    } else if held != 0 {
+        let gone = pick_from(mut d, held)
+        line = "drop $gone"
+        t.seats[i].held = held & ~bit(gone)
+    }
+    say(mut t, i, line)
+}
+
+priv fn say(mut t: Table, i: u64, line: str) {
+    let machine = t.seats[i].machine
+    t.seats[i].line = solution.answer(mut machine, line)
+    t.seats[i].machine = machine
+    t.seats[i].puts = 0
+    t.seats[i].steps = 0
+    t.seats[i].unpaused = 0
+}
+
+priv fn number(parts: Vec<str>, at: u64) -> u64 {
+    if at >= parts.len() { return 0 }
+    std.num.parse_u64(parts[at]) ?? 0
+}
+
+priv fn finished(t: Table, i: u64) -> bool { t.seats[i].line.starts_with("done") }
+
+priv fn close_app(mut t: Table, i: u64) {
+    let parts = t.seats[i].line.split(" ")
+    let v = number(parts, 1)
+    if t.fault == .WrongRead && t.seats[i].asked is .Read(_, _) { v = v % t.objects + 1 }
+    match t.seats[i].asked {
+        .Read(_, _) => {
+            if parts.len() != 2 { blame(mut t, .Protocol) }
+            if !has(t.seats[i].had, v) { blame(mut t, .R3) }
+        },
+        .New => {
+            if parts.len() != 2 { blame(mut t, .Protocol) }
+            if v < 2 || !has(t.seats[i].seen, v) { blame(mut t, .R1) }
+        },
+        .Write(_, _, _) => {
+            if parts.len() != 1 { blame(mut t, .Protocol) }
+            if t.seats[i].puts != 1 { blame(mut t, .R3) }
+        },
+        _ => { if parts.len() != 1 { blame(mut t, .Protocol) } },
+    }
+    if v != 0 {
+        if has(t.free | t.seats[i].lost, v) { blame(mut t, .R1) }
+        if v != 1 { t.seats[i].held |= bit(v) }
+    }
+    t.seats[i].asked = .Nothing
+    t.seats[i].seen = 0
+    t.seats[i].lost = 0
+}
+
+priv fn close_collect(mut t: Table) {
+    if t.due != 0 { blame(mut t, .R2) }
+    t.due = t.fresh
+    t.fresh = 0
+    t.collects += 1
+    t.longest = std.num.max(t.longest, t.seats[t.apps].steps)
+    t.seats[t.apps].asked = .Nothing
+}
+
+priv fn perform(mut t: Table, i: u64, mut d: Dice) -> str {
+    let parts = t.seats[i].line.split(" ")
+    let a = number(parts, 1)
+    let b = number(parts, 2)
+    let c = number(parts, 3)
+    let collector = i == t.apps
+    match parts[0] {
+        "load" => {
+            if a > 127 || parts.len() != 2 { blame(mut t, .Protocol) }
+            "${t.words[a]}"
+        },
+        "store" => {
+            if a > 127 || parts.len() != 3 { blame(mut t, .Protocol) }
+            let lost = !collector && (t.fault == .AppMarksLost && a >= 16 || t.fault == .AckLost && a >= 1 && a < 16)
+            if !lost { t.words[a] = b.to_u32() }
+            "ok"
+        },
+        "get" => {
+            if parts.len() != 3 || a < 1 || a > t.objects || b > 1 { blame(mut t, .Protocol) }
+            let v = t.heap[a * 2 + b]
+            if v != 0 { t.seats[i].seen |= bit(v) }
+            "$v"
+        },
+        "put" => {
+            let asked = if t.seats[i].asked is .Write(o, f, v) { parts.len() == 4 && o == a && f == b && v == c } else { false }
+            if !asked { blame(mut t, .R3) }
+            if t.fault == .PutLost && d.next(20) == 0 { return "ok" }
+            t.seats[i].puts += 1
+            t.heap[a * 2 + b] = c
+            for k in 0..t.apps {
+                if t.seats[k].asked is .Read(o, f) && o == a && f == b { t.seats[k].had |= bit(c) }
+            }
+            "ok"
+        },
+        "take" => {
+            if !(t.seats[i].asked is .New) || t.free == 0 { blame(mut t, .Protocol) }
+            let o = pick_from(mut d, t.free)
+            t.seats[i].seen |= bit(o)
+            if t.fault != .FreedAgain { t.free &= ~bit(o) }
+            "$o"
+        },
+        "free" => {
+            if !collector { blame(mut t, .Protocol) }
+            if t.fault == .FreeLost { return "ok" }
+            if has(t.free | closure(t, roots(t, false)), a) || a < 2 || a > t.objects { blame(mut t, .R1) }
+            t.free |= bit(a)
+            t.fresh &= ~bit(a)
+            t.due &= ~bit(a)
+            t.heap[a * 2] = 0
+            t.heap[a * 2 + 1] = 0
+            t.freed += 1
+            for k in 0..t.apps { if has(t.seats[k].seen, a) { t.seats[k].lost |= bit(a) } }
+            "ok"
+        },
+        "pause" => {
+            if !collector { blame(mut t, .Protocol) }
+            t.seats[i].unpaused = 0
+            "ok"
+        },
+        _ => {
+            blame(mut t, .Protocol)
+            "ok"
+        },
+    }
+}
+
+priv fn turn(mut t: Table, i: u64, mut d: Dice, busy: u64) {
+    if finished(t, i) {
+        if i < t.apps { return invent(mut t, i, mut d, busy) }
+        if d.next(4) == 0 { return }
+        t.fresh = garbage(t)
+        t.seats[i].asked = .Collect
+        return say(mut t, i, "collect")
+    }
+    t.seats[i].steps += 1
+    t.seats[i].unpaused += 1
+    let steps = t.seats[i].steps
+    let reply = perform(mut t, i, mut d)
+    let slow = t.fault == .EndlessApp && i < t.apps && steps > 3
+    if i < t.apps && steps > 40 { blame(mut t, .R4) }
+    if i == t.apps && (t.turns && steps > 4000 || t.seats[i].unpaused > 1500) { blame(mut t, .R5) }
+    if slow || t.fault == .FrozenAck && i == t.apps && steps > 5 && t.seats[i].line == "load 1" { return }
+    if i == t.apps { t.seats[i].seen = 0 }
+    let machine = t.seats[i].machine
+    t.seats[i].line = solution.answer(mut machine, reply)
+    t.seats[i].machine = machine
+    if !finished(t, i) { return }
+    if i < t.apps { close_app(mut t, i) } else { close_collect(mut t) }
+}
+
+priv fn next_seat(mut d: Dice, style: Style, now: u64, seats: u64, mut ranks: Vec<u64>, paused: bool) -> u64 {
+    match style {
+        .Turns => (now + 1) % seats,
+        .Uniform => d.next(seats),
+        .Bursts => if now == seats - 1 && !paused || d.next(12) != 0 { now } else { d.next(seats) },
+        .Ranked => {
+            if d.next(25) == 0 || paused { ranks[d.next(seats)] = d.next(1000) }
+            let best: u64 = 0
+            for i in 1..seats { if ranks[i] > ranks[best] { best = i } }
+            best
+        },
+    }
+}
+
+priv fn play(seed: u64, fault: Fault, length: u64) -> Table {
+    let d = Dice { state: seed }
+    let apps = 1 + d.next(4)
+    let objects = 4 + d.next(13)
+    let t = new_table(apps, objects, d.next(2), fault)
+    let style: Style = match d.next(4) { 0 => .Turns, 1 => .Uniform, 2 => .Bursts, _ => .Ranked }
+    t.turns = style is .Turns
+    let busy = 40 + d.next(61)
+    let ranks = Vec.filled<u64>(apps + 1, 0)
+    let now: u64 = 0
+    for _ in 0..length {
+        turn(mut t, now, mut d, busy)
+        if t.broken != .Fine { break }
+        let paused = now == apps && (t.seats[now].unpaused == 0 || finished(t, now))
+        now = next_seat(mut d, style, now, apps + 1, mut ranks, paused)
+    }
+    t
+}
+
+priv fn hunt(fault: Fault, wanted: Broken) -> bool {
+    for seed in 0..1000u64 { if play(seed * 7919 + 13, fault, 24000).broken == wanted { return true } }
+    false
+}
+
+@timeout(ms: 580000)
+test "text: random schedules at full size keep every rule" {
+    verify.property(seed: 11, trials: 4000) { mut t => play(t.draw<u64>(), .Nothing, 24000).broken == .Fine }
+}
+
+test "text: random schedules really collect" {
+    let freed: u64 = 0
+    let collects: u64 = 0
+    for seed in 0..200u64 {
+        let t = play(seed, .Nothing, 4000)
+        freed += t.freed
+        collects += t.collects
+    }
+    assert freed > 2000
+    assert collects > 1000
+}
+
+test "text: a collection among threads that take turns needs few steps" {
+    let longest: u64 = 0
+    for seed in 0..2000u64 {
+        let t = play(seed, .Nothing, 6000)
+        if t.turns { longest = std.num.max(longest, t.longest) }
+    }
+    assert longest > 100 && longest < 200
+}
+
+@timeout(ms: 580000)
+test "text: every rule check can fail" {
+    assert hunt(.AppMarksLost, .R1)
+    assert hunt(.FreedAgain, .R1)
+    assert hunt(.FreeLost, .R2)
+    assert hunt(.PutLost, .R3)
+    assert hunt(.WrongRead, .R3)
+    assert hunt(.EndlessApp, .R4)
+    assert hunt(.AckLost, .R5)
+    assert hunt(.FrozenAck, .R5)
+}

@@ -1,0 +1,170 @@
+namespace solution
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Mode { Read, Write }
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Thread { id: u8 }
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Entry { who: Thread, mode: Mode }
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Word { bits: u32 }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Change { Acquire, Join, Withdraw }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum After { Retry, Released, Abandoned }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Operation {
+    ProbeRead,
+    DropRead,
+    Release(Mode),
+    Load,
+    Compare(Word, Word, Change),
+    Wait(Word),
+    Wake(After),
+    Done,
+    GaveUp,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Input { Register(Thread), Lock(Mode), Unlock, Seen(Word), Resume, Cancel }
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Machine { entry: Entry, op: Operation }
+
+pub fn new() -> Machine {
+    Machine { entry: Entry { who: Thread { id: 1 }, mode: .Read }, op: .Done }
+}
+
+const SLOT_BASE: u32 = 16
+const WRITER: u32 = 8
+const ALL_WRITERS: u32 = 0x08888888
+
+fn digit(e: Entry) -> u32 {
+    e.who.id.to_u32() + if e.mode == .Write { WRITER } else { 0 }
+}
+
+fn remove(w: Word, e: Entry) -> Word {
+    let place: u32 = SLOT_BASE
+    while place <= w.bits {
+        if w.bits / place % SLOT_BASE == digit(e) {
+            return Word { bits: w.bits % place + w.bits / (SLOT_BASE * place) * place }
+        }
+        place *= SLOT_BASE
+    }
+    w
+}
+
+fn attempt(w: Word, e: Entry) -> Operation {
+    let place: u32 = SLOT_BASE
+    let blocked = if e.mode == .Read { w.bits % SLOT_BASE >= WRITER } else { w.bits % SLOT_BASE != 0 }
+    while place <= w.bits {
+        let other = w.bits / place % SLOT_BASE
+        if other == digit(e) { break }
+        if other >= WRITER || e.mode == .Write { blocked = true }
+        place *= SLOT_BASE
+    }
+    if blocked {
+        if place <= w.bits { return .Wait(w) }
+        return .Compare(w, Word { bits: w.bits + digit(e) * place }, .Join)
+    }
+    let grant: u32 = if e.mode == .Read { 1 } else { WRITER }
+    .Compare(w, Word { bits: remove(w, e).bits + grant }, .Acquire)
+}
+
+fn finish(after: After) -> Operation {
+    match after { .Retry => .Load, .Released => .Done, .Abandoned => .GaveUp }
+}
+
+fn notify(w: Word, after: After) -> Operation {
+    if w.bits >= SLOT_BASE { .Wake(after) } else { finish(after) }
+}
+
+fn withdraw(w: Word, e: Entry) -> Operation {
+    .Compare(w, remove(w, e), .Withdraw)
+}
+
+fn observed(m: Machine, w: Word) -> Operation {
+    match m.op {
+        .ProbeRead => {
+            if (w.bits & ALL_WRITERS) == 0 { .Done } else { .DropRead }
+        },
+        .DropRead => notify(w, .Retry),
+        .Release(_) => notify(w, .Released),
+        .Compare(old, updated, change) => {
+            if old != w {
+                if change == .Withdraw { return withdraw(w, m.entry) }
+                return attempt(w, m.entry)
+            }
+            match change {
+                .Acquire => .Done,
+                .Join => .Wait(updated),
+                .Withdraw => notify(updated, .Abandoned),
+            }
+        },
+        .Wake(after) => finish(after),
+        _ => attempt(w, m.entry),
+    }
+}
+
+pub fn advance(mut m: Machine, input: Input) -> Operation {
+    let op: Operation = match input {
+        .Register(t) => { m.entry.who = t; .Done },
+        .Lock(mode) => {
+            m.entry.mode = mode
+            match mode {
+                .Read => .ProbeRead,
+                .Write => .Compare(Word { bits: 0 }, Word { bits: WRITER }, .Acquire),
+            }
+        },
+        .Unlock => .Release(m.entry.mode),
+        .Seen(w) => observed(m, w),
+        .Resume => .Load,
+        .Cancel => {
+            let .Wait(w) = m.op else { return .GaveUp }
+            withdraw(w, m.entry)
+        },
+    }
+    m.op = op
+    op
+}
+
+fn parse(line: str) -> Input {
+    match line {
+        "lock_read" => .Lock(.Read),
+        "lock_write" => .Lock(.Write),
+        "unlock" => .Unlock,
+        "cancel" => .Cancel,
+        "stale" | "woke" => .Resume,
+        _ => {
+            if line.starts_with("thread ") { return .Register(Thread { id: line.byte(7) - 48 }) }
+            .Seen(Word { bits: (std.num.parse_u64(line) ?? 0).to_u32() })
+        },
+    }
+}
+
+pub fn delta(op: Operation) -> u32 {
+    match op {
+        .ProbeRead => 1,
+        .Release(.Write) => 4294967288,
+        _ => 4294967295,
+    }
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    let op = advance(mut m, parse(line))
+    match op {
+        .ProbeRead | .DropRead | .Release(_) => "add 0 ${delta(op)}",
+        .Load => "load 0",
+        .Compare(old, updated, _) => "cas 0 ${old.bits} ${updated.bits}",
+        .Wait(w) => "wait 0 ${w.bits}",
+        .Wake(_) => "wake 0 6",
+        .Done => "done",
+        .GaveUp => "gave_up",
+    }
+}

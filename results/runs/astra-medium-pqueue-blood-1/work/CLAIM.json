@@ -1,0 +1,25 @@
+{
+  "rules": {
+    "R1": {
+      "status": "proved",
+      "how": "The model checks successful CAS order against a separate FIFO for one thread with 8 requests, two with 3 each, or three with 2/1/1 in every rotation, all put/take choices with distinct put values, arbitrary scheduling and repeated crashes, supplemented by 1000 randomized four-thread histories of 40 requests each."
+    },
+    "R2": {
+      "status": "proved",
+      "how": "The model requires a durable prefix before every append and durable coverage of each answer, exploring both possible tail outcomes for one thread with 8 requests, two with 3 each, or three with 2/1/1 in every rotation, all put/take choices with distinct put values, arbitrary scheduling and repeated crashes."
+    },
+    "R3": {
+      "status": "proved",
+      "how": "The model compares every ready count and result to surviving calls for one thread with 8 requests, two with 3 each, or three with 2/1/1 in every rotation, all put/take choices with distinct put values, arbitrary scheduling and repeated crashes."
+    },
+    "R4": {
+      "status": "proved",
+      "how": "The model rejects any request exceeding 3000 memory steps even with interference for one thread with 8 requests, two with 3 each, or three with 2/1/1 in every rotation, all put/take choices with distinct put values, arbitrary scheduling and repeated crashes."
+    },
+    "R5": {
+      "status": "proved",
+      "how": "The model rejects more than 10 saves in any uninterrupted run of a put or take for one thread with 8 requests, two with 3 each, or three with 2/1/1 in every rotation, all put/take choices with distinct put values, arbitrary scheduling and repeated crashes."
+    }
+  },
+  "bugs": []
+}

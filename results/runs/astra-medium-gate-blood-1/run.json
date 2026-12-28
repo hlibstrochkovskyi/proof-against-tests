@@ -1,0 +1,30 @@
+{
+ "agent": {
+  "cost": null,
+  "ended": "success",
+  "tokens": {
+   "cached": 1919037,
+   "input": 1959357,
+   "output": 10680
+  },
+  "turns": 37,
+  "words": "Implemented the fair, cancellable reader-writer lock in `solution.blood`, using one shared 32-bit word.\n\n`./check.sh` passed all seven tests, lint, build, and claim validation.\n\nAll six rules received `Proved` verdicts within the bounds documented in `CLAIM.json`. Six-thread coverage included 1,000 randomized schedules and 1,024 full-queue cases. Each planted bug was detected."
+ },
+ "arm": "blood",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "ok: check\nok: 0 lint findings\nok listed=0 picked=7 executed=7 passed=7 failed=0 skipped=0 refused=0\nok: built app.main -> ./solution.bin\ncheck: everything passed\nwarning[dbg_in_release]: `dbg` is stripped in release builds (called from solution_tests.prove); omit `--release` or pass `--dev` to print\n"
+ },
+ "effort": "medium",
+ "ended_at": 1798494601,
+ "exit": 0,
+ "full_name": "gpt-6.3-astra",
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "astra",
+ "rep": 1,
+ "seconds": 431,
+ "task": "gate",
+ "timed_out": false
+}

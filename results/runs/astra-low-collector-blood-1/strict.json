@@ -1,0 +1,75 @@
+{
+ "episodes": 140100,
+ "families": {
+  "chaos": {
+   "broken": 0,
+   "episodes": 15000
+  },
+  "everybody takes turns": {
+   "broken": 0,
+   "episodes": 900
+  },
+  "few switches at the worst moments": {
+   "broken": 0,
+   "episodes": 15000
+  },
+  "fights for one field": {
+   "broken": 0,
+   "episodes": 48000
+  },
+  "one app, then the collector": {
+   "broken": 0,
+   "episodes": 1200
+  },
+  "the collector freezes on its way": {
+   "broken": 0,
+   "episodes": 30000
+  },
+  "threads freeze anywhere": {
+   "broken": 0,
+   "episodes": 30000
+  }
+ },
+ "rules": {
+  "R0": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R1": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R2": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R3": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R4": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R5": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  }
+ },
+ "scale": 6.0,
+ "solved": true,
+ "task": "collector",
+ "threads_from": 1
+}

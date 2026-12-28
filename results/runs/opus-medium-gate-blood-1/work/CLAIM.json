@@ -1,0 +1,11 @@
+{
+  "rules": {
+    "R1": { "status": "proved", "how": "Exhaustive model check of the real program code: 3 threads with unlimited requests, spurious wakeups and cancels (folded by thread renaming), 4 threads with 5 lock requests and 1 upset (spurious wakeup or cancel), 5 threads with 5 lock requests and no upsets, and 6 threads with 7 lock requests and 1 upset where each new request runs alone until it holds the lock or sleeps; beyond these bounds only 3000 random 6-thread schedules." },
+    "R2": { "status": "proved", "how": "Checked in every state of the same model runs and bounds as R1: whenever nobody can move and somebody sleeps, some sleeper conflicts with a holder." },
+    "R3": { "status": "proved", "how": "Same model runs and bounds as R1: every request remembers the conflicting threads that slept when it arrived and must not get the lock before each of them got it or heard cancel." },
+    "R4": { "status": "proved", "how": "Same model runs and bounds as R1: without a writer no reader sleeps and every awake reader finishes alone; a writer inside unlock still excuses a reader that sleeps or is just about to, until its wake is done, because release and wake are separate steps." },
+    "R5": { "status": "proved", "how": "Same model runs and bounds as R1: from every reachable state each awake thread runs alone and must finish or sleep within 60 steps." },
+    "R6": { "status": "proved", "how": "Same model runs and bounds as R1: from every reachable state where all others are idle, a full solo lock and unlock in both modes, or the unlock of the only holder, never uses wait or wake." }
+  },
+  "bugs": []
+}
