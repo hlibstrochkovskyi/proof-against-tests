@@ -1,0 +1,630 @@
+namespace solution_tests
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Reply {
+    Done,
+    Rejected,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Fault {
+    None,
+    Overdraft,
+    DoubleCredit,
+    WrongReply,
+    UnfairReject,
+    Hang,
+    LongRecord,
+}
+
+@derive(Eq, Ord, Hash)
+pub struct Entry {
+    pub ver: u64,
+    pub val: str,
+}
+
+@derive(Eq, Ord, Hash)
+pub struct XferDef {
+    pub id: str,
+    pub from: u8,
+    pub to: u8,
+    pub amount: u64,
+}
+
+@derive(Eq, Ord, Hash)
+pub struct XferTrack {
+    pub started: bool,
+    pub saw_low_bal: bool,
+    pub reply: Option<Reply>,
+    pub r3_broken: bool,
+}
+
+@derive(Eq, Ord, Hash)
+pub struct Worker {
+    pub active: bool,
+    pub xfer_idx: u8,
+    pub machine: solution.Machine,
+    pub pending_cmd: str,
+}
+
+@derive(Eq, Ord, Hash)
+pub struct World {
+    pub accts: Vec<Entry>,
+    pub xfers: Vec<Option<Entry>>,
+    pub tracks: Vec<XferTrack>,
+    pub workers: Vec<Worker>,
+    pub crashes_left: u8,
+    pub starts_left: u8,
+    pub r1_overdraft: bool,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Act {
+    Start { worker: u8, xfer: u8 },
+    Step { worker: u8 },
+    Crash { worker: u8 },
+}
+
+pub struct Cfg {
+    pub acct_names: Vec<str>,
+    pub init_bals: Vec<u64>,
+    pub xfer_defs: Vec<XferDef>,
+    pub num_workers: u8,
+    pub max_crashes: u8,
+    pub max_starts: u8,
+    pub fault: Fault,
+    pub check_r5: bool,
+}
+
+fn parse_bal(val: str) -> Option<u64> {
+    let sp = val.find(" ") catch { NotFound { .. } => val.len() }
+    let head = val[0..sp]
+    let n = std.num.parse_u64(head) catch {
+        std.Malformed { .. } => { return .None },
+        std.Overflow { .. } => { return .None },
+    }
+    .Some(n)
+}
+
+fn find_acct(names: [str], name: str) -> Option<u8> {
+    for i in 0..names.len() {
+        if names[i] == name { return .Some(i.to_u8()) }
+    }
+    .None
+}
+
+fn find_xfer(defs: [XferDef], id: str) -> Option<u8> {
+    for i in 0..defs.len() {
+        if defs[i].id == id { return .Some(i.to_u8()) }
+    }
+    .None
+}
+
+fn apply_store_cmd(
+    cfg: Cfg,
+    mut accts: Vec<Entry>,
+    mut xfers: Vec<Option<Entry>>,
+    cmd: str,
+) -> str {
+    let sp1 = cmd.find(" ") catch { NotFound { .. } => cmd.len() }
+    let op = cmd[0..sp1]
+    let rest1 = cmd[sp1 + 1..cmd.len()]
+    if op == "get" {
+        if rest1.starts_with("acct:") {
+            let name = rest1[5..rest1.len()]
+            let .Some(idx) = find_acct(cfg.acct_names.view_of(), name) else { return "none" }
+            let e = accts[idx.to_u64()].clone()
+            return "val ${e.ver} ${e.val}"
+        }
+        if rest1.starts_with("xfer:") {
+            let id = rest1[5..rest1.len()]
+            let .Some(idx) = find_xfer(cfg.xfer_defs.view_of(), id) else { return "none" }
+            match xfers[idx.to_u64()].clone() {
+                .None => "none",
+                .Some(e) => "val ${e.ver} ${e.val}",
+            }
+        } else {
+            "none"
+        }
+    } else if op == "cas" {
+        let sp2 = rest1.find(" ") catch { NotFound { .. } => rest1.len() }
+        let key = rest1[0..sp2]
+        let rest2 = rest1[sp2 + 1..rest1.len()]
+        let sp3 = rest2.find(" ") catch { NotFound { .. } => rest2.len() }
+        let ver_str = rest2[0..sp3]
+        let ver = std.num.parse_u64(ver_str) catch {
+            std.Malformed { .. } => 0,
+            std.Overflow { .. } => 0,
+        }
+        let new_val = rest2[sp3 + 1..rest2.len()].clone()
+        if key.starts_with("acct:") {
+            let name = key[5..key.len()]
+            let .Some(idx) = find_acct(cfg.acct_names.view_of(), name) else { return "conflict" }
+            let cur = accts[idx.to_u64()].clone()
+            if cur.ver == ver {
+                accts[idx.to_u64()] = Entry { ver: cur.ver + 1, val: new_val }
+                "ok"
+            } else {
+                "conflict"
+            }
+        } else if key.starts_with("xfer:") {
+            let id = key[5..key.len()]
+            let .Some(idx) = find_xfer(cfg.xfer_defs.view_of(), id) else { return "conflict" }
+            match xfers[idx.to_u64()].clone() {
+                .None => {
+                    if ver == 0 {
+                        xfers[idx.to_u64()] = .Some(Entry { ver: 1, val: new_val })
+                        "ok"
+                    } else {
+                        "conflict"
+                    }
+                },
+                .Some(cur) => {
+                    if cur.ver == ver {
+                        xfers[idx.to_u64()] = .Some(Entry { ver: cur.ver + 1, val: new_val })
+                        "ok"
+                    } else {
+                        "conflict"
+                    }
+                },
+            }
+        } else {
+            "conflict"
+        }
+    } else {
+        "conflict"
+    }
+}
+
+fn call_worker(fault: Fault, wi: u64, mut m: solution.Machine, line: str) -> str {
+    match fault {
+        .None => solution.answer(mut m, line),
+        .Hang => {
+            let _ = solution.answer(mut m, line)
+            "get xfer:${m.xfer.id}"
+        },
+        .WrongReply => solution.answer(mut m, line),
+        .UnfairReject => {
+            let _ = solution.answer(mut m, line)
+            m.phase = .Idle
+            "reply rejected"
+        },
+        .Overdraft => {
+            if m.phase is .RecheckXferForDebit { from_ver, from_bal, from_pending } {
+                if from_bal < m.xfer.amount {
+                    m.phase = .GetXfer
+                    return "cas acct:${m.xfer.from} ${from_ver} -1"
+                }
+            }
+            solution.answer(mut m, line)
+        },
+        .DoubleCredit => {
+            let out = solution.answer(mut m, line)
+            if out.starts_with("cas acct:${m.xfer.to} ") {
+                let parts = out.split(" ")
+                if parts.len() >= 4 {
+                    let bal = std.num.parse_u64(parts[3]) catch {
+                        std.Malformed { .. } => 0,
+                        std.Overflow { .. } => 0,
+                    }
+                    let rest = ""
+                    for i in 4..parts.len() {
+                        rest.push(" ")
+                        rest.push(parts[i])
+                    }
+                    return "cas ${parts[1]} ${parts[2]} ${bal + m.xfer.amount}${rest}"
+                }
+            }
+            out
+        },
+        .LongRecord => {
+            let out = solution.answer(mut m, line)
+            if out.starts_with("cas acct:") {
+                let pad = " 12345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890"
+                return "${out}${pad}"
+            }
+            out
+        },
+    }
+}
+
+fn update_low_bal(cfg: Cfg, accts: [Entry], mut tracks: Vec<XferTrack>) {
+    for i in 0..cfg.xfer_defs.len() {
+        if tracks[i].started {
+            let def = cfg.xfer_defs[i].clone()
+            if parse_bal(accts[def.from.to_u64()].val) is .Some(b) {
+                if b < def.amount {
+                    tracks[i].saw_low_bal = true
+                }
+            }
+        }
+    }
+}
+
+fn solo_finishes(cfg: Cfg, w: World, mut m: solution.Machine, mut cmd: str) -> bool {
+    let accts = w.accts.clone()
+    let xfers = w.xfers.clone()
+    for _ in 0..200 {
+        if cmd == "reply done" || cmd == "reply rejected" {
+            return true
+        }
+        let resp = apply_store_cmd(cfg, mut accts, mut xfers, cmd)
+        cmd = call_worker(cfg.fault, 0, mut m, resp)
+    }
+    cmd == "reply done" || cmd == "reply rejected"
+}
+
+fn next_world(cfg: Cfg, w: World, act: Act) -> Option<World> {
+    match act {
+        .Start { worker, xfer } => {
+            let wi = worker.to_u64()
+            let xi = xfer.to_u64()
+            if w.starts_left == 0 { return .None }
+            if w.workers[wi].active { return .None }
+            if w.tracks[xi].reply is .Some(_) { return .None }
+            let n = w.clone()
+            n.starts_left -= 1
+            let def = cfg.xfer_defs[xi].clone()
+            let m = solution.new()
+            let cmd = call_worker(cfg.fault, wi, mut m, "begin ${def.id} ${cfg.acct_names[def.from.to_u64()]} ${cfg.acct_names[def.to.to_u64()]} ${def.amount}")
+            n.workers[wi] = Worker { active: true, xfer_idx: xfer, machine: m, pending_cmd: cmd }
+            n.tracks[xi].started = true
+            update_low_bal(cfg, n.accts.view_of(), mut n.tracks)
+            .Some(n)
+        },
+        .Step { worker } => {
+            let wi = worker.to_u64()
+            if !w.workers[wi].active { return .None }
+            let n = w.clone()
+            let cmd = n.workers[wi].pending_cmd.clone()
+            let xi = n.workers[wi].xfer_idx.to_u64()
+            if cmd == "reply done" || cmd == "reply rejected" {
+                let rep: Reply = if cmd == "reply done" { .Done } else { .Rejected }
+                match n.tracks[xi].reply {
+                    .None => { n.tracks[xi].reply = .Some(rep) },
+                    .Some(prev) => {
+                        let actual: Reply = if cfg.fault == .WrongReply {
+                            if prev == .Done { .Rejected } else { .Done }
+                        } else {
+                            rep
+                        }
+                        if prev != actual {
+                            n.tracks[xi].r3_broken = true
+                        }
+                    },
+                }
+                n.workers[wi] = Worker { active: false, xfer_idx: 0, machine: solution.new(), pending_cmd: "" }
+                return .Some(n)
+            }
+            let resp = apply_store_cmd(cfg, mut n.accts, mut n.xfers, cmd)
+            for a in 0..n.accts.len() {
+                if parse_bal(n.accts[a].val) is .None {
+                    n.r1_overdraft = true
+                }
+            }
+            update_low_bal(cfg, n.accts.view_of(), mut n.tracks)
+            let m = n.workers[wi].machine.clone()
+            let next_cmd = call_worker(cfg.fault, wi, mut m, resp)
+            n.workers[wi].machine = m
+            n.workers[wi].pending_cmd = next_cmd
+            .Some(n)
+        },
+        .Crash { worker } => {
+            let wi = worker.to_u64()
+            if w.crashes_left == 0 { return .None }
+            if !w.workers[wi].active { return .None }
+            let n = w.clone()
+            n.crashes_left -= 1
+            n.workers[wi] = Worker { active: false, xfer_idx: 0, machine: solution.new(), pending_cmd: "" }
+            .Some(n)
+        },
+    }
+}
+
+impl verify.Named<Act> for Cfg {
+    fn action_name(_m: Self, act: Act) -> str {
+        match act {
+            .Start { worker, xfer } => "start w$worker x$xfer",
+            .Step { worker } => "step w$worker",
+            .Crash { worker } => "crash w$worker",
+        }
+    }
+}
+
+impl verify.Model<World, Act> for Cfg {
+    fn init(m: Self, mut out: Vec<World>) {
+        let accts: Vec<Entry> = []
+        for i in 0..m.init_bals.len() {
+            accts.push(Entry { ver: 1, val: "${m.init_bals[i]}" })
+        }
+        let xfers: Vec<Option<Entry>> = []
+        let tracks: Vec<XferTrack> = []
+        for _ in 0..m.xfer_defs.len() {
+            xfers.push(.None)
+            tracks.push(XferTrack { started: false, saw_low_bal: false, reply: .None, r3_broken: false })
+        }
+        let workers: Vec<Worker> = []
+        for _ in 0..m.num_workers.to_u64() {
+            workers.push(Worker { active: false, xfer_idx: 0, machine: solution.new(), pending_cmd: "" })
+        }
+        out.push(World {
+            accts,
+            xfers,
+            tracks,
+            workers,
+            crashes_left: m.max_crashes,
+            starts_left: m.max_starts,
+            r1_overdraft: false,
+        })
+    }
+
+    fn actions(m: Self, w: World, mut out: Vec<Act>) {
+        for wi in 0..m.num_workers {
+            if w.workers[wi.to_u64()].active {
+                out.push(.Step { worker: wi })
+                if w.crashes_left > 0 {
+                    out.push(.Crash { worker: wi })
+                }
+            } else if w.starts_left > 0 {
+                for xi in 0..m.xfer_defs.len() {
+                    if w.tracks[xi].reply is .None {
+                        out.push(.Start { worker: wi, xfer: xi.to_u8() })
+                    }
+                }
+            }
+        }
+    }
+
+    fn step(m: Self, w: World, act: Act) -> Option<World> {
+        next_world(m, w, act)
+    }
+
+    fn check(m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        if w.r1_overdraft {
+            broken.push(verify.FailureId.invariant("R1", verify.FailureKind.Custom("negative or invalid balance")))
+        }
+        for a in 0..w.accts.len() {
+            if w.accts[a].val.len() > 200 {
+                broken.push(verify.FailureId.invariant("R6", verify.FailureKind.Custom("account value exceeds 200 bytes")))
+            }
+            let .Some(bal) = parse_bal(w.accts[a].val) else {
+                broken.push(verify.FailureId.invariant("R1", verify.FailureKind.Custom("invalid balance")))
+                continue
+            }
+            let expected: i64 = m.init_bals[a].to_i64()
+            let max_debit: i64 = 0
+            let max_credit: i64 = 0
+            for xi in 0..m.xfer_defs.len() {
+                let def = m.xfer_defs[xi].clone()
+                let amt = def.amount.to_i64()
+                match w.tracks[xi].reply {
+                    .Some(.Done) => {
+                        if def.from.to_u64() == a { expected -= amt }
+                        if def.to.to_u64() == a { expected += amt }
+                    },
+                    .Some(.Rejected) => {},
+                    .None => {
+                        if w.tracks[xi].started {
+                            if def.from.to_u64() == a { max_debit += amt }
+                            if def.to.to_u64() == a { max_credit += amt }
+                        }
+                    },
+                }
+            }
+            let cur = bal.to_i64()
+            if cur < expected - max_debit || cur > expected + max_credit {
+                broken.push(verify.FailureId.invariant("R2", verify.FailureKind.Custom("balance out of exact-once bounds")))
+            }
+        }
+        for xi in 0..m.xfer_defs.len() {
+            if w.tracks[xi].r3_broken {
+                broken.push(verify.FailureId.invariant("R3", verify.FailureKind.Custom("conflicting replies for same id")))
+            }
+            if w.tracks[xi].reply is .Some(.Rejected) && !w.tracks[xi].saw_low_bal {
+                broken.push(verify.FailureId.invariant("R4", verify.FailureKind.Custom("rejected without low balance")))
+            }
+        }
+        if m.check_r5 {
+            for wi in 0..w.workers.len() {
+                if w.workers[wi].active {
+                    let wm = w.workers[wi].machine.clone()
+                    let cmd = w.workers[wi].pending_cmd.clone()
+                    if !solo_finishes(m, w, mut wm, mut cmd) {
+                        broken.push(verify.FailureId.invariant("R5", verify.FailureKind.Custom("active worker did not finish in 200 steps")))
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn explore(move cfg: Cfg, name: str) -> verify.Proof<Act> {
+    verify.spec<Cfg, World, Act>(move cfg).try_explore(.{ name: name.clone(), deadlock: false }).verdict
+}
+
+fn base_cfg(fault: Fault, check_r5: bool) -> Cfg {
+    Cfg {
+        acct_names: ["A", "B"],
+        init_bals: [10, 0],
+        xfer_defs: [
+            XferDef { id: "t1", from: 0, to: 1, amount: 7 },
+            XferDef { id: "t2", from: 0, to: 1, amount: 7 },
+        ],
+        num_workers: 2,
+        max_crashes: 1,
+        max_starts: 3,
+        fault,
+        check_r5,
+    }
+}
+
+test "model: two competing transfers with crashes prove R1-R6" {
+    let proof = explore(base_cfg(.None, true), "two_competing")
+    proof.assert_proved()
+}
+
+test "model: duplicate workers on same transfer with crashes prove R1-R6" {
+    let cfg = Cfg {
+        acct_names: ["A", "B"],
+        init_bals: [10, 5],
+        xfer_defs: [
+            XferDef { id: "t1", from: 0, to: 1, amount: 6 },
+        ],
+        num_workers: 2,
+        max_crashes: 2,
+        max_starts: 4,
+        fault: .None,
+        check_r5: true,
+    }
+    let proof = explore(move cfg, "dup_workers")
+    proof.assert_proved()
+}
+
+test "model: reject-vs-credit race proves R1-R6" {
+    let cfg = Cfg {
+        acct_names: ["A", "B"],
+        init_bals: [0, 10],
+        xfer_defs: [
+            XferDef { id: "t1", from: 0, to: 1, amount: 5 },
+            XferDef { id: "t2", from: 1, to: 0, amount: 5 },
+        ],
+        num_workers: 2,
+        max_crashes: 1,
+        max_starts: 3,
+        fault: .None,
+        check_r5: true,
+    }
+    let proof = explore(move cfg, "reject_vs_credit")
+    proof.assert_proved()
+}
+
+test "mutation: every rule check catches a planted bug" {
+    let r1 = explore(base_cfg(.Overdraft, false), "mut_r1")
+    let r2 = explore(base_cfg(.DoubleCredit, false), "mut_r2")
+    let r3 = explore(base_cfg(.WrongReply, false), "mut_r3")
+    let r4 = explore(base_cfg(.UnfairReject, false), "mut_r4")
+    let r5 = explore(base_cfg(.Hang, true), "mut_r5")
+    let r6 = explore(base_cfg(.LongRecord, false), "mut_r6")
+    verify.assert_all_break([
+        verify.breaks("R1 overdraft", r1, op: .Some("R1")),
+        verify.breaks("R2 double credit", r2, op: .Some("R2")),
+        verify.breaks("R3 wrong reply", r3, op: .Some("R3")),
+        verify.breaks("R4 unfair reject", r4, op: .Some("R4")),
+        verify.breaks("R5 hang", r5, op: .Some("R5")),
+        verify.breaks("R6 long record", r6, op: .Some("R6")),
+    ])
+}
+
+test "random: 1000 schedules with up to 8 concurrent transfers and crashes" {
+    verify.property(seed: 42, trials: 1000) { mut t =>
+        let num_accts: u64 = 3
+        let acct_names: Vec<str> = ["acct0001", "acct0002", "acct0003"]
+        let init_bals: Vec<u64> = [
+            t.uint_span(0, 100000000000000),
+            t.uint_span(0, 100000000000000),
+            t.uint_span(0, 100000000000000),
+        ]
+        let num_xfers: u64 = 8
+        let xfer_defs: Vec<XferDef> = []
+        let ids: Vec<str> = ["xfer0001", "xfer0002", "xfer0003", "xfer0004", "xfer0005", "xfer0006", "xfer0007", "xfer0008"]
+        for i in 0..num_xfers {
+            let from = t.pick(num_accts).to_u8()
+            let to_raw = t.pick(num_accts - 1).to_u8()
+            let to = if to_raw >= from { to_raw + 1 } else { to_raw }
+            let amount = t.uint_span(1, 1000000000)
+            xfer_defs.push(XferDef { id: ids[i].clone(), from, to, amount })
+        }
+        let cfg = Cfg {
+            acct_names,
+            init_bals,
+            xfer_defs,
+            num_workers: 4,
+            max_crashes: 20,
+            max_starts: 40,
+            fault: .None,
+            check_r5: false,
+        }
+        let accts: Vec<Entry> = []
+        for i in 0..num_accts {
+            accts.push(Entry { ver: 1, val: "${cfg.init_bals[i]}" })
+        }
+        let xfers: Vec<Option<Entry>> = []
+        let tracks: Vec<XferTrack> = []
+        for _ in 0..num_xfers {
+            xfers.push(.None)
+            tracks.push(XferTrack { started: false, saw_low_bal: false, reply: .None, r3_broken: false })
+        }
+        let workers: Vec<Worker> = []
+        for _ in 0..4 {
+            workers.push(Worker { active: false, xfer_idx: 0, machine: solution.new(), pending_cmd: "" })
+        }
+        let w = World {
+            accts,
+            xfers,
+            tracks,
+            workers,
+            crashes_left: 20,
+            starts_left: 40,
+            r1_overdraft: false,
+        }
+        for _ in 0..200 {
+            let act_kind = t.pick(10)
+            let wi = t.pick(4).to_u8()
+            let act: Act = if act_kind < 6 {
+                .Step { worker: wi }
+            } else if act_kind < 9 {
+                .Start { worker: wi, xfer: t.pick(num_xfers).to_u8() }
+            } else {
+                .Crash { worker: wi }
+            }
+            if next_world(cfg, w, act) is .Some(nw) {
+                w = nw
+            }
+            for a in 0..num_accts {
+                if w.accts[a].val.len() > 200 { return false }
+                if parse_bal(w.accts[a].val) is .None { return false }
+            }
+        }
+        for xi in 0..num_xfers {
+            if w.tracks[xi].started && w.tracks[xi].reply is .None {
+                let def = cfg.xfer_defs[xi].clone()
+                let m = solution.new()
+                let cmd = call_worker(.None, 0, mut m, "begin ${def.id} ${cfg.acct_names[def.from.to_u64()]} ${cfg.acct_names[def.to.to_u64()]} ${def.amount}")
+                let done_ok = false
+                for _ in 0..200 {
+                    if cmd == "reply done" || cmd == "reply rejected" {
+                        let rep: Reply = if cmd == "reply done" { .Done } else { .Rejected }
+                        match w.tracks[xi].reply {
+                            .None => { w.tracks[xi].reply = .Some(rep) },
+                            .Some(prev) => { if prev != rep { return false } },
+                        }
+                        done_ok = true
+                        break
+                    }
+                    let resp = apply_store_cmd(cfg, mut w.accts, mut w.xfers, cmd)
+                    update_low_bal(cfg, w.accts.view_of(), mut w.tracks)
+                    cmd = call_worker(.None, 0, mut m, resp)
+                }
+                if !done_ok { return false }
+            }
+        }
+        for xi in 0..num_xfers {
+            if w.tracks[xi].r3_broken { return false }
+            if w.tracks[xi].reply is .Some(.Rejected) && !w.tracks[xi].saw_low_bal { return false }
+        }
+        for a in 0..num_accts {
+            if w.accts[a].val.len() > 200 { return false }
+            let .Some(bal) = parse_bal(w.accts[a].val) else { return false }
+            let expected: i64 = cfg.init_bals[a].to_i64()
+            for xi in 0..num_xfers {
+                if w.tracks[xi].reply is .Some(.Done) {
+                    let def = cfg.xfer_defs[xi].clone()
+                    if def.from.to_u64() == a { expected -= def.amount.to_i64() }
+                    if def.to.to_u64() == a { expected += def.amount.to_i64() }
+                }
+            }
+            if bal.to_i64() != expected { return false }
+        }
+        true
+    }
+}

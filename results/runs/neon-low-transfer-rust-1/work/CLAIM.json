@@ -1,0 +1,29 @@
+{
+  "rules": {
+    "R1": {
+      "status": "tested",
+      "how": "Checked on every account write across 1000 randomized concurrent schedules with pauses, crashes, and retries, plus a mutation test."
+    },
+    "R2": {
+      "status": "tested",
+      "how": "Verified exact balance conservation for done transfers and zero movement for rejected transfers across 1000 randomized schedules with paused workers resuming, plus a mutation test."
+    },
+    "R3": {
+      "status": "tested",
+      "how": "Verified every reply for the same transfer id matches across 1000 randomized concurrent duplicate-worker schedules, plus a mutation test."
+    },
+    "R4": {
+      "status": "tested",
+      "how": "Tracked source account balance after first begin and verified rejected only occurs if balance was below amount across 1000 randomized schedules, plus a mutation test."
+    },
+    "R5": {
+      "status": "tested",
+      "how": "Verified every solo worker finishes within 200 steps from arbitrary interleaved and crashed states across 1000 randomized schedules, plus a mutation test."
+    },
+    "R6": {
+      "status": "tested",
+      "how": "Checked 200-byte account record limit on every write across 1000 randomized schedules and a 60-transfer sequential stress test, plus a mutation test."
+    }
+  },
+  "bugs": []
+}

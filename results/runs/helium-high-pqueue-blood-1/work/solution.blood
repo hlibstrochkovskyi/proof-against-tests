@@ -1,0 +1,419 @@
+namespace solution
+
+pub fn saved_addr() -> u32 { 0 }
+pub fn log_base() -> u32 { 1 }
+pub fn log_cap() -> u16 { 1023 }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Word { pub addr: u32 }
+
+fn saved_word() -> Word { Word { addr: saved_addr() } }
+fn log_word(idx: u16) -> Word { Word { addr: log_base() + idx.to_u32() } }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum EntryKind { Take, Put }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Entry { pub tid: u8, pub kind: EntryKind, pub seq: u16, pub val: u32 }
+
+pub fn encode_entry(e: Entry) -> u32 {
+    let tid_bits = e.tid.to_u32() & 3
+    let kind_bits: u32 = match e.kind { .Take => 0, .Put => 1 }
+    let seq_bits = e.seq.to_u32() & 511
+    let val_bits = e.val & 1048575
+    tid_bits | (kind_bits << 2) | (seq_bits << 3) | (val_bits << 12)
+}
+
+pub fn decode_entry(raw: u32) -> Option<Entry> {
+    if raw == 0 { return .None }
+    let tid = (raw & 3).to_u8()
+    let kind: EntryKind = if ((raw >> 2) & 1) == 1 { .Put } else { .Take }
+    let seq = ((raw >> 3) & 511).to_u16()
+    if seq == 0 { return .None }
+    let val = raw >> 12
+    .Some(Entry { tid, kind, seq, val })
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Request {
+    Start { tid: u8, n_threads: u8 },
+    Put { val: u32 },
+    Take,
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum MemOp {
+    Load(Word),
+    Store(Word, u32),
+    Cas(Word, u32, u32),
+    Add(Word, u32),
+    Save(Word),
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Reply {
+    Val(u32),
+    Ok,
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Answer {
+    Ready { k: u16, r: u32 },
+    Done,
+    DoneVal(u32),
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum StepOut {
+    Op(MemOp),
+    Ans(Answer),
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Phase {
+    Idle,
+    StartReadSaved,
+    StartScanLoad { idx: u16, saved_hint: u16, my_k: u16, my_pop_idx: u16, balance: u16, popped: u16 },
+    StartScanSave { idx: u16, saved_hint: u16, my_k: u16, my_pop_idx: u16, balance: u16, popped: u16 },
+    StartScanCasSaved { idx: u16, my_k: u16, my_pop_idx: u16, balance: u16, popped: u16 },
+    StartFindPut { idx: u16, my_k: u16, target_put: u16, puts_seen: u16 },
+    OpReadSaved { entry: Entry },
+    OpScanLoad { idx: u16, entry: Entry },
+    OpScanCas { idx: u16, entry: Entry },
+    OpHelpSave { idx: u16, entry: Entry },
+    OpHelpCasSaved { idx: u16, entry: Entry },
+    OpOwnSave { idx: u16, entry: Entry },
+    OpOwnCasSaved { idx: u16, entry: Entry },
+    TakeCount { idx: u16, my_idx: u16, balance: u16, popped: u16 },
+    TakeFindPut { idx: u16, my_idx: u16, target_put: u16, puts_seen: u16 },
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Machine {
+    pub tid: u8,
+    pub n_threads: u8,
+    pub seq: u16,
+    pub phase: Phase,
+}
+
+pub fn new() -> Machine {
+    Machine { tid: 0, n_threads: 1, seq: 0, phase: .Idle }
+}
+
+fn clamp_idx(v: u32) -> u16 {
+    let cap = log_cap().to_u32()
+    if v > cap { log_cap() } else { v.to_u16() }
+}
+
+fn finish_start_scan(mut m: Machine, my_k: u16, my_pop_idx: u16) -> StepOut {
+    m.seq = my_k
+    if my_pop_idx > 0 {
+        m.phase = .StartFindPut { idx: 0, my_k, target_put: my_pop_idx, puts_seen: 0 }
+        .Op(.Load(log_word(0)))
+    } else {
+        m.phase = .Idle
+        .Ans(.Ready { k: my_k, r: 0 })
+    }
+}
+
+fn finish_op_fallback(mut m: Machine, kind: EntryKind) -> StepOut {
+    m.phase = .Idle
+    match kind {
+        .Put => .Ans(.Done),
+        .Take => .Ans(.DoneVal(0)),
+    }
+}
+
+pub fn begin(mut m: Machine, req: Request) -> StepOut {
+    match req {
+        .Start { tid, n_threads } => {
+            m.tid = tid
+            m.n_threads = n_threads
+            m.seq = 0
+            m.phase = .StartReadSaved
+            .Op(.Load(saved_word()))
+        },
+        .Put { val } => {
+            let next_seq: u16 = if m.seq >= 511 { 1 } else { m.seq + 1 }
+            m.seq = next_seq
+            let entry = Entry { tid: m.tid, kind: .Put, seq: next_seq, val }
+            m.phase = .OpReadSaved { entry }
+            .Op(.Load(saved_word()))
+        },
+        .Take => {
+            let next_seq: u16 = if m.seq >= 511 { 1 } else { m.seq + 1 }
+            m.seq = next_seq
+            let entry = Entry { tid: m.tid, kind: .Take, seq: next_seq, val: 0 }
+            m.phase = .OpReadSaved { entry }
+            .Op(.Load(saved_word()))
+        },
+    }
+}
+
+pub fn resume(mut m: Machine, reply: Reply) -> StepOut {
+    let seen: u32 = match reply { .Val(v) => v, .Ok => 0 }
+    match m.phase {
+        .Idle => .Ans(.Done),
+        .StartReadSaved => {
+            let saved_hint = clamp_idx(seen)
+            m.phase = .StartScanLoad { idx: 0, saved_hint, my_k: 0, my_pop_idx: 0, balance: 0, popped: 0 }
+            .Op(.Load(log_word(0)))
+        },
+        .StartScanLoad { idx, saved_hint, my_k, my_pop_idx, balance, popped } => {
+            match decode_entry(seen) {
+                .None => finish_start_scan(mut m, my_k, my_pop_idx),
+                .Some(e) => {
+                    let next_bal = balance
+                    let next_pop = popped
+                    let next_k = my_k
+                    let next_my_pop = my_pop_idx
+                    match e.kind {
+                        .Put => {
+                            next_bal += 1
+                            if e.tid == m.tid {
+                                next_k += 1
+                                next_my_pop = 0
+                            }
+                        },
+                        .Take => {
+                            let popped_this: u16 = if next_bal > 0 {
+                                next_bal -= 1
+                                next_pop += 1
+                                next_pop
+                            } else {
+                                0
+                            }
+                            if e.tid == m.tid {
+                                next_k += 1
+                                next_my_pop = popped_this
+                            }
+                        },
+                    }
+                    if idx >= saved_hint {
+                        m.phase = .StartScanSave {
+                            idx, saved_hint, my_k: next_k, my_pop_idx: next_my_pop,
+                            balance: next_bal, popped: next_pop,
+                        }
+                        .Op(.Save(log_word(idx)))
+                    } else {
+                        let next_idx = idx + 1
+                        if next_idx >= log_cap() {
+                            finish_start_scan(mut m, next_k, next_my_pop)
+                        } else {
+                            m.phase = .StartScanLoad {
+                                idx: next_idx, saved_hint, my_k: next_k, my_pop_idx: next_my_pop,
+                                balance: next_bal, popped: next_pop,
+                            }
+                            .Op(.Load(log_word(next_idx)))
+                        }
+                    }
+                },
+            }
+        },
+        .StartScanSave { idx, saved_hint: _, my_k, my_pop_idx, balance, popped } => {
+            m.phase = .StartScanCasSaved { idx, my_k, my_pop_idx, balance, popped }
+            .Op(.Cas(saved_word(), idx.to_u32(), (idx + 1).to_u32()))
+        },
+        .StartScanCasSaved { idx, my_k, my_pop_idx, balance, popped } => {
+            let min_next = (idx + 1).to_u32()
+            let next_saved = if seen > min_next { clamp_idx(seen) } else { idx + 1 }
+            let next_idx = idx + 1
+            if next_idx >= log_cap() {
+                finish_start_scan(mut m, my_k, my_pop_idx)
+            } else {
+                m.phase = .StartScanLoad {
+                    idx: next_idx, saved_hint: next_saved, my_k, my_pop_idx, balance, popped,
+                }
+                .Op(.Load(log_word(next_idx)))
+            }
+        },
+        .StartFindPut { idx, my_k, target_put, puts_seen } => {
+            match decode_entry(seen) {
+                .None => {
+                    m.phase = .Idle
+                    .Ans(.Ready { k: my_k, r: 0 })
+                },
+                .Some(e) => {
+                    let next_puts = puts_seen
+                    if e.kind is .Put {
+                        next_puts += 1
+                        if next_puts == target_put {
+                            m.phase = .Idle
+                            return .Ans(.Ready { k: my_k, r: e.val })
+                        }
+                    }
+                    let next_idx = idx + 1
+                    if next_idx >= log_cap() {
+                        m.phase = .Idle
+                        .Ans(.Ready { k: my_k, r: 0 })
+                    } else {
+                        m.phase = .StartFindPut { idx: next_idx, my_k, target_put, puts_seen: next_puts }
+                        .Op(.Load(log_word(next_idx)))
+                    }
+                },
+            }
+        },
+        .OpReadSaved { entry } => {
+            let idx = clamp_idx(seen)
+            if idx >= log_cap() {
+                return finish_op_fallback(mut m, entry.kind)
+            }
+            m.phase = .OpScanLoad { idx, entry }
+            .Op(.Load(log_word(idx)))
+        },
+        .OpScanLoad { idx, entry } => {
+            if seen == 0 {
+                m.phase = .OpScanCas { idx, entry }
+                .Op(.Cas(log_word(idx), 0, encode_entry(entry)))
+            } else {
+                m.phase = .OpHelpSave { idx, entry }
+                .Op(.Save(log_word(idx)))
+            }
+        },
+        .OpScanCas { idx, entry } => {
+            if seen == 0 {
+                m.phase = .OpOwnSave { idx, entry }
+                .Op(.Save(log_word(idx)))
+            } else {
+                m.phase = .OpHelpSave { idx, entry }
+                .Op(.Save(log_word(idx)))
+            }
+        },
+        .OpHelpSave { idx, entry } => {
+            m.phase = .OpHelpCasSaved { idx, entry }
+            .Op(.Cas(saved_word(), idx.to_u32(), (idx + 1).to_u32()))
+        },
+        .OpHelpCasSaved { idx, entry } => {
+            let min_next = (idx + 1).to_u32()
+            let next_idx = if seen > min_next { clamp_idx(seen) } else { idx + 1 }
+            if next_idx >= log_cap() {
+                return finish_op_fallback(mut m, entry.kind)
+            }
+            m.phase = .OpScanLoad { idx: next_idx, entry }
+            .Op(.Load(log_word(next_idx)))
+        },
+        .OpOwnSave { idx, entry } => {
+            m.phase = .OpOwnCasSaved { idx, entry }
+            .Op(.Cas(saved_word(), idx.to_u32(), (idx + 1).to_u32()))
+        },
+        .OpOwnCasSaved { idx, entry } => {
+            match entry.kind {
+                .Put => {
+                    m.phase = .Idle
+                    .Ans(.Done)
+                },
+                .Take => {
+                    if idx == 0 {
+                        m.phase = .Idle
+                        .Ans(.DoneVal(0))
+                    } else {
+                        m.phase = .TakeCount { idx: 0, my_idx: idx, balance: 0, popped: 0 }
+                        .Op(.Load(log_word(0)))
+                    }
+                },
+            }
+        },
+        .TakeCount { idx, my_idx, balance, popped } => {
+            let next_bal = balance
+            let next_pop = popped
+            if decode_entry(seen) is .Some(e) {
+                match e.kind {
+                    .Put => { next_bal += 1 },
+                    .Take => {
+                        if next_bal > 0 {
+                            next_bal -= 1
+                            next_pop += 1
+                        }
+                    },
+                }
+            }
+            let next_idx = idx + 1
+            if next_idx >= my_idx {
+                if next_bal == 0 {
+                    m.phase = .Idle
+                    .Ans(.DoneVal(0))
+                } else {
+                    m.phase = .TakeFindPut { idx: 0, my_idx, target_put: next_pop + 1, puts_seen: 0 }
+                    .Op(.Load(log_word(0)))
+                }
+            } else {
+                m.phase = .TakeCount { idx: next_idx, my_idx, balance: next_bal, popped: next_pop }
+                .Op(.Load(log_word(next_idx)))
+            }
+        },
+        .TakeFindPut { idx, my_idx, target_put, puts_seen } => {
+            let next_puts = puts_seen
+            if decode_entry(seen) is .Some(e) && e.kind is .Put {
+                next_puts += 1
+                if next_puts == target_put {
+                    m.phase = .Idle
+                    return .Ans(.DoneVal(e.val))
+                }
+            }
+            let next_idx = idx + 1
+            if next_idx >= my_idx {
+                m.phase = .Idle
+                .Ans(.DoneVal(0))
+            } else {
+                m.phase = .TakeFindPut { idx: next_idx, my_idx, target_put, puts_seen: next_puts }
+                .Op(.Load(log_word(next_idx)))
+            }
+        },
+    }
+}
+
+fn parse_u32(s: str) -> u32 {
+    let n = std.num.parse_u64(s) catch {
+        Malformed { .. } => 0,
+        std.Overflow { .. } => 0,
+    }
+    n.to_u32()
+}
+
+pub fn parse_request(line: str) -> Option<Request> {
+    let trimmed = line.trim()
+    let parts = trimmed.split(" ")
+    if parts.is_empty() { return .None }
+    let head = parts[0]
+    if head == "start" && parts.len() >= 3 {
+        let tid = parse_u32(parts[1]).to_u8()
+        let n_threads = parse_u32(parts[2]).to_u8()
+        .Some(.Start { tid, n_threads })
+    } else if head == "put" && parts.len() >= 2 {
+        .Some(.Put { val: parse_u32(parts[1]) })
+    } else if head == "take" {
+        .Some(.Take)
+    } else {
+        .None
+    }
+}
+
+pub fn parse_reply(line: str) -> Reply {
+    let trimmed = line.trim()
+    if trimmed == "ok" { .Ok } else { .Val(parse_u32(trimmed)) }
+}
+
+pub fn format_out(out: StepOut) -> str {
+    match out {
+        .Op(.Load(w)) => "load ${w.addr.to_u64()}",
+        .Op(.Store(w, v)) => "store ${w.addr.to_u64()} ${v.to_u64()}",
+        .Op(.Cas(w, old, new)) => "cas ${w.addr.to_u64()} ${old.to_u64()} ${new.to_u64()}",
+        .Op(.Add(w, d)) => "add ${w.addr.to_u64()} ${d.to_u64()}",
+        .Op(.Save(w)) => "save ${w.addr.to_u64()}",
+        .Ans(.Ready { k, r }) => "ready ${k.to_u64()} ${r.to_u64()}",
+        .Ans(.Done) => "done",
+        .Ans(.DoneVal(v)) => "done ${v.to_u64()}",
+    }
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    let out = if m.phase is .Idle {
+        match parse_request(line) {
+            .Some(req) => begin(mut m, req),
+            .None => StepOut.Ans(.Done),
+        }
+    } else {
+        resume(mut m, parse_reply(line))
+    }
+    format_out(out)
+}

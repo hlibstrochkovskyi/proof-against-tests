@@ -1,0 +1,443 @@
+namespace solution
+
+@derive(Eq, Ord, Hash)
+pub struct Transfer {
+    pub id: str,
+    pub from: str,
+    pub to: str,
+    pub amount: u64,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+enum XferState {
+    Pending,
+    Debited,
+    Credited,
+    Finished,
+    Rejecting,
+    RejectedFinal,
+}
+
+@derive(Eq, Ord, Hash)
+struct AccountRecord {
+    balance: u64,
+    pending: Vec<str>,
+}
+
+@derive(Eq, Ord, Hash)
+enum StoreResp {
+    None,
+    Val { version: u64, value: str },
+    Ok,
+    Conflict,
+}
+
+@derive(Eq, Ord, Hash)
+pub enum Phase {
+    Idle,
+    GetXfer,
+    CreateXfer,
+    GetFromForDebit { xfer_ver: u64 },
+    RecheckXferForDebit { from_ver: u64, from_bal: u64, from_pending: Vec<str> },
+    CasFromDebit { xfer_ver: u64 },
+    CasXferDebited,
+    CasXferRejecting,
+    GetToForCredit { xfer_ver: u64 },
+    RecheckXferForCredit { to_ver: u64, to_bal: u64, to_pending: Vec<str> },
+    CasToCredit { xfer_ver: u64 },
+    CasXferCredited,
+    GetFromForClean { xfer_ver: u64 },
+    CasFromClean { xfer_ver: u64 },
+    GetToForClean { xfer_ver: u64 },
+    CasToClean { xfer_ver: u64 },
+    CasXferFinished,
+    GetFromForReject { xfer_ver: u64 },
+    CasFromReject { xfer_ver: u64 },
+    CasXferRejectedFinal,
+}
+
+@derive(Eq, Ord, Hash)
+pub struct Machine {
+    pub xfer: Transfer,
+    pub phase: Phase,
+}
+
+pub fn new() -> Machine {
+    Machine {
+        xfer: Transfer { id: "", from: "", to: "", amount: 0 },
+        phase: .Idle,
+    }
+}
+
+fn parse_xfer_state(s: str) -> XferState {
+    match s {
+        "P" => .Pending,
+        "D" => .Debited,
+        "C" => .Credited,
+        "F" => .Finished,
+        "R" => .Rejecting,
+        _ => .RejectedFinal,
+    }
+}
+
+fn parse_u64_total(s: str) -> u64 {
+    std.num.parse_u64(s) catch {
+        std.Malformed { .. } => 0,
+        std.Overflow { .. } => 0,
+    }
+}
+
+fn parse_account(s: str) -> AccountRecord {
+    let parts = s.split(" ")
+    let balance = if parts.len() > 0 { parse_u64_total(parts[0]) } else { 0 }
+    let pending: Vec<str> = []
+    for i in 1..parts.len() {
+        if !parts[i].is_empty() {
+            pending.push(parts[i].clone())
+        }
+    }
+    AccountRecord { balance, pending }
+}
+
+fn format_account(balance: u64, pending: [str]) -> str {
+    let out = "$balance"
+    for i in 0..pending.len() {
+        out.push(" ")
+        out.push(pending[i])
+    }
+    out
+}
+
+fn add_id(pending: [str], id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..pending.len() {
+        out.push(pending[i].clone())
+    }
+    out.push(id.clone())
+    out
+}
+
+fn remove_id(pending: [str], id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..pending.len() {
+        if pending[i] != id {
+            out.push(pending[i].clone())
+        }
+    }
+    out
+}
+
+fn contains_id(pending: [str], id: str) -> bool {
+    for i in 0..pending.len() {
+        if pending[i] == id { return true }
+    }
+    false
+}
+
+fn parse_begin(line: str) -> Transfer {
+    let parts = line.split(" ")
+    Transfer {
+        id: parts[1].clone(),
+        from: parts[2].clone(),
+        to: parts[3].clone(),
+        amount: parse_u64_total(parts[4]),
+    }
+}
+
+fn parse_resp(line: str) -> StoreResp {
+    if line == "none" { return .None }
+    if line == "ok" { return .Ok }
+    if line == "conflict" { return .Conflict }
+    let first_sp = line.find(" ") catch { NotFound { .. } => 0 }
+    let rest = line[first_sp + 1..line.len()]
+    let second_sp = rest.find(" ") catch { NotFound { .. } => 0 }
+    let ver = parse_u64_total(rest[0..second_sp])
+    let val = rest[second_sp + 1..rest.len()].clone()
+    .Val { version: ver, value: val }
+}
+
+fn dispatch_xfer(mut m: Machine, ver: u64, st: XferState) -> str {
+    match st {
+        .Pending => {
+            m.phase = .GetFromForDebit { xfer_ver: ver }
+            "get acct:${m.xfer.from}"
+        },
+        .Debited => {
+            m.phase = .GetToForCredit { xfer_ver: ver }
+            "get acct:${m.xfer.to}"
+        },
+        .Credited => {
+            m.phase = .GetFromForClean { xfer_ver: ver }
+            "get acct:${m.xfer.from}"
+        },
+        .Finished => {
+            m.phase = .Idle
+            "reply done"
+        },
+        .Rejecting => {
+            m.phase = .GetFromForReject { xfer_ver: ver }
+            "get acct:${m.xfer.from}"
+        },
+        .RejectedFinal => {
+            m.phase = .Idle
+            "reply rejected"
+        },
+    }
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    match m.phase {
+        .Idle => {
+            m.xfer = parse_begin(line)
+            m.phase = .GetXfer
+            "get xfer:${m.xfer.id}"
+        },
+        .GetXfer => {
+            match parse_resp(line) {
+                .None => {
+                    m.phase = .CreateXfer
+                    "cas xfer:${m.xfer.id} 0 P"
+                },
+                .Val { version, value } => dispatch_xfer(mut m, version, parse_xfer_state(value)),
+                _ => {
+                    m.phase = .GetXfer
+                    "get xfer:${m.xfer.id}"
+                },
+            }
+        },
+        .CreateXfer => {
+            m.phase = .GetXfer
+            "get xfer:${m.xfer.id}"
+        },
+        .GetFromForDebit { xfer_ver } => {
+            match parse_resp(line) {
+                .Val { version, value } => {
+                    let rec = parse_account(value)
+                    if contains_id(rec.pending.view_of(), m.xfer.id) {
+                        m.phase = .CasXferDebited
+                        "cas xfer:${m.xfer.id} ${xfer_ver} D"
+                    } else {
+                        m.phase = .RecheckXferForDebit {
+                            from_ver: version,
+                            from_bal: rec.balance,
+                            from_pending: rec.pending,
+                        }
+                        "get xfer:${m.xfer.id}"
+                    }
+                },
+                _ => {
+                    m.phase = .GetXfer
+                    "get xfer:${m.xfer.id}"
+                },
+            }
+        },
+        .RecheckXferForDebit { from_ver, from_bal, from_pending } => {
+            match parse_resp(line) {
+                .Val { version, value } => {
+                    let st = parse_xfer_state(value)
+                    match st {
+                        .Pending => {
+                            if from_bal >= m.xfer.amount {
+                                let new_pending = add_id(from_pending.view_of(), m.xfer.id)
+                                let new_val = format_account(from_bal - m.xfer.amount, new_pending.view_of())
+                                m.phase = .CasFromDebit { xfer_ver: version }
+                                "cas acct:${m.xfer.from} ${from_ver} ${new_val}"
+                            } else {
+                                m.phase = .CasXferRejecting
+                                "cas xfer:${m.xfer.id} ${version} R"
+                            }
+                        },
+                        _ => dispatch_xfer(mut m, version, st),
+                    }
+                },
+                _ => {
+                    m.phase = .GetXfer
+                    "get xfer:${m.xfer.id}"
+                },
+            }
+        },
+        .CasFromDebit { xfer_ver } => {
+            match parse_resp(line) {
+                .Ok => {
+                    m.phase = .CasXferDebited
+                    "cas xfer:${m.xfer.id} ${xfer_ver} D"
+                },
+                _ => {
+                    m.phase = .GetXfer
+                    "get xfer:${m.xfer.id}"
+                },
+            }
+        },
+        .CasXferDebited => {
+            m.phase = .GetXfer
+            "get xfer:${m.xfer.id}"
+        },
+        .CasXferRejecting => {
+            m.phase = .GetXfer
+            "get xfer:${m.xfer.id}"
+        },
+        .GetToForCredit { xfer_ver } => {
+            match parse_resp(line) {
+                .Val { version, value } => {
+                    let rec = parse_account(value)
+                    if contains_id(rec.pending.view_of(), m.xfer.id) {
+                        m.phase = .CasXferCredited
+                        "cas xfer:${m.xfer.id} ${xfer_ver} C"
+                    } else {
+                        m.phase = .RecheckXferForCredit {
+                            to_ver: version,
+                            to_bal: rec.balance,
+                            to_pending: rec.pending,
+                        }
+                        "get xfer:${m.xfer.id}"
+                    }
+                },
+                _ => {
+                    m.phase = .GetXfer
+                    "get xfer:${m.xfer.id}"
+                },
+            }
+        },
+        .RecheckXferForCredit { to_ver, to_bal, to_pending } => {
+            match parse_resp(line) {
+                .Val { version, value } => {
+                    let st = parse_xfer_state(value)
+                    match st {
+                        .Debited => {
+                            let new_pending = add_id(to_pending.view_of(), m.xfer.id)
+                            let new_val = format_account(to_bal + m.xfer.amount, new_pending.view_of())
+                            m.phase = .CasToCredit { xfer_ver: version }
+                            "cas acct:${m.xfer.to} ${to_ver} ${new_val}"
+                        },
+                        _ => dispatch_xfer(mut m, version, st),
+                    }
+                },
+                _ => {
+                    m.phase = .GetXfer
+                    "get xfer:${m.xfer.id}"
+                },
+            }
+        },
+        .CasToCredit { xfer_ver } => {
+            match parse_resp(line) {
+                .Ok => {
+                    m.phase = .CasXferCredited
+                    "cas xfer:${m.xfer.id} ${xfer_ver} C"
+                },
+                _ => {
+                    m.phase = .GetXfer
+                    "get xfer:${m.xfer.id}"
+                },
+            }
+        },
+        .CasXferCredited => {
+            m.phase = .GetXfer
+            "get xfer:${m.xfer.id}"
+        },
+        .GetFromForClean { xfer_ver } => {
+            match parse_resp(line) {
+                .Val { version, value } => {
+                    let rec = parse_account(value)
+                    if contains_id(rec.pending.view_of(), m.xfer.id) {
+                        let new_pending = remove_id(rec.pending.view_of(), m.xfer.id)
+                        let new_val = format_account(rec.balance, new_pending.view_of())
+                        m.phase = .CasFromClean { xfer_ver }
+                        "cas acct:${m.xfer.from} ${version} ${new_val}"
+                    } else {
+                        m.phase = .GetToForClean { xfer_ver }
+                        "get acct:${m.xfer.to}"
+                    }
+                },
+                _ => {
+                    m.phase = .GetXfer
+                    "get xfer:${m.xfer.id}"
+                },
+            }
+        },
+        .CasFromClean { xfer_ver } => {
+            match parse_resp(line) {
+                .Ok => {
+                    m.phase = .GetToForClean { xfer_ver }
+                    "get acct:${m.xfer.to}"
+                },
+                _ => {
+                    m.phase = .GetXfer
+                    "get xfer:${m.xfer.id}"
+                },
+            }
+        },
+        .GetToForClean { xfer_ver } => {
+            match parse_resp(line) {
+                .Val { version, value } => {
+                    let rec = parse_account(value)
+                    if contains_id(rec.pending.view_of(), m.xfer.id) {
+                        let new_pending = remove_id(rec.pending.view_of(), m.xfer.id)
+                        let new_val = format_account(rec.balance, new_pending.view_of())
+                        m.phase = .CasToClean { xfer_ver }
+                        "cas acct:${m.xfer.to} ${version} ${new_val}"
+                    } else {
+                        m.phase = .CasXferFinished
+                        "cas xfer:${m.xfer.id} ${xfer_ver} F"
+                    }
+                },
+                _ => {
+                    m.phase = .GetXfer
+                    "get xfer:${m.xfer.id}"
+                },
+            }
+        },
+        .CasToClean { xfer_ver } => {
+            match parse_resp(line) {
+                .Ok => {
+                    m.phase = .CasXferFinished
+                    "cas xfer:${m.xfer.id} ${xfer_ver} F"
+                },
+                _ => {
+                    m.phase = .GetXfer
+                    "get xfer:${m.xfer.id}"
+                },
+            }
+        },
+        .CasXferFinished => {
+            m.phase = .GetXfer
+            "get xfer:${m.xfer.id}"
+        },
+        .GetFromForReject { xfer_ver } => {
+            match parse_resp(line) {
+                .Val { version, value } => {
+                    let rec = parse_account(value)
+                    if contains_id(rec.pending.view_of(), m.xfer.id) {
+                        let new_pending = remove_id(rec.pending.view_of(), m.xfer.id)
+                        let new_val = format_account(rec.balance + m.xfer.amount, new_pending.view_of())
+                        m.phase = .CasFromReject { xfer_ver }
+                        "cas acct:${m.xfer.from} ${version} ${new_val}"
+                    } else {
+                        let new_val = format_account(rec.balance, rec.pending.view_of())
+                        m.phase = .CasFromReject { xfer_ver }
+                        "cas acct:${m.xfer.from} ${version} ${new_val}"
+                    }
+                },
+                _ => {
+                    m.phase = .GetXfer
+                    "get xfer:${m.xfer.id}"
+                },
+            }
+        },
+        .CasFromReject { xfer_ver } => {
+            match parse_resp(line) {
+                .Ok => {
+                    m.phase = .CasXferRejectedFinal
+                    "cas xfer:${m.xfer.id} ${xfer_ver} RF"
+                },
+                _ => {
+                    m.phase = .GetXfer
+                    "get xfer:${m.xfer.id}"
+                },
+            }
+        },
+        .CasXferRejectedFinal => {
+            m.phase = .GetXfer
+            "get xfer:${m.xfer.id}"
+        },
+    }
+}

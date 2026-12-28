@@ -1,0 +1,516 @@
+namespace solution
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Side { Buy, Sell }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Kind { Gtc, Ioc, Fok, Post }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum RejectReason { Duplicate, Unknown, Cross }
+
+@derive(Eq, Ord, Hash)
+pub enum Request {
+    New { id: str, owner: str, side: Side, price: u64, qty: u64, kind: Kind, peak: u64 },
+    Cancel { id: str, owner: str },
+    Amend { id: str, owner: str, price: u64, qty: u64 },
+    Depth { side: Side, n: u64 },
+}
+
+@derive(Eq, Ord, Hash)
+pub enum Event {
+    Trade { resting_id: str, incoming_id: str, price: u64, qty: u64 },
+    Rest { id: str, qty: u64 },
+    Cancelled { id: str, qty: u64 },
+    Killed { id: str, qty: u64 },
+    Reject { id: str, reason: RejectReason },
+    Level { price: u64, qty: u64 },
+}
+
+@derive(Eq, Ord, Hash)
+pub struct RestingOrder {
+    pub id: str,
+    pub owner: str,
+    pub side: Side,
+    pub price: u64,
+    pub visible: u64,
+    pub hidden: u64,
+    pub peak: u64,
+}
+
+@derive(Eq, Ord, Hash)
+pub struct PriceLevel {
+    pub price: u64,
+    pub orders: Vec<RestingOrder>,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct OrderLoc {
+    pub side: Side,
+    pub price: u64,
+}
+
+pub struct Machine {
+    pub bids: Vec<PriceLevel>,
+    pub asks: Vec<PriceLevel>,
+    pub seen_ids: Set<str>,
+    pub order_loc: Map<str, OrderLoc>,
+}
+
+pub fn new() -> Machine {
+    Machine {
+        bids: [],
+        asks: [],
+        seen_ids: Set.new(),
+        order_loc: Map.new(),
+    }
+}
+
+fn parse_u64_safe(s: str) -> u64 {
+    std.num.parse_u64(s) catch {
+        std.Malformed { .. } => 0,
+        std.Overflow { .. } => 0,
+    }
+}
+
+fn parse_side(s: str) -> Side {
+    if s == "buy" { .Buy } else { .Sell }
+}
+
+fn parse_kind(s: str) -> Kind {
+    if s == "gtc" {
+        .Gtc
+    } else if s == "ioc" {
+        .Ioc
+    } else if s == "fok" {
+        .Fok
+    } else {
+        .Post
+    }
+}
+
+pub fn parse_request(line: str) -> Request {
+    let parts = line.split(" ")
+    let tag = parts[0]
+    if tag == "new" {
+        .New {
+            id: parts[1].clone(),
+            owner: parts[2].clone(),
+            side: parse_side(parts[3]),
+            price: parse_u64_safe(parts[4]),
+            qty: parse_u64_safe(parts[5]),
+            kind: parse_kind(parts[6]),
+            peak: parse_u64_safe(parts[7]),
+        }
+    } else if tag == "cancel" {
+        .Cancel {
+            id: parts[1].clone(),
+            owner: parts[2].clone(),
+        }
+    } else if tag == "amend" {
+        .Amend {
+            id: parts[1].clone(),
+            owner: parts[2].clone(),
+            price: parse_u64_safe(parts[3]),
+            qty: parse_u64_safe(parts[4]),
+        }
+    } else {
+        .Depth {
+            side: parse_side(parts[1]),
+            n: parse_u64_safe(parts[2]),
+        }
+    }
+}
+
+fn reason_str(r: RejectReason) -> str {
+    match r {
+        .Duplicate => "duplicate",
+        .Unknown => "unknown",
+        .Cross => "cross",
+    }
+}
+
+pub fn format_event(ev: Event) -> str {
+    match ev {
+        .Trade { resting_id, incoming_id, price, qty } => "trade $resting_id $incoming_id $price $qty",
+        .Rest { id, qty } => "rest $id $qty",
+        .Cancelled { id, qty } => "cancelled $id $qty",
+        .Killed { id, qty } => "killed $id $qty",
+        .Reject { id, reason } => "reject $id ${reason_str(reason)}",
+        .Level { price, qty } => "level $price $qty",
+    }
+}
+
+pub fn format_events(events: Vec<Event>) -> str {
+    if events.is_empty() { return "-" }
+    let out = ""
+    for i in 0..events.len() {
+        if i > 0 { out.push(";") }
+        out.push(format_event(events[i].clone()))
+    }
+    out
+}
+
+fn crosses(incoming_side: Side, incoming_price: u64, resting_price: u64) -> bool {
+    match incoming_side {
+        .Buy => resting_price <= incoming_price,
+        .Sell => resting_price >= incoming_price,
+    }
+}
+
+fn find_level_pos(levels: Vec<PriceLevel>, side: Side, price: u64) -> (bool, u64) {
+    let lo: u64 = 0
+    let hi: u64 = levels.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let p = levels[mid].price
+        if p == price { return (true, mid) }
+        let go_right = match side {
+            .Buy => p > price,
+            .Sell => p < price,
+        }
+        if go_right { lo = mid + 1 } else { hi = mid }
+    }
+    (false, lo)
+}
+
+fn split_resting(qty: u64, peak: u64) -> (u64, u64) {
+    if peak == 0 || peak >= qty {
+        (qty, 0)
+    } else {
+        (peak, qty - peak)
+    }
+}
+
+fn insert_level(mut levels: Vec<PriceLevel>, idx: u64, move lvl: PriceLevel) {
+    levels.push(move lvl)
+    let i = levels.len() - 1
+    while i > idx {
+        levels.swap(i - 1, i)
+        i -= 1
+    }
+}
+
+fn insert_resting(mut m: Machine, move order: RestingOrder) {
+    let side = order.side
+    let price = order.price
+    let id = order.id.clone()
+    let _ = m.order_loc.insert(move id, OrderLoc { side, price })
+    match side {
+        .Buy => {
+            let (found, idx) = find_level_pos(m.bids, .Buy, price)
+            if found {
+                m.bids[idx].orders.push(move order)
+            } else {
+                let orders: Vec<RestingOrder> = []
+                orders.push(move order)
+                insert_level(mut m.bids, idx, PriceLevel { price, orders })
+            }
+        },
+        .Sell => {
+            let (found, idx) = find_level_pos(m.asks, .Sell, price)
+            if found {
+                m.asks[idx].orders.push(move order)
+            } else {
+                let orders: Vec<RestingOrder> = []
+                orders.push(move order)
+                insert_level(mut m.asks, idx, PriceLevel { price, orders })
+            }
+        },
+    }
+}
+
+fn has_crossing_order(levels: Vec<PriceLevel>, incoming_side: Side, incoming_price: u64) -> bool {
+    if levels.is_empty() { return false }
+    crosses(incoming_side, incoming_price, levels[0].price)
+}
+
+fn available_other_qty(levels: Vec<PriceLevel>, incoming_side: Side, incoming_price: u64, incoming_owner: str, need: u64) -> u64 {
+    let total: u64 = 0
+    for i in 0..levels.len() {
+        let lvl = levels[i]
+        if !crosses(incoming_side, incoming_price, lvl.price) { break }
+        for j in 0..lvl.orders.len() {
+            let o = lvl.orders[j]
+            if o.owner != incoming_owner {
+                total += o.visible + o.hidden
+                if total >= need { return total }
+            }
+        }
+    }
+    total
+}
+
+fn match_against_levels(
+    mut levels: Vec<PriceLevel>,
+    mut order_loc: Map<str, OrderLoc>,
+    incoming_id: str,
+    incoming_owner: str,
+    incoming_side: Side,
+    incoming_price: u64,
+    initial_qty: u64,
+    mut events: Vec<Event>,
+) -> u64 {
+    let rem = initial_qty
+    while rem > 0 && !levels.is_empty() {
+        if !crosses(incoming_side, incoming_price, levels[0].price) { break }
+        let lvl_price = levels[0].price
+        if levels[0].orders.is_empty() {
+            let _ = levels.try_remove(0)
+            continue
+        }
+        let first_owner = levels[0].orders[0].owner.clone()
+        if first_owner == incoming_owner {
+            if levels[0].orders.try_remove(0) is .Some(cancelled) {
+                let _ = order_loc.remove(cancelled.id)
+                let full_qty = cancelled.visible + cancelled.hidden
+                events.push(.Cancelled { id: cancelled.id, qty: full_qty })
+            }
+            if levels[0].orders.is_empty() {
+                let _ = levels.try_remove(0)
+            }
+            continue
+        }
+        let vis = levels[0].orders[0].visible
+        let fill = if rem < vis { rem } else { vis }
+        let resting_id = levels[0].orders[0].id.clone()
+        events.push(.Trade {
+            resting_id,
+            incoming_id: incoming_id.clone(),
+            price: lvl_price,
+            qty: fill,
+        })
+        rem -= fill
+        levels[0].orders[0].visible -= fill
+        if levels[0].orders[0].visible == 0 {
+            if levels[0].orders[0].hidden > 0 {
+                if levels[0].orders.try_remove(0) is .Some(replenished) {
+                    let next_vis = if replenished.peak < replenished.hidden {
+                        replenished.peak
+                    } else {
+                        replenished.hidden
+                    }
+                    replenished.visible = next_vis
+                    replenished.hidden -= next_vis
+                    levels[0].orders.push(move replenished)
+                }
+            } else {
+                if levels[0].orders.try_remove(0) is .Some(filled) {
+                    let _ = order_loc.remove(filled.id)
+                }
+                if levels[0].orders.is_empty() {
+                    let _ = levels.try_remove(0)
+                }
+            }
+        }
+    }
+    rem
+}
+
+fn process_incoming(
+    mut m: Machine,
+    id: str,
+    owner: str,
+    side: Side,
+    price: u64,
+    qty: u64,
+    kind: Kind,
+    peak: u64,
+    mut events: Vec<Event>,
+) {
+    match kind {
+        .Post => {
+            let crossed = match side {
+                .Buy => has_crossing_order(m.asks, .Buy, price),
+                .Sell => has_crossing_order(m.bids, .Sell, price),
+            }
+            if crossed {
+                events.push(.Reject { id: id.clone(), reason: .Cross })
+                return
+            }
+            let (visible, hidden) = split_resting(qty, peak)
+            insert_resting(mut m, RestingOrder {
+                id: id.clone(),
+                owner: owner.clone(),
+                side,
+                price,
+                visible,
+                hidden,
+                peak,
+            })
+            events.push(.Rest { id: id.clone(), qty })
+        },
+        .Fok => {
+            let avail = match side {
+                .Buy => available_other_qty(m.asks, .Buy, price, owner, qty),
+                .Sell => available_other_qty(m.bids, .Sell, price, owner, qty),
+            }
+            if avail < qty {
+                events.push(.Killed { id: id.clone(), qty })
+                return
+            }
+            let _ = match side {
+                .Buy => match_against_levels(mut m.asks, mut m.order_loc, id, owner, .Buy, price, qty, mut events),
+                .Sell => match_against_levels(mut m.bids, mut m.order_loc, id, owner, .Sell, price, qty, mut events),
+            }
+        },
+        .Ioc => {
+            let rem = match side {
+                .Buy => match_against_levels(mut m.asks, mut m.order_loc, id, owner, .Buy, price, qty, mut events),
+                .Sell => match_against_levels(mut m.bids, mut m.order_loc, id, owner, .Sell, price, qty, mut events),
+            }
+            if rem > 0 {
+                events.push(.Killed { id: id.clone(), qty: rem })
+            }
+        },
+        .Gtc => {
+            let rem = match side {
+                .Buy => match_against_levels(mut m.asks, mut m.order_loc, id, owner, .Buy, price, qty, mut events),
+                .Sell => match_against_levels(mut m.bids, mut m.order_loc, id, owner, .Sell, price, qty, mut events),
+            }
+            if rem > 0 {
+                let (visible, hidden) = split_resting(rem, peak)
+                insert_resting(mut m, RestingOrder {
+                    id: id.clone(),
+                    owner: owner.clone(),
+                    side,
+                    price,
+                    visible,
+                    hidden,
+                    peak,
+                })
+                events.push(.Rest { id: id.clone(), qty: rem })
+            }
+        },
+    }
+}
+
+fn remove_order_from_levels(mut levels: Vec<PriceLevel>, side: Side, price: u64, id: str, owner: str) -> Option<RestingOrder> {
+    let (found, lvl_idx) = find_level_pos(levels, side, price)
+    if !found { return .None }
+    let n = levels[lvl_idx].orders.len()
+    for i in 0..n {
+        if levels[lvl_idx].orders[i].id == id {
+            if levels[lvl_idx].orders[i].owner != owner { return .None }
+            let removed = levels[lvl_idx].orders.try_remove(i)
+            if levels[lvl_idx].orders.is_empty() {
+                let _ = levels.try_remove(lvl_idx)
+            }
+            return removed
+        }
+    }
+    .None
+}
+
+fn amend_in_place_levels(mut levels: Vec<PriceLevel>, side: Side, price: u64, id: str, owner: str, new_qty: u64) -> u8 {
+    let (found, lvl_idx) = find_level_pos(levels, side, price)
+    if !found { return 0 }
+    let n = levels[lvl_idx].orders.len()
+    for i in 0..n {
+        if levels[lvl_idx].orders[i].id == id {
+            if levels[lvl_idx].orders[i].owner != owner { return 0 }
+            let cur_qty = levels[lvl_idx].orders[i].visible + levels[lvl_idx].orders[i].hidden
+            if new_qty <= cur_qty {
+                let drop = cur_qty - new_qty
+                if drop <= levels[lvl_idx].orders[i].hidden {
+                    levels[lvl_idx].orders[i].hidden -= drop
+                } else {
+                    let rem_drop = drop - levels[lvl_idx].orders[i].hidden
+                    levels[lvl_idx].orders[i].hidden = 0
+                    levels[lvl_idx].orders[i].visible -= rem_drop
+                }
+                return 1
+            }
+            return 2
+        }
+    }
+    0
+}
+
+pub fn handle(mut m: Machine, req: Request) -> Vec<Event> {
+    let events: Vec<Event> = []
+    match req {
+        .New { id, owner, side, price, qty, kind, peak } => {
+            if m.seen_ids.contains(id) {
+                events.push(.Reject { id: id.clone(), reason: .Duplicate })
+                return events
+            }
+            let _ = m.seen_ids.insert(id.clone())
+            process_incoming(mut m, id, owner, side, price, qty, kind, peak, mut events)
+        },
+        .Cancel { id, owner } => {
+            let .Some(loc) = m.order_loc.lookup(id) else {
+                events.push(.Reject { id: id.clone(), reason: .Unknown })
+                return events
+            }
+            let removed = match loc.side {
+                .Buy => remove_order_from_levels(mut m.bids, .Buy, loc.price, id, owner),
+                .Sell => remove_order_from_levels(mut m.asks, .Sell, loc.price, id, owner),
+            }
+            match removed {
+                .Some(ord) => {
+                    let _ = m.order_loc.remove(ord.id)
+                    events.push(.Cancelled { id: ord.id, qty: ord.visible + ord.hidden })
+                },
+                .None => {
+                    events.push(.Reject { id: id.clone(), reason: .Unknown })
+                },
+            }
+        },
+        .Amend { id, owner, price, qty } => {
+            let .Some(loc) = m.order_loc.lookup(id) else {
+                events.push(.Reject { id: id.clone(), reason: .Unknown })
+                return events
+            }
+            if loc.price == price {
+                let res = match loc.side {
+                    .Buy => amend_in_place_levels(mut m.bids, .Buy, loc.price, id, owner, qty),
+                    .Sell => amend_in_place_levels(mut m.asks, .Sell, loc.price, id, owner, qty),
+                }
+                if res == 0 {
+                    events.push(.Reject { id: id.clone(), reason: .Unknown })
+                    return events
+                }
+                if res == 1 {
+                    events.push(.Rest { id: id.clone(), qty })
+                    return events
+                }
+            }
+            let removed = match loc.side {
+                .Buy => remove_order_from_levels(mut m.bids, .Buy, loc.price, id, owner),
+                .Sell => remove_order_from_levels(mut m.asks, .Sell, loc.price, id, owner),
+            }
+            match removed {
+                .Some(ord) => {
+                    let _ = m.order_loc.remove(ord.id)
+                    process_incoming(mut m, ord.id, ord.owner, ord.side, price, qty, .Gtc, ord.peak, mut events)
+                },
+                .None => {
+                    events.push(.Reject { id: id.clone(), reason: .Unknown })
+                },
+            }
+        },
+        .Depth { side, n } => {
+            let levels = match side {
+                .Buy => m.bids,
+                .Sell => m.asks,
+            }
+            let count = if n < levels.len() { n } else { levels.len() }
+            for i in 0..count {
+                let lvl = levels[i]
+                let vis_sum: u64 = 0
+                for j in 0..lvl.orders.len() {
+                    vis_sum += lvl.orders[j].visible
+                }
+                events.push(.Level { price: lvl.price, qty: vis_sum })
+            }
+        },
+    }
+    events
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    let req = parse_request(line)
+    let events = handle(mut m, req)
+    format_events(events)
+}

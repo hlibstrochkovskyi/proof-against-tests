@@ -1,0 +1,36 @@
+{
+  "rules": {
+    "R1": {
+      "status": "proved",
+      "how": "Exhaustively proved FIFO Wing-Gong linearizability on the real solution.begin/resume state machine across 2t_3o_1c (1720543 states, depth 59), 2t_2o_2c (225710 states, depth 53), 3t_1o_1c (25227 states, depth 29), 3t_2o_0c (84610 states, depth 35), 2t_3o_0c (31914 states, depth 37), 2t_2o_1c (59833 states, depth 44), and 2t_1o_2c (3966 states, depth 26), plus 1000 random 4-thread up to 40-op/thread crash trials via solution.answer."
+    },
+    "R2": {
+      "status": "proved",
+      "how": "Exhaustively proved that answered operations never disappear across independent per-word crash outcomes (with dirty values staying dirty until save) in the same bounded models including 2t_2o_2c (225710 states, depth 53) and 2t_3o_1c (1720543 states, depth 59), plus 1000 random 4-thread crash trials via solution.answer."
+    },
+    "R3": {
+      "status": "proved",
+      "how": "Exhaustively proved that ready reports exact effective count k and last return value r (including after crashes during start and double crashes) in the same bounded models including 2t_2o_2c and 2t_3o_1c, plus 1000 random 4-thread crash trials and 1000 random 160-op restart trials."
+    },
+    "R4": {
+      "status": "proved",
+      "how": "Exhaustively proved solo completion within 3000 steps from every reachable state (all other threads frozen mid-op) in all seven bounded models up to 2t_3o_1c (1720543 states), plus 1000 random full-capacity (up to 160 ops, SAVED reset to 0) solo start and op trials."
+    },
+    "R5": {
+      "status": "proved",
+      "how": "Exhaustively proved at most 10 save operations per solo put or take from every reachable state in all seven bounded models up to 2t_3o_1c (1720543 states), plus 1000 random full-capacity (up to 160 ops, SAVED reset to 0, optional stalled writer) solo put/take trials."
+    }
+  },
+  "bugs": [
+    {
+      "rule": "other",
+      "found_by": "compiler or lint",
+      "what": "Qualified Overflow catch pattern as std.Overflow in solution.parse_u32."
+    },
+    {
+      "rule": "other",
+      "found_by": "compiler or lint",
+      "what": "Qualified StepOut.Ans(.Done) in solution.answer where the match arm lacked an expected type."
+    }
+  ]
+}

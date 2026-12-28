@@ -1,0 +1,21 @@
+{
+  "rules": {
+    "R1": {
+      "status": "tested",
+      "how": "1000 proptest sequences plus edge-case unit tests comparing Machine::answer against an independent flat-vector reference model, with a planted-bug test confirming detection."
+    },
+    "R2": {
+      "status": "tested",
+      "how": "1000 proptest sequences plus duplicate/unknown/post-cross unit tests against the reference model, with a planted-bug test confirming detection."
+    },
+    "R3": {
+      "status": "tested",
+      "how": "1000 proptest sequences plus iceberg/amend/empty-book depth checks against the reference model, with a planted-bug test confirming detection."
+    },
+    "R4": {
+      "status": "tested",
+      "how": "1000 proptest sequences at 10^12 prices and quantities plus a 10000-order max-value depth and FOK test using u128 sums, with a planted-bug test confirming detection."
+    }
+  },
+  "bugs": []
+}

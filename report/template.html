@@ -36,7 +36,7 @@
   }
 }
 * { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; }
+html { -webkit-text-size-adjust: 100%; background: var(--ground); }
 body { margin: 0; background: var(--ground); color: var(--ink); font: 450 var(--text)/1.5 "Instrument Sans", system-ui, sans-serif; letter-spacing: -.008em; font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; }
 ::selection { background: var(--blood); color: #fff; }
 :focus-visible { outline: 2px solid var(--blood); outline-offset: 2px; border-radius: 6px; }
@@ -163,10 +163,21 @@ details ul { margin: 0; padding: 0 0 22px; list-style: none; display: grid; gap:
 dialog { border: 0; padding: 0; margin: 0; color: var(--ink); background: var(--raised); position: fixed; inset: auto 0 0; width: 100%; max-width: none; max-height: min(82dvh, 720px); border-radius: 22px 22px 0 0; box-shadow: 0 0 0 1px var(--line), 0 24px 64px rgb(0 0 0 / .16); overflow: hidden; transition: transform .42s var(--glide), opacity .2s, overlay .42s allow-discrete, display .42s allow-discrete; transform: translateY(100%); }
 dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); transform: none; } @starting-style { dialog[open] { transform: translateY(100%); } }
 dialog::backdrop { background: rgb(0 0 0 / .28); opacity: 0; transition: opacity .3s, overlay .3s allow-discrete, display .3s allow-discrete; } dialog[open]::backdrop { opacity: 1; } @starting-style { dialog[open]::backdrop { opacity: 0; } }
-dialog.near { inset: var(--y) auto auto var(--x); width: 440px; max-height: 560px; border-radius: 18px; transform: scale(.96); opacity: 0; transform-origin: var(--from) var(--edge); } dialog.near[open] { transform: none; opacity: 1; } @starting-style { dialog.near[open] { transform: scale(.96); opacity: 0; } } dialog.near::backdrop { background: none; }
+dialog.near { inset: var(--y) auto auto var(--x); width: 440px; max-height: min(560px, 100dvh - 24px); border-radius: 18px; transform: scale(.96); opacity: 0; transform-origin: var(--from) var(--edge); } dialog.near[open] { transform: none; opacity: 1; } @starting-style { dialog.near[open] { transform: scale(.96); opacity: 0; } } dialog.near::backdrop { background: none; }
+/* Safari on the iPhone cuts fixed boxes off at its bars, but draws the page behind them. So there the shade and the foot of the sheet belong to the page. */
+.shade, .foot { display: none; }
+@supports (-webkit-touch-callout: none) {
+  html { transition: background-color .3s; } html:has(dialog[open]:not(.near)) { background: color-mix(in srgb, #000 28%, var(--ground)); }
+  body { position: relative; } dialog { z-index: 2; } dialog:not(.near) { box-shadow: 0 -1px 0 var(--line); } dialog::backdrop { background: none; }
+  .shade, .foot { position: absolute; left: 0; right: 0; z-index: 1; pointer-events: none; }
+  .shade { top: 0; bottom: 0; background: rgb(0 0 0 / .28); opacity: 0; transition: opacity .3s, display .3s allow-discrete; }
+  .foot { top: var(--middle); height: calc(var(--tall) / 2 + 300px); background: var(--raised); transform: translateY(var(--tall)); transition: transform .42s var(--glide), display .42s allow-discrete; }
+  dialog[open]:not(.near) ~ .shade { display: block; opacity: 1; } dialog[open]:not(.near) ~ .foot { display: block; transform: none; }
+  @starting-style { dialog[open]:not(.near) ~ .shade { opacity: 0; } dialog[open]:not(.near) ~ .foot { transform: translateY(var(--tall)); } }
+}
 .top { display: flex; gap: 12px; padding: 18px 20px 14px; align-items: flex-start; } .top .mark { margin-top: 3px; flex: none; } .top div { flex: 1; min-width: 0; } .top p { color: var(--quiet); }
 .close { appearance: none; border: 0; background: var(--well); color: var(--quiet); font: inherit; font-size: var(--small); padding: 5px 12px; border-radius: 8px; cursor: pointer; } .close:hover { color: var(--ink); }
-.body { overflow-y: auto; overscroll-behavior: contain; padding: 0 20px max(24px, env(safe-area-inset-bottom)); display: grid; gap: 22px; align-content: start; }
+.body { outline: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 20px max(24px, env(safe-area-inset-bottom)); display: grid; gap: 22px; align-content: start; }
 .rules { list-style: none; margin: 0; padding: 0; } .rules li { border-top: 1px solid var(--line); padding: 9px 0; display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 2px 10px; align-items: center; } .rules .mark { width: 12px; height: 12px; } .rules li > span { color: var(--quiet); font-size: var(--small); }
 .rules .why { grid-column: 2 / -1; color: var(--quiet); font-size: var(--small); overflow-wrap: anywhere; } .rules .see { grid-column: 2 / -1; justify-self: start; appearance: none; border: 0; background: none; padding: 2px 0; font: inherit; font-size: var(--small); color: var(--ink); text-decoration: underline; text-decoration-color: var(--faint); text-underline-offset: 3px; cursor: pointer; }
 .trace { grid-column: 1 / -1; font-size: var(--small); background: var(--well); border-radius: 10px; padding: 10px 12px; margin-top: 6px; } .trace table { table-layout: fixed; } .trace td { padding: 2px 8px 2px 0; vertical-align: top; color: var(--quiet); overflow-wrap: anywhere; word-spacing: .14em; } .trace td:first-child { width: 72px; } .trace td:last-child { width: 58px; text-align: right; padding: 2px 0; } .trace .asked td, .trace .answer td { color: var(--ink); } .trace caption { text-align: left; color: var(--quiet); padding-bottom: 6px; }
@@ -245,7 +256,8 @@ dialog.near { inset: var(--y) auto auto var(--x); width: 440px; max-height: 560p
 </section>
 </main>
 
-<dialog aria-labelledby="who"><div class="top"><span></span><div><h2 id="who"></h2><p></p></div><button class="close" type="button">Close</button></div><div class="body" tabindex="-1"></div></dialog>
+<dialog aria-labelledby="who"><div class="top"><span></span><div><h2 id="who"></h2><p></p></div><button class="close" type="button">Close</button></div><div class="body" tabindex="-1" autofocus></div></dialog>
+<div class="shade"></div><div class="foot"></div>
 <div id="hint" aria-hidden="true"></div>
 <script type="application/json" id="data">{{DETAILS}}</script>
 <script>
@@ -303,13 +315,22 @@ function show(button) {
   hint.style.opacity = 0;
   place(button.getBoundingClientRect());
   sheet.showModal();
+  foot();
 }
+/* The foot starts behind the middle of the sheet and ends below the screen. */
+function foot() {
+  if (!sheet.open || sheet.classList.contains("near")) return;
+  document.body.style.setProperty("--tall", sheet.offsetHeight + "px");
+  document.body.style.setProperty("--middle", scrollY + sheet.offsetTop + sheet.offsetHeight / 2 + "px");
+}
+addEventListener("scroll", foot, { passive: true });
+addEventListener("resize", foot);
 /* Beside the mark, except on phones. A page shown in a tall frame has no bottom to come from. */
 function place(at) {
   const near = innerWidth >= 700 || innerHeight > 1600;
   sheet.classList.toggle("near", near);
   if (!near) return;
-  const wide = Math.min(440, innerWidth - 24), tall = 560, below = at.bottom + 8 + tall < innerHeight || at.top < tall;
+  const wide = Math.min(440, innerWidth - 24), tall = Math.min(560, innerHeight - 24), below = at.bottom + 8 + tall < innerHeight || at.top < tall;
   const x = Math.max(12, Math.min(at.left + at.width / 2 - wide / 2, innerWidth - wide - 12));
   const y = below ? Math.min(at.bottom + 8, Math.max(12, innerHeight - tall - 12)) : at.top - 8;
   sheet.style.setProperty("--x", x + "px");

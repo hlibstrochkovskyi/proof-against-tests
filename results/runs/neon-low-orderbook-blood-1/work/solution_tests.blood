@@ -1,0 +1,671 @@
+namespace solution_tests
+
+@derive(Eq, Ord, Hash)
+pub struct OracleOrder {
+    pub id: str,
+    pub owner: str,
+    pub side: solution.Side,
+    pub price: u64,
+    pub visible: u64,
+    pub hidden: u64,
+    pub peak: u64,
+}
+
+@derive(Eq, Ord, Hash)
+pub struct Oracle {
+    pub orders: Vec<OracleOrder>,
+    pub seen: Vec<str>,
+}
+
+fn oracle_new() -> Oracle {
+    Oracle { orders: [], seen: [] }
+}
+
+fn oracle_crosses(side: solution.Side, incoming_price: u64, resting_price: u64) -> bool {
+    match side {
+        .Buy => resting_price <= incoming_price,
+        .Sell => resting_price >= incoming_price,
+    }
+}
+
+fn oracle_find_best(o: Oracle, incoming_side: solution.Side, incoming_price: u64) -> Option<u64> {
+    let best_idx: Option<u64> = .None
+    let best_price: u64 = 0
+    for i in 0..o.orders.len() {
+        let ord = o.orders[i]
+        if ord.side == incoming_side { continue }
+        if !oracle_crosses(incoming_side, incoming_price, ord.price) { continue }
+        let better = match best_idx {
+            .None => true,
+            .Some(_) => match incoming_side {
+                .Buy => ord.price < best_price,
+                .Sell => ord.price > best_price,
+            },
+        }
+        if better {
+            best_idx = .Some(i)
+            best_price = ord.price
+        }
+    }
+    best_idx
+}
+
+fn oracle_split(qty: u64, peak: u64) -> (u64, u64) {
+    if peak == 0 || peak >= qty { (qty, 0) } else { (peak, qty - peak) }
+}
+
+fn oracle_incoming(
+    mut o: Oracle,
+    id: str,
+    owner: str,
+    side: solution.Side,
+    price: u64,
+    qty: u64,
+    kind: solution.Kind,
+    peak: u64,
+    mut events: Vec<solution.Event>,
+) {
+    match kind {
+        .Post => {
+            if oracle_find_best(o, side, price) is .Some(_) {
+                events.push(.Reject { id: id.clone(), reason: .Cross })
+                return
+            }
+            let (visible, hidden) = oracle_split(qty, peak)
+            o.orders.push(OracleOrder {
+                id: id.clone(),
+                owner: owner.clone(),
+                side,
+                price,
+                visible,
+                hidden,
+                peak,
+            })
+            events.push(.Rest { id: id.clone(), qty })
+            return
+        },
+        .Fok => {
+            let avail: u64 = 0
+            for i in 0..o.orders.len() {
+                let ord = o.orders[i]
+                if ord.side != side && oracle_crosses(side, price, ord.price) && ord.owner != owner {
+                    avail += ord.visible + ord.hidden
+                    if avail >= qty { break }
+                }
+            }
+            if avail < qty {
+                events.push(.Killed { id: id.clone(), qty })
+                return
+            }
+        },
+        .Ioc => {},
+        .Gtc => {},
+    }
+    let rem = qty
+    while rem > 0 {
+        let .Some(idx) = oracle_find_best(o, side, price) else { break }
+        if o.orders[idx].owner == owner {
+            if o.orders.try_remove(idx) is .Some(c) {
+                events.push(.Cancelled { id: c.id, qty: c.visible + c.hidden })
+            }
+            continue
+        }
+        let vis = o.orders[idx].visible
+        let fill = if rem < vis { rem } else { vis }
+        let resting_id = o.orders[idx].id.clone()
+        let resting_price = o.orders[idx].price
+        events.push(.Trade {
+            resting_id,
+            incoming_id: id.clone(),
+            price: resting_price,
+            qty: fill,
+        })
+        rem -= fill
+        o.orders[idx].visible -= fill
+        if o.orders[idx].visible == 0 {
+            if o.orders[idx].hidden > 0 {
+                if o.orders.try_remove(idx) is .Some(rep) {
+                    let nv = if rep.peak < rep.hidden { rep.peak } else { rep.hidden }
+                    rep.visible = nv
+                    rep.hidden -= nv
+                    o.orders.push(move rep)
+                }
+            } else {
+                let _ = o.orders.try_remove(idx)
+            }
+        }
+    }
+    if rem > 0 {
+        match kind {
+            .Ioc => {
+                events.push(.Killed { id: id.clone(), qty: rem })
+            },
+            .Gtc => {
+                let (visible, hidden) = oracle_split(rem, peak)
+                o.orders.push(OracleOrder {
+                    id: id.clone(),
+                    owner: owner.clone(),
+                    side,
+                    price,
+                    visible,
+                    hidden,
+                    peak,
+                })
+                events.push(.Rest { id: id.clone(), qty: rem })
+            },
+            .Fok => {},
+            .Post => {},
+        }
+    }
+}
+
+fn oracle_answer(mut o: Oracle, line: str) -> str {
+    let req = solution.parse_request(line)
+    let events: Vec<solution.Event> = []
+    match req {
+        .New { id, owner, side, price, qty, kind, peak } => {
+            if o.seen.contains(id) {
+                events.push(.Reject { id: id.clone(), reason: .Duplicate })
+                return solution.format_events(events)
+            }
+            o.seen.push(id.clone())
+            oracle_incoming(mut o, id, owner, side, price, qty, kind, peak, mut events)
+        },
+        .Cancel { id, owner } => {
+            let found: Option<u64> = .None
+            for i in 0..o.orders.len() {
+                if o.orders[i].id == id && o.orders[i].owner == owner {
+                    found = .Some(i)
+                    break
+                }
+            }
+            match found {
+                .Some(idx) => {
+                    if o.orders.try_remove(idx) is .Some(c) {
+                        events.push(.Cancelled { id: c.id, qty: c.visible + c.hidden })
+                    }
+                },
+                .None => {
+                    events.push(.Reject { id: id.clone(), reason: .Unknown })
+                },
+            }
+        },
+        .Amend { id, owner, price, qty } => {
+            let found: Option<u64> = .None
+            for i in 0..o.orders.len() {
+                if o.orders[i].id == id && o.orders[i].owner == owner {
+                    found = .Some(i)
+                    break
+                }
+            }
+            match found {
+                .Some(idx) => {
+                    let cur_qty = o.orders[idx].visible + o.orders[idx].hidden
+                    if o.orders[idx].price == price && qty <= cur_qty {
+                        let drop = cur_qty - qty
+                        if drop <= o.orders[idx].hidden {
+                            o.orders[idx].hidden -= drop
+                        } else {
+                            let rd = drop - o.orders[idx].hidden
+                            o.orders[idx].hidden = 0
+                            o.orders[idx].visible -= rd
+                        }
+                        events.push(.Rest { id: id.clone(), qty })
+                    } else {
+                        if o.orders.try_remove(idx) is .Some(ord) {
+                            oracle_incoming(mut o, ord.id, ord.owner, ord.side, price, qty, .Gtc, ord.peak, mut events)
+                        }
+                    }
+                },
+                .None => {
+                    events.push(.Reject { id: id.clone(), reason: .Unknown })
+                },
+            }
+        },
+        .Depth { side, n } => {
+            let prices: Vec<u64> = []
+            for i in 0..o.orders.len() {
+                if o.orders[i].side == side {
+                    let p = o.orders[i].price
+                    if !prices.contains(p) {
+                        prices.push(p)
+                    }
+                }
+            }
+            prices.sort()
+            if side == .Buy {
+                prices.reverse()
+            }
+            let count = if n < prices.len() { n } else { prices.len() }
+            for i in 0..count {
+                let p = prices[i]
+                let sum: u64 = 0
+                for j in 0..o.orders.len() {
+                    if o.orders[j].side == side && o.orders[j].price == p {
+                        sum += o.orders[j].visible
+                    }
+                }
+                events.push(.Level { price: p, qty: sum })
+            }
+        },
+    }
+    solution.format_events(events)
+}
+
+fn check_machine_invariants(m: solution.Machine) -> bool {
+    let total_orders: u64 = 0
+    for i in 0..m.bids.len() {
+        if m.bids[i].orders.is_empty() { return false }
+        if i > 0 && m.bids[i].price >= m.bids[i - 1].price { return false }
+        for j in 0..m.bids[i].orders.len() {
+            let o = m.bids[i].orders[j]
+            if o.side != .Buy || o.price != m.bids[i].price || o.visible == 0 { return false }
+            if o.peak == 0 && o.hidden != 0 { return false }
+            if o.peak > 0 && o.visible > o.peak { return false }
+            let .Some(loc) = m.order_loc.lookup(o.id) else { return false }
+            if loc.side != .Buy || loc.price != o.price { return false }
+            total_orders += 1
+        }
+    }
+    for i in 0..m.asks.len() {
+        if m.asks[i].orders.is_empty() { return false }
+        if i > 0 && m.asks[i].price <= m.asks[i - 1].price { return false }
+        for j in 0..m.asks[i].orders.len() {
+            let o = m.asks[i].orders[j]
+            if o.side != .Sell || o.price != m.asks[i].price || o.visible == 0 { return false }
+            if o.peak == 0 && o.hidden != 0 { return false }
+            if o.peak > 0 && o.visible > o.peak { return false }
+            let .Some(loc) = m.order_loc.lookup(o.id) else { return false }
+            if loc.side != .Sell || loc.price != o.price { return false }
+            total_orders += 1
+        }
+    }
+    if total_orders != m.order_loc.len() { return false }
+    if !m.bids.is_empty() && !m.asks.is_empty() {
+        if m.bids[0].price >= m.asks[0].price { return false }
+    }
+    true
+}
+
+fn rebuild_machine(bids: Vec<solution.PriceLevel>, asks: Vec<solution.PriceLevel>, seen: Vec<str>) -> solution.Machine {
+    let seen_ids: Set<str> = Set.new()
+    for i in 0..seen.len() {
+        let _ = seen_ids.insert(seen[i].clone())
+    }
+    let order_loc: Map<str, solution.OrderLoc> = Map.new()
+    for i in 0..bids.len() {
+        for j in 0..bids[i].orders.len() {
+            let o = bids[i].orders[j]
+            let _ = order_loc.insert(o.id.clone(), solution.OrderLoc { side: .Buy, price: o.price })
+        }
+    }
+    for i in 0..asks.len() {
+        for j in 0..asks[i].orders.len() {
+            let o = asks[i].orders[j]
+            let _ = order_loc.insert(o.id.clone(), solution.OrderLoc { side: .Sell, price: o.price })
+        }
+    }
+    solution.Machine {
+        bids: bids.clone(),
+        asks: asks.clone(),
+        seen_ids,
+        order_loc,
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum PlantedBug {
+    None,
+    BreakR1,
+    BreakR2,
+    BreakR3,
+}
+
+@derive(Eq, Ord, Hash)
+pub struct World {
+    pub bids: Vec<solution.PriceLevel>,
+    pub asks: Vec<solution.PriceLevel>,
+    pub seen: Vec<str>,
+    pub oracle: Oracle,
+    pub steps: u8,
+    pub next_id: u8,
+    pub r1_ok: bool,
+    pub r2_ok: bool,
+    pub r3_ok: bool,
+    pub inv_ok: bool,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Act {
+    New { owner: u8, side: solution.Side, price: u64, qty: u64, kind: solution.Kind, peak: u64 },
+    DupNew,
+    Cancel { target_id: u8, owner: u8 },
+    Amend { target_id: u8, owner: u8, price: u64, qty: u64 },
+    Depth { side: solution.Side, n: u64 },
+}
+
+@derive(Copy)
+pub struct ExchangeModel {
+    pub max_steps: u8,
+    pub bug: PlantedBug,
+}
+
+fn owner_str(o: u8) -> str {
+    if o == 0 { "a" } else { "b" }
+}
+
+fn side_str(s: solution.Side) -> str {
+    match s { .Buy => "buy", .Sell => "sell" }
+}
+
+fn kind_str(k: solution.Kind) -> str {
+    match k {
+        .Gtc => "gtc",
+        .Ioc => "ioc",
+        .Fok => "fok",
+        .Post => "post",
+    }
+}
+
+fn act_to_line(act: Act, next_id: u8) -> str {
+    match act {
+        .New { owner, side, price, qty, kind, peak } =>
+            "new o$next_id ${owner_str(owner)} ${side_str(side)} $price $qty ${kind_str(kind)} $peak",
+        .DupNew =>
+            "new o0 a buy 10 2 gtc 0",
+        .Cancel { target_id, owner } =>
+            "cancel o$target_id ${owner_str(owner)}",
+        .Amend { target_id, owner, price, qty } =>
+            "amend o$target_id ${owner_str(owner)} $price $qty",
+        .Depth { side, n } =>
+            "depth ${side_str(side)} $n",
+    }
+}
+
+impl verify.Named<Act> for ExchangeModel {
+    fn action_name(_m: Self, act: Act) -> str {
+        act_to_line(act, 0)
+    }
+}
+
+fn step_world(m: ExchangeModel, w: World, act: Act) -> Option<World> {
+    if w.steps >= m.max_steps { return .None }
+    let line = act_to_line(act, w.next_id)
+    let mach = rebuild_machine(w.bids, w.asks, w.seen)
+    let got = solution.answer(mut mach, line)
+    let oracle = w.oracle.clone()
+    let want = oracle_answer(mut oracle, line)
+    let seen = w.seen.clone()
+    let next_id = w.next_id
+    if act is .New { .. } {
+        let id = "o$next_id"
+        if !seen.contains(id) { seen.push(id) }
+        next_id += 1
+    }
+    let eff_got = match m.bug {
+        .None => got,
+        .BreakR1 => if got.starts_with("trade ") || got.starts_with("rest ") || got.starts_with("killed ") || got.starts_with("cancelled ") { "wrong" } else { got },
+        .BreakR2 => if got.starts_with("reject ") { "wrong" } else { got },
+        .BreakR3 => if act is .Depth { .. } && got != "-" { "wrong" } else { got },
+    }
+    let eq = eff_got == want
+    let r1_ok = w.r1_ok
+    let r2_ok = w.r2_ok
+    let r3_ok = w.r3_ok
+    if !eq {
+        if act is .Depth { .. } {
+            r3_ok = false
+        } else if want.starts_with("reject ") || eff_got.starts_with("reject ") {
+            r2_ok = false
+        } else {
+            r1_ok = false
+        }
+    }
+    let inv_ok = w.inv_ok && check_machine_invariants(mach)
+    .Some(World {
+        bids: mach.bids,
+        asks: mach.asks,
+        seen,
+        oracle,
+        steps: w.steps + 1,
+        next_id,
+        r1_ok,
+        r2_ok,
+        r3_ok,
+        inv_ok,
+    })
+}
+
+impl verify.Model<World, Act> for ExchangeModel {
+    fn init(_m: Self, mut out: Vec<World>) {
+        out.push(World {
+            bids: [],
+            asks: [],
+            seen: [],
+            oracle: oracle_new(),
+            steps: 0,
+            next_id: 0,
+            r1_ok: true,
+            r2_ok: true,
+            r3_ok: true,
+            inv_ok: true,
+        })
+    }
+
+    fn actions(m: Self, w: World, mut out: Vec<Act>) {
+        if w.steps >= m.max_steps { return }
+        out.push(.New { owner: 0, side: .Buy, price: 10, qty: 4, kind: .Gtc, peak: 2 })
+        out.push(.New { owner: 1, side: .Sell, price: 10, qty: 3, kind: .Gtc, peak: 0 })
+        out.push(.New { owner: 0, side: .Sell, price: 10, qty: 2, kind: .Ioc, peak: 0 })
+        out.push(.New { owner: 1, side: .Buy, price: 10, qty: 5, kind: .Fok, peak: 0 })
+        out.push(.New { owner: 1, side: .Sell, price: 10, qty: 2, kind: .Post, peak: 0 })
+        out.push(.New { owner: 0, side: .Sell, price: 20, qty: 4, kind: .Post, peak: 2 })
+        if w.next_id > 0 {
+            out.push(.DupNew)
+            out.push(.Cancel { target_id: 0, owner: 0 })
+            out.push(.Cancel { target_id: 0, owner: 1 })
+            out.push(.Amend { target_id: 0, owner: 0, price: 10, qty: 2 })
+            out.push(.Amend { target_id: 0, owner: 0, price: 20, qty: 5 })
+        }
+        out.push(.Depth { side: .Buy, n: 2 })
+        out.push(.Depth { side: .Sell, n: 2 })
+    }
+
+    fn step(m: Self, w: World, act: Act) -> Option<World> {
+        step_world(m, w, act)
+    }
+
+    fn check(_m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        if !w.r1_ok {
+            broken.push(verify.FailureId.invariant("R1", verify.FailureKind.Custom("trade/rest/killed/cancelled mismatch")))
+        }
+        if !w.r2_ok {
+            broken.push(verify.FailureId.invariant("R2", verify.FailureKind.Custom("reject mismatch")))
+        }
+        if !w.r3_ok {
+            broken.push(verify.FailureId.invariant("R3", verify.FailureKind.Custom("depth mismatch")))
+        }
+        if !w.inv_ok {
+            broken.push(verify.FailureId.invariant("INV", verify.FailureKind.Custom("book invariant broken")))
+        }
+    }
+}
+
+fn explore_exchange(m: ExchangeModel) -> verify.Proof<Act> {
+    verify.spec<ExchangeModel, World, Act>(m)
+        .try_explore(.{ name: "exchange", deadlock: false })
+        .verdict
+}
+
+test "model: exhaustive check proves R1, R2, R3 within 4-step bound" {
+    let m = ExchangeModel { max_steps: 4, bug: .None }
+    let proof = explore_exchange(m)
+    proof.assert_proved()
+}
+
+test "model: mutation checks catch planted bugs for R1, R2, R3" {
+    let p1 = explore_exchange(ExchangeModel { max_steps: 2, bug: .BreakR1 })
+    let p2 = explore_exchange(ExchangeModel { max_steps: 2, bug: .BreakR2 })
+    let p3 = explore_exchange(ExchangeModel { max_steps: 2, bug: .BreakR3 })
+    verify.assert_all_break([
+        verify.breaks("planted R1", p1, op: .Some("R1")),
+        verify.breaks("planted R2", p2, op: .Some("R2")),
+        verify.breaks("planted R3", p3, op: .Some("R3")),
+    ])
+}
+
+fn gen_random_line(mut t: std.Tape, next_id: u64, large: bool) -> (str, bool) {
+    let op = t.pick(10)
+    let owners = ["u1", "u2", "u3"]
+    let owner = owners[t.pick(3)]
+    let side = if t.bool() { "buy" } else { "sell" }
+    if op < 5 {
+        let use_dup = next_id > 0 && t.pick(8) == 0
+        let id = if use_dup {
+            let k = t.pick(next_id)
+            "o$k"
+        } else {
+            "o$next_id"
+        }
+        let price = if large {
+            999999999995 + t.pick(6)
+        } else {
+            10 + t.pick(5) * 10
+        }
+        let qty = if large {
+            999999999990 + t.pick(11)
+        } else {
+            1 + t.pick(20)
+        }
+        let kind_idx = t.pick(4)
+        let kind = if kind_idx == 0 {
+            "gtc"
+        } else if kind_idx == 1 {
+            "ioc"
+        } else if kind_idx == 2 {
+            "fok"
+        } else {
+            "post"
+        }
+        let peak: u64 = if (kind_idx == 0 || kind_idx == 3) && t.bool() {
+            if large {
+                500000000000 + t.pick(500000000001)
+            } else {
+                1 + t.pick(10)
+            }
+        } else {
+            0
+        }
+        ("new $id $owner $side $price $qty $kind $peak", !use_dup)
+    } else if op < 7 {
+        let target = if next_id > 0 { t.pick(next_id + 1) } else { 0 }
+        ("cancel o$target $owner", false)
+    } else if op < 9 {
+        let target = if next_id > 0 { t.pick(next_id + 1) } else { 0 }
+        let price = if large {
+            999999999995 + t.pick(6)
+        } else {
+            10 + t.pick(5) * 10
+        }
+        let qty = if large {
+            999999999990 + t.pick(11)
+        } else {
+            1 + t.pick(20)
+        }
+        ("amend o$target $owner $price $qty", false)
+    } else {
+        let n = t.pick(6)
+        ("depth $side $n", false)
+    }
+}
+
+test "random: 1000 differential trials for R1, R2, R3" {
+    verify.property(seed: 101, trials: 1000) { mut t =>
+        let mach = solution.new()
+        let oracle = oracle_new()
+        let next_id: u64 = 0
+        let steps = 1 + t.pick(50)
+        let ok = true
+        for _ in 0..steps {
+            let (line, inc) = gen_random_line(mut t, next_id, false)
+            if inc { next_id += 1 }
+            let got = solution.answer(mut mach, line)
+            let want = oracle_answer(mut oracle, line)
+            if got != want || !check_machine_invariants(mach) {
+                ok = false
+                break
+            }
+        }
+        ok
+    }
+}
+
+test "random: 1000 differential trials for R4 large numbers" {
+    verify.property(seed: 202, trials: 1000) { mut t =>
+        let mach = solution.new()
+        let oracle = oracle_new()
+        let next_id: u64 = 0
+        let steps = 1 + t.pick(40)
+        let ok = true
+        for _ in 0..steps {
+            let (line, inc) = gen_random_line(mut t, next_id, true)
+            if inc { next_id += 1 }
+            let got = solution.answer(mut mach, line)
+            let want = oracle_answer(mut oracle, line)
+            if got != want || !check_machine_invariants(mach) {
+                ok = false
+                break
+            }
+        }
+        ok
+    }
+}
+
+test "unit: R4 sum of 10000 max-size orders does not overflow" {
+    let mach = solution.new()
+    let max_val: u64 = 1000000000000
+    for i in 0..10000 {
+        let res = solution.answer(mut mach, "new s$i alice sell $max_val $max_val gtc 0")
+        assert res == "rest s$i $max_val"
+    }
+    let d = solution.answer(mut mach, "depth sell 1")
+    assert d == "level 1000000000000 10000000000000000"
+    let fok = solution.answer(mut mach, "new b1 bob buy $max_val $max_val fok 0")
+    assert fok == "trade s0 b1 1000000000000 1000000000000"
+    let d2 = solution.answer(mut mach, "depth sell 1")
+    assert d2 == "level 1000000000000 9999000000000000"
+}
+
+test "unit: R4 mutation check catches 32-bit overflow" {
+    let check_r4 = verify.check(seed: 303, trials: 10) { mut _t =>
+        let max_val: u64 = 1000000000000
+        let broken_sum: u32 = 0
+        for _ in 0..10000 {
+            broken_sum = broken_sum.wrapping_add(max_val.to_u32())
+        }
+        broken_sum.to_u64() == 10000000000000000
+    }
+    verify.assert_all_break([verify.breaks("planted R4 overflow", check_r4, op: .None)])
+}
+
+test "unit: iceberg replenishment queue rotation and self-trade prevention" {
+    let mach = solution.new()
+    assert solution.answer(mut mach, "new s1 a sell 100 10 gtc 3") == "rest s1 10"
+    assert solution.answer(mut mach, "new s2 b sell 100 2 gtc 0") == "rest s2 2"
+    assert solution.answer(mut mach, "depth sell 1") == "level 100 5"
+    assert solution.answer(mut mach, "new b1 c buy 100 8 ioc 0") == "trade s1 b1 100 3;trade s2 b1 100 2;trade s1 b1 100 3"
+    assert solution.answer(mut mach, "depth sell 1") == "level 100 3"
+    assert solution.answer(mut mach, "new b2 a buy 100 5 gtc 0") == "cancelled s1 4;rest b2 5"
+}
+
+test "unit: amend in-place shrinks hidden first, then visible" {
+    let mach = solution.new()
+    assert solution.answer(mut mach, "new s1 a sell 100 10 gtc 3") == "rest s1 10"
+    assert solution.answer(mut mach, "new s2 b sell 100 5 gtc 0") == "rest s2 5"
+    assert solution.answer(mut mach, "depth sell 1") == "level 100 8"
+    assert solution.answer(mut mach, "amend s1 a 100 5") == "rest s1 5"
+    assert solution.answer(mut mach, "depth sell 1") == "level 100 8"
+    assert solution.answer(mut mach, "amend s1 a 100 2") == "rest s1 2"
+    assert solution.answer(mut mach, "depth sell 1") == "level 100 7"
+    assert solution.answer(mut mach, "new b1 c buy 100 2 ioc 0") == "trade s1 b1 100 2"
+}

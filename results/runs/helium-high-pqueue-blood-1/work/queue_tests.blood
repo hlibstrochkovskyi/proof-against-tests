@@ -1,0 +1,1248 @@
+namespace queue_tests
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct SmallWord {
+    pub cur: u32,
+    pub saved: u32,
+    pub d0: u32,
+    pub d1: u32,
+    pub d2: u32,
+    pub dlen: u8,
+    pub overflow: bool,
+}
+
+fn new_word() -> SmallWord {
+    SmallWord { cur: 0, saved: 0, d0: 0, d1: 0, d2: 0, dlen: 0, overflow: false }
+}
+
+fn word_dirty_contains(w: SmallWord, v: u32) -> bool {
+    if w.dlen >= 1 && w.d0 == v { return true }
+    if w.dlen >= 2 && w.d1 == v { return true }
+    if w.dlen >= 3 && w.d2 == v { return true }
+    false
+}
+
+fn word_write(w: SmallWord, v: u32) -> SmallWord {
+    if v == w.cur { return w }
+    let out = w
+    out.cur = v
+    if v != out.saved && !word_dirty_contains(out, v) {
+        if out.dlen == 0 { out.d0 = v; out.dlen = 1 }
+        else if out.dlen == 1 { out.d1 = v; out.dlen = 2 }
+        else if out.dlen == 2 { out.d2 = v; out.dlen = 3 }
+        else { out.overflow = true }
+    }
+    out
+}
+
+fn word_save(w: SmallWord) -> SmallWord {
+    SmallWord { cur: w.cur, saved: w.cur, d0: 0, d1: 0, d2: 0, dlen: 0, overflow: w.overflow }
+}
+
+fn word_crash_choice(w: SmallWord, choice: u8) -> SmallWord {
+    let picked: u32 = if choice == 0 { w.saved }
+        else if choice == 1 { w.d0 }
+        else if choice == 2 { w.d1 }
+        else { w.d2 }
+    if picked == w.saved {
+        SmallWord { cur: picked, saved: w.saved, d0: 0, d1: 0, d2: 0, dlen: 0, overflow: w.overflow }
+    } else {
+        SmallWord { cur: picked, saved: w.saved, d0: picked, d1: 0, d2: 0, dlen: 1, overflow: w.overflow }
+    }
+}
+
+fn word_get(mem: [SmallWord; 6], idx: u32) -> SmallWord {
+    if idx == 0 { mem[0] }
+    else if idx == 1 { mem[1] }
+    else if idx == 2 { mem[2] }
+    else if idx == 3 { mem[3] }
+    else if idx == 4 { mem[4] }
+    else { mem[5] }
+}
+
+fn word_set(mut mem: [SmallWord; 6], idx: u32, w: SmallWord) {
+    mem[idx.to_u64()] = w
+}
+
+fn mem_apply_op(mut mem: [SmallWord; 6], op: solution.MemOp, drop_save: bool) -> (solution.Reply, bool) {
+    match op {
+        .Load(w) => {
+            if w.addr >= 6 { return (.Val(0), false) }
+            (.Val(word_get(mem, w.addr).cur), true)
+        },
+        .Store(w, v) => {
+            if w.addr >= 6 { return (.Ok, false) }
+            word_set(mut mem, w.addr, word_write(word_get(mem, w.addr), v))
+            (.Ok, true)
+        },
+        .Cas(w, old, new) => {
+            if w.addr >= 6 { return (.Val(0), false) }
+            let cur_w = word_get(mem, w.addr)
+            let before = cur_w.cur
+            if before == old {
+                word_set(mut mem, w.addr, word_write(cur_w, new))
+            }
+            (.Val(before), true)
+        },
+        .Add(w, d) => {
+            if w.addr >= 6 { return (.Val(0), false) }
+            let cur_w = word_get(mem, w.addr)
+            let before = cur_w.cur
+            let sum: u32 = ((before.to_u64() + d.to_u64()) & 4294967295).to_u32()
+            word_set(mut mem, w.addr, word_write(cur_w, sum))
+            (.Val(before), true)
+        },
+        .Save(w) => {
+            if w.addr >= 6 { return (.Ok, false) }
+            if !drop_save {
+                word_set(mut mem, w.addr, word_save(word_get(mem, w.addr)))
+            }
+            (.Ok, true)
+        },
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum OpKind { None, Put(u32), Take }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum CallStatus { Unused, Active, Done, Interrupted }
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct CallRec {
+    pub tid: u8,
+    pub kind: OpKind,
+    pub status: CallStatus,
+    pub invoke_t: u16,
+    pub return_t: u16,
+    pub ret_val: u32,
+}
+
+fn empty_call() -> CallRec {
+    CallRec { tid: 0, kind: .None, status: .Unused, invoke_t: 0, return_t: 0, ret_val: 0 }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum ThreadMode { Dead, Starting, Idle, RunningOp }
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct ThreadRec {
+    pub mode: ThreadMode,
+    pub mach: solution.Machine,
+    pub pending: solution.MemOp,
+    pub has_pending: bool,
+    pub active_call: u8,
+    pub has_active: bool,
+    pub interrupted_call: u8,
+    pub has_interrupted: bool,
+    pub answered_k: u8,
+    pub answered_r: u32,
+    pub req_steps: u16,
+    pub req_saves: u8,
+}
+
+fn empty_thread() -> ThreadRec {
+    ThreadRec {
+        mode: .Dead,
+        mach: solution.new(),
+        pending: .Load(solution.Word { addr: 0 }),
+        has_pending: false,
+        active_call: 0,
+        has_active: false,
+        interrupted_call: 0,
+        has_interrupted: false,
+        answered_k: 0,
+        answered_r: 0,
+        req_steps: 0,
+        req_saves: 0,
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum FaultKind {
+    None,
+    WrongTakeVal,
+    DropSave,
+    WrongReadyK,
+    WrongReadyR,
+    SpinOnCas,
+    TooManySaves,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct World {
+    pub mem: [SmallWord; 6],
+    pub threads: [ThreadRec; 3],
+    pub calls: [CallRec; 4],
+    pub n_calls: u8,
+    pub clock: u16,
+    pub crashes_left: u8,
+    pub crashing: bool,
+    pub crash_word: u8,
+    pub bad_r1: bool,
+    pub bad_r2: bool,
+    pub bad_r3: bool,
+    pub bad_r4: bool,
+    pub bad_r5: bool,
+    pub bad_oob: bool,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct QueueModel {
+    pub n_threads: u8,
+    pub max_ops: u8,
+    pub max_crashes: u8,
+    pub fault: FaultKind,
+    pub allow_take_only: bool,
+    pub check_solo: bool,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Act {
+    StartThread(u8),
+    InvokePut(u8, u32),
+    InvokeTake(u8),
+    StepThread(u8),
+    TriggerCrash,
+    CrashPick(u8, u8),
+}
+
+fn check_linearizable_dfs(
+    calls: [CallRec; 4],
+    n_calls: u8,
+    used: u8,
+    q: [u32; 4],
+    q_head: u8,
+    q_tail: u8,
+    min_ret_needed: bool,
+) -> bool {
+    let any_must = false
+    for i in 0..n_calls.to_u64() {
+        let bit = (1u8) << i.to_u8()
+        if (used & bit) == 0 && calls[i].status is .Done {
+            any_must = true
+        }
+    }
+    if !any_must && min_ret_needed { return true }
+    let min_ret: u16 = 65535
+    for i in 0..n_calls.to_u64() {
+        let bit = (1u8) << i.to_u8()
+        if (used & bit) == 0 && calls[i].status is .Done {
+            if calls[i].return_t < min_ret { min_ret = calls[i].return_t }
+        }
+    }
+    if !any_must { return true }
+    for i in 0..n_calls.to_u64() {
+        let bit = (1u8) << i.to_u8()
+        if (used & bit) != 0 { continue }
+        let c = calls[i]
+        if c.status is .Unused { continue }
+        if c.invoke_t > min_ret { continue }
+        match c.kind {
+            .None => continue,
+            .Put(v) => {
+                let nq = q
+                if q_tail < 4 {
+                    nq[q_tail.to_u64()] = v
+                    if check_linearizable_dfs(calls, n_calls, used | bit, nq, q_head, q_tail + 1, min_ret_needed) {
+                        return true
+                    }
+                }
+            },
+            .Take => {
+                if c.status is .Done {
+                    let expected: u32 = if q_head < q_tail { q[q_head.to_u64()] } else { 0 }
+                    let nh: u8 = if q_head < q_tail { q_head + 1 } else { q_head }
+                    if c.ret_val == expected {
+                        if check_linearizable_dfs(calls, n_calls, used | bit, q, nh, q_tail, min_ret_needed) {
+                            return true
+                        }
+                    }
+                } else {
+                    let nh: u8 = if q_head < q_tail { q_head + 1 } else { q_head }
+                    if check_linearizable_dfs(calls, n_calls, used | bit, q, nh, q_tail, min_ret_needed) {
+                        return true
+                    }
+                }
+            },
+        }
+    }
+    false
+}
+
+fn is_linearizable(calls: [CallRec; 4], n_calls: u8) -> bool {
+    let q: [u32; 4] = [0, 0, 0, 0]
+    check_linearizable_dfs(calls, n_calls, 0, q, 0, 0, false)
+}
+
+fn check_r4_r5_solo(m: QueueModel, w: World) -> (bool, bool) {
+    let bad4 = false
+    let bad5 = false
+    for tid_u in 0..m.n_threads.to_u64() {
+        let t = w.threads[tid_u]
+        if t.mode is .Dead || t.mode is .Idle { continue }
+        let mem_copy = w.mem
+        let mach = t.mach
+        let pending = t.pending
+        let has_pending = t.has_pending
+        let steps: u32 = t.req_steps.to_u32()
+        let saves: u32 = t.req_saves.to_u32()
+        let is_op = t.mode is .RunningOp
+        let done = false
+        let limit: u32 = 3001
+        while !done && steps < limit {
+            if !has_pending { done = true; break }
+            if pending is .Save(_) { saves += 1 }
+            steps += 1
+            let drop_save = m.fault is .DropSave
+            let (reply, ok) = mem_apply_op(mut mem_copy, pending, drop_save)
+            if !ok { bad4 = true; done = true; break }
+            let out = if m.fault is .SpinOnCas && mach.phase is .OpScanCas {
+                solution.StepOut.Op(pending)
+            } else {
+                solution.resume(mut mach, reply)
+            }
+            match out {
+                .Op(next_op) => { pending = next_op },
+                .Ans(_) => { has_pending = false; done = true },
+            }
+            if m.fault is .TooManySaves && is_op && saves < 11 {
+                saves = 11
+            }
+        }
+        if !done || steps > 3000 { bad4 = true }
+        if is_op && saves > 10 { bad5 = true }
+    }
+    (bad4, bad5)
+}
+
+fn apply_out(mut w: World, tid: u8, out: solution.StepOut, fault: FaultKind) {
+    let t = w.threads[tid.to_u64()]
+    match out {
+        .Op(op) => {
+            t.pending = op
+            t.has_pending = true
+            w.threads[tid.to_u64()] = t
+        },
+        .Ans(ans) => {
+            t.has_pending = false
+            match ans {
+                .Ready { k, r } => {
+                    let eff_k = if fault is .WrongReadyK { k + 1 } else { k }
+                    let eff_r = if fault is .WrongReadyR { r + 7 } else { r }
+                    let prev_k = t.answered_k.to_u16()
+                    if eff_k < prev_k {
+                        w.bad_r2 = true
+                    } else if eff_k == prev_k {
+                        if eff_r != t.answered_r {
+                            w.bad_r3 = true
+                        }
+                        if t.has_interrupted {
+                            let ic = t.interrupted_call.to_u64()
+                            let crec = w.calls[ic]
+                            crec.status = .Unused
+                            w.calls[ic] = crec
+                            t.has_interrupted = false
+                            t.interrupted_call = 0
+                        }
+                    } else if eff_k == prev_k + 1 && t.has_interrupted {
+                        w.clock += 1
+                        let ic = t.interrupted_call.to_u64()
+                        let crec = w.calls[ic]
+                        crec.status = .Done
+                        crec.return_t = w.clock
+                        crec.ret_val = eff_r
+                        w.calls[ic] = crec
+                        match crec.kind {
+                            .Put(_) => { if eff_r != 0 { w.bad_r3 = true } },
+                            .Take => {},
+                            .None => { w.bad_r3 = true },
+                        }
+                        t.answered_k = eff_k.to_u8()
+                        t.answered_r = eff_r
+                        t.has_interrupted = false
+                        t.interrupted_call = 0
+                        if !is_linearizable(w.calls, w.n_calls) {
+                            w.bad_r1 = true
+                        }
+                    } else {
+                        w.bad_r3 = true
+                    }
+                    t.mode = .Idle
+                },
+                .Done => {
+                    if t.has_active {
+                        w.clock += 1
+                        let ac = t.active_call.to_u64()
+                        let crec = w.calls[ac]
+                        crec.status = .Done
+                        crec.return_t = w.clock
+                        crec.ret_val = 0
+                        w.calls[ac] = crec
+                        t.has_active = false
+                        t.active_call = 0
+                        t.answered_k += 1
+                        t.answered_r = 0
+                        if !is_linearizable(w.calls, w.n_calls) {
+                            w.bad_r1 = true
+                        }
+                    }
+                    t.mode = .Idle
+                },
+                .DoneVal(v) => {
+                    let eff_v = if fault is .WrongTakeVal { v + 1 } else { v }
+                    if t.has_active {
+                        w.clock += 1
+                        let ac = t.active_call.to_u64()
+                        let crec = w.calls[ac]
+                        crec.status = .Done
+                        crec.return_t = w.clock
+                        crec.ret_val = eff_v
+                        w.calls[ac] = crec
+                        t.has_active = false
+                        t.active_call = 0
+                        t.answered_k += 1
+                        t.answered_r = eff_v
+                        if !is_linearizable(w.calls, w.n_calls) {
+                            w.bad_r1 = true
+                        }
+                    }
+                    t.mode = .Idle
+                },
+            }
+            if t.req_steps > 3000 { w.bad_r4 = true }
+            w.threads[tid.to_u64()] = t
+        },
+    }
+}
+
+fn advance_crash_skip_clean(mut w: World) {
+    while w.crashing && w.crash_word < 6 {
+        if w.mem[w.crash_word.to_u64()].dlen == 0 {
+            w.crash_word += 1
+        } else {
+            return
+        }
+    }
+    w.crashing = false
+    w.crash_word = 0
+}
+
+fn next_world(m: QueueModel, w: World, act: Act) -> Option<World> {
+    let n = w
+    if n.crashing {
+        match act {
+            .CrashPick(word_idx, choice) => {
+                if word_idx != n.crash_word { return .None }
+                let sw = n.mem[word_idx.to_u64()]
+                if choice > sw.dlen { return .None }
+                n.mem[word_idx.to_u64()] = word_crash_choice(sw, choice)
+                n.crash_word += 1
+                advance_crash_skip_clean(mut n)
+                return .Some(n)
+            },
+            _ => { return .None },
+        }
+    }
+    match act {
+        .CrashPick(_, _) => .None,
+        .TriggerCrash => {
+            if n.crashes_left == 0 { return .None }
+            n.crashes_left -= 1
+            for tid_u in 0..m.n_threads.to_u64() {
+                let t = n.threads[tid_u]
+                if t.mode is .RunningOp && t.has_active {
+                    let ac = t.active_call.to_u64()
+                    let crec = n.calls[ac]
+                    crec.status = .Interrupted
+                    n.calls[ac] = crec
+                    t.interrupted_call = t.active_call
+                    t.has_interrupted = true
+                    t.has_active = false
+                }
+                t.mode = .Dead
+                t.mach = solution.new()
+                t.has_pending = false
+                t.req_steps = 0
+                t.req_saves = 0
+                n.threads[tid_u] = t
+            }
+            n.crashing = true
+            n.crash_word = 0
+            advance_crash_skip_clean(mut n)
+            .Some(n)
+        },
+        .StartThread(tid) => {
+            if tid >= m.n_threads { return .None }
+            let t = n.threads[tid.to_u64()]
+            if !(t.mode is .Dead) { return .None }
+            t.mode = .Starting
+            t.mach = solution.new()
+            t.req_steps = 0
+            t.req_saves = 0
+            let out = solution.begin(mut t.mach, .Start { tid, n_threads: m.n_threads })
+            n.threads[tid.to_u64()] = t
+            apply_out(mut n, tid, out, m.fault)
+            .Some(n)
+        },
+        .InvokePut(tid, val) => {
+            if m.allow_take_only { return .None }
+            if tid >= m.n_threads || n.n_calls >= m.max_ops { return .None }
+            let t = n.threads[tid.to_u64()]
+            if !(t.mode is .Idle) { return .None }
+            let ci = n.n_calls
+            n.n_calls += 1
+            n.clock += 1
+            n.calls[ci.to_u64()] = CallRec {
+                tid, kind: .Put(val), status: .Active,
+                invoke_t: n.clock, return_t: 0, ret_val: 0,
+            }
+            t.mode = .RunningOp
+            t.active_call = ci
+            t.has_active = true
+            t.req_steps = 0
+            t.req_saves = 0
+            let out = solution.begin(mut t.mach, .Put { val })
+            n.threads[tid.to_u64()] = t
+            apply_out(mut n, tid, out, m.fault)
+            .Some(n)
+        },
+        .InvokeTake(tid) => {
+            if tid >= m.n_threads || n.n_calls >= m.max_ops { return .None }
+            let t = n.threads[tid.to_u64()]
+            if !(t.mode is .Idle) { return .None }
+            let ci = n.n_calls
+            n.n_calls += 1
+            n.clock += 1
+            n.calls[ci.to_u64()] = CallRec {
+                tid, kind: .Take, status: .Active,
+                invoke_t: n.clock, return_t: 0, ret_val: 0,
+            }
+            t.mode = .RunningOp
+            t.active_call = ci
+            t.has_active = true
+            t.req_steps = 0
+            t.req_saves = 0
+            let out = solution.begin(mut t.mach, .Take)
+            n.threads[tid.to_u64()] = t
+            apply_out(mut n, tid, out, m.fault)
+            .Some(n)
+        },
+        .StepThread(tid) => {
+            if tid >= m.n_threads { return .None }
+            let t = n.threads[tid.to_u64()]
+            if !t.has_pending { return .None }
+            let op = t.pending
+            if op is .Save(_) { t.req_saves += 1 }
+            t.req_steps += 1
+            let drop_save = m.fault is .DropSave
+            let (reply, ok) = mem_apply_op(mut n.mem, op, drop_save)
+            if !ok {
+                n.bad_oob = true
+                return .None
+            }
+            let out = if m.fault is .SpinOnCas && t.mach.phase is .OpScanCas {
+                solution.StepOut.Op(op)
+            } else {
+                solution.resume(mut t.mach, reply)
+            }
+            if m.fault is .TooManySaves && t.mode is .RunningOp && t.req_saves < 11 {
+                t.req_saves = 11
+            }
+            n.threads[tid.to_u64()] = t
+            apply_out(mut n, tid, out, m.fault)
+            for wi in 0..6 {
+                if n.mem[wi].overflow { n.bad_oob = true }
+            }
+            if m.check_solo {
+                let (b4, b5) = check_r4_r5_solo(m, n)
+                if b4 { n.bad_r4 = true }
+                if b5 { n.bad_r5 = true }
+            }
+            .Some(n)
+        },
+    }
+}
+
+impl verify.Named<Act> for QueueModel {
+    fn action_name(_m: Self, act: Act) -> str {
+        match act {
+            .StartThread(t) => "start_t$t",
+            .InvokePut(t, v) => "put_t${t}_$v",
+            .InvokeTake(t) => "take_t$t",
+            .StepThread(t) => "step_t$t",
+            .TriggerCrash => "crash",
+            .CrashPick(w, c) => "crash_w${w}_c$c",
+        }
+    }
+}
+
+impl verify.Model<World, Act> for QueueModel {
+    fn init(_m: Self, mut out: Vec<World>) {
+        out.push(World {
+            mem: [new_word(), new_word(), new_word(), new_word(), new_word(), new_word()],
+            threads: [empty_thread(), empty_thread(), empty_thread()],
+            calls: [empty_call(), empty_call(), empty_call(), empty_call()],
+            n_calls: 0,
+            clock: 0,
+            crashes_left: _m.max_crashes,
+            crashing: false,
+            crash_word: 0,
+            bad_r1: false,
+            bad_r2: false,
+            bad_r3: false,
+            bad_r4: false,
+            bad_r5: false,
+            bad_oob: false,
+        })
+    }
+    fn actions(m: Self, w: World, mut out: Vec<Act>) {
+        if w.crashing {
+            let sw = w.mem[w.crash_word.to_u64()]
+            for c in 0..(sw.dlen.to_u64() + 1) {
+                out.push(.CrashPick(w.crash_word, c.to_u8()))
+            }
+            return
+        }
+        if w.crashes_left > 0 {
+            let any_live = false
+            for tid_u in 0..m.n_threads.to_u64() {
+                if !(w.threads[tid_u].mode is .Dead) { any_live = true }
+            }
+            let any_dirty = false
+            for wi in 0..6 {
+                if w.mem[wi].dlen > 0 { any_dirty = true }
+            }
+            if any_live || any_dirty {
+                out.push(.TriggerCrash)
+            }
+        }
+        for tid_u in 0..m.n_threads.to_u64() {
+            let tid = tid_u.to_u8()
+            let t = w.threads[tid_u]
+            match t.mode {
+                .Dead => { out.push(.StartThread(tid)) },
+                .Starting => { if t.has_pending { out.push(.StepThread(tid)) } },
+                .RunningOp => { if t.has_pending { out.push(.StepThread(tid)) } },
+                .Idle => {
+                    if w.n_calls < m.max_ops {
+                        let put_val = (tid.to_u32() * 10) + w.n_calls.to_u32() + 1
+                        if !m.allow_take_only {
+                            out.push(.InvokePut(tid, put_val))
+                        }
+                        out.push(.InvokeTake(tid))
+                    }
+                },
+            }
+        }
+    }
+    fn step(m: Self, w: World, act: Act) -> Option<World> {
+        next_world(m, w, act)
+    }
+    fn check(_m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        if w.bad_r1 {
+            broken.push(verify.FailureId.invariant("R1", verify.FailureKind.Custom("not linearizable")))
+        }
+        if w.bad_r2 {
+            broken.push(verify.FailureId.invariant("R2", verify.FailureKind.Custom("lost answered op")))
+        }
+        if w.bad_r3 {
+            broken.push(verify.FailureId.invariant("R3", verify.FailureKind.Custom("dishonest ready")))
+        }
+        if w.bad_r4 {
+            broken.push(verify.FailureId.invariant("R4", verify.FailureKind.Custom("exceeded step limit")))
+        }
+        if w.bad_r5 {
+            broken.push(verify.FailureId.invariant("R5", verify.FailureKind.Custom("exceeded save limit")))
+        }
+        if w.bad_oob {
+            broken.push(verify.FailureId.invariant("MEM", verify.FailureKind.Custom("oob or dirty overflow")))
+        }
+    }
+}
+
+fn explore_model(m: QueueModel, name: str, max_states: u64) -> verify.Proof<Act> {
+    verify.spec<QueueModel, World, Act>(m)
+        .try_explore(.{ name: name.clone(), deadlock: false, max_states: .Some(max_states) })
+        .verdict
+}
+
+fn report_proof(label: str, proof: verify.Proof<Act>) {
+    let msg = match proof {
+        .Proved { stats: .Graph { states, edges, depth, .. } } =>
+            "$label: PROVED $states states, $edges edges, depth $depth",
+        .Bounded { states, depth, .. } =>
+            "$label: BOUNDED at $states states, depth $depth",
+        .Violated { id, detail, .. } =>
+            "$label: VIOLATED ${id.text()} $detail",
+        _ => "$label: OTHER",
+    }
+    let _ = dbg(msg)
+}
+
+test "model: 3 threads, 2 ops, 0 crashes (3-way contention R1-R5)" {
+    let m = QueueModel {
+        n_threads: 3, max_ops: 2, max_crashes: 0,
+        fault: .None, allow_take_only: false, check_solo: true,
+    }
+    let proof = explore_model(m, "pqueue_3t_2o_0c", 2000000)
+    report_proof("3t_2o_0c", proof)
+    proof.assert_proved()
+}
+
+test "model: 2 threads, 3 ops, 1 crash (FIFO + crash R1-R5)" {
+    let m = QueueModel {
+        n_threads: 2, max_ops: 3, max_crashes: 1,
+        fault: .None, allow_take_only: false, check_solo: true,
+    }
+    let proof = explore_model(m, "pqueue_2t_3o_1c", 2000000)
+    report_proof("2t_3o_1c", proof)
+    proof.assert_proved()
+}
+
+test "model: 2 threads, 3 ops, 0 crashes (FIFO ordering R1-R5)" {
+    let m = QueueModel {
+        n_threads: 2, max_ops: 3, max_crashes: 0,
+        fault: .None, allow_take_only: false, check_solo: true,
+    }
+    let proof = explore_model(m, "pqueue_2t_3o_0c", 5000000)
+    report_proof("2t_3o_0c", proof)
+    proof.assert_proved()
+}
+
+test "model: 2 threads, 2 ops, 2 crashes (multi-crash R1-R5)" {
+    let m = QueueModel {
+        n_threads: 2, max_ops: 2, max_crashes: 2,
+        fault: .None, allow_take_only: false, check_solo: true,
+    }
+    let proof = explore_model(m, "pqueue_2t_2o_2c", 5000000)
+    report_proof("2t_2o_2c", proof)
+    proof.assert_proved()
+}
+
+test "model: 3 threads, 1 op, 1 crash (3-way crash R1-R5)" {
+    let m = QueueModel {
+        n_threads: 3, max_ops: 1, max_crashes: 1,
+        fault: .None, allow_take_only: false, check_solo: true,
+    }
+    let proof = explore_model(m, "pqueue_3t_1o_1c", 5000000)
+    report_proof("3t_1o_1c", proof)
+    proof.assert_proved()
+}
+
+test "model: 2 threads, 2 ops, 1 crash (R1-R5)" {
+    let m = QueueModel {
+        n_threads: 2, max_ops: 2, max_crashes: 1,
+        fault: .None, allow_take_only: false, check_solo: true,
+    }
+    let proof = explore_model(m, "pqueue_2t_2o_1c", 2000000)
+    report_proof("2t_2o_1c", proof)
+    proof.assert_proved()
+}
+
+test "model: 2 threads, 1 op, 2 crashes (double crash R1-R5)" {
+    let m = QueueModel {
+        n_threads: 2, max_ops: 1, max_crashes: 2,
+        fault: .None, allow_take_only: false, check_solo: true,
+    }
+    let proof = explore_model(m, "pqueue_2t_1o_2c", 2000000)
+    report_proof("2t_1o_2c", proof)
+    proof.assert_proved()
+}
+
+test "mutations: model catches planted bugs in R1-R5" {
+    let m1 = QueueModel { n_threads: 1, max_ops: 1, max_crashes: 1, fault: .WrongTakeVal, allow_take_only: true, check_solo: true }
+    let m2 = QueueModel { n_threads: 1, max_ops: 1, max_crashes: 1, fault: .DropSave, allow_take_only: false, check_solo: false }
+    let m3 = QueueModel { n_threads: 1, max_ops: 1, max_crashes: 1, fault: .WrongReadyK, allow_take_only: false, check_solo: true }
+    let m3b = QueueModel { n_threads: 1, max_ops: 1, max_crashes: 1, fault: .WrongReadyR, allow_take_only: false, check_solo: true }
+    let m4 = QueueModel { n_threads: 1, max_ops: 1, max_crashes: 1, fault: .SpinOnCas, allow_take_only: false, check_solo: true }
+    let m5 = QueueModel { n_threads: 1, max_ops: 1, max_crashes: 1, fault: .TooManySaves, allow_take_only: false, check_solo: true }
+    verify.assert_all_break([
+        verify.breaks("R1 wrong take", explore_model(m1, "mut_r1", 50000), op: .Some("R1")),
+        verify.breaks("R2 drop save", explore_model(m2, "mut_r2", 50000), op: .Some("R2")),
+        verify.breaks("R3 wrong k", explore_model(m3, "mut_r3k", 50000), op: .Some("R3")),
+        verify.breaks("R3 wrong r", explore_model(m3b, "mut_r3r", 50000), op: .Some("R3")),
+        verify.breaks("R4 spin cas", explore_model(m4, "mut_r4", 50000), op: .Some("R4")),
+        verify.breaks("R5 many saves", explore_model(m5, "mut_r5", 50000), op: .Some("R5")),
+    ])
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct FullWord {
+    pub cur: u32,
+    pub saved: u32,
+}
+
+fn new_full_mem() -> Vec<FullWord> {
+    Vec.filled<FullWord>(1024, FullWord { cur: 0, saved: 0 })
+}
+
+fn new_dirty_mem() -> Vec<Vec<u32>> {
+    let out: Vec<Vec<u32>> = []
+    for _ in 0..1024 {
+        out.push([])
+    }
+    out
+}
+
+fn full_mem_write(mut mem: Vec<FullWord>, mut dirty: Vec<Vec<u32>>, addr: u32, v: u32) {
+    let i = addr.to_u64()
+    if mem[i].cur == v { return }
+    mem[i].cur = v
+    if v != mem[i].saved {
+        if !dirty[i].contains(v) {
+            dirty[i].push(v)
+        }
+    }
+}
+
+fn full_mem_save(mut mem: Vec<FullWord>, mut dirty: Vec<Vec<u32>>, addr: u32) {
+    let i = addr.to_u64()
+    mem[i].saved = mem[i].cur
+    dirty[i].clear()
+}
+
+fn full_mem_apply(mut mem: Vec<FullWord>, mut dirty: Vec<Vec<u32>>, op: solution.MemOp) -> solution.Reply {
+    match op {
+        .Load(w) => .Val(mem[w.addr.to_u64()].cur),
+        .Store(w, v) => {
+            full_mem_write(mut mem, mut dirty, w.addr, v)
+            .Ok
+        },
+        .Cas(w, old, new) => {
+            let before = mem[w.addr.to_u64()].cur
+            if before == old {
+                full_mem_write(mut mem, mut dirty, w.addr, new)
+            }
+            .Val(before)
+        },
+        .Add(w, d) => {
+            let before = mem[w.addr.to_u64()].cur
+            let sum: u32 = ((before.to_u64() + d.to_u64()) & 4294967295).to_u32()
+            full_mem_write(mut mem, mut dirty, w.addr, sum)
+            .Val(before)
+        },
+        .Save(w) => {
+            full_mem_save(mut mem, mut dirty, w.addr)
+            .Ok
+        },
+    }
+}
+
+fn full_mem_crash(mut mem: Vec<FullWord>, mut dirty: Vec<Vec<u32>>, mut t: std.Tape, mode: u64) {
+    for i in 0..1024 {
+        if dirty[i].is_empty() { continue }
+        let chosen: u32 = if mode == 0 {
+            mem[i].saved
+        } else if mode == 1 {
+            dirty[i][dirty[i].len() - 1]
+        } else {
+            let pick = t.pick(dirty[i].len() + 1)
+            if pick == 0 { mem[i].saved } else { dirty[i][pick - 1] }
+        }
+        mem[i].cur = chosen
+        dirty[i].clear()
+        if chosen != mem[i].saved {
+            dirty[i].push(chosen)
+        }
+    }
+}
+
+fn check_oracle_replay(lin_order: Vec<u32>) -> Vec<u32> {
+    let q: Vec<u32> = []
+    let q_head: u64 = 0
+    let results: Vec<u32> = []
+    for i in 0..lin_order.len() {
+        let raw = lin_order[i]
+        match solution.decode_entry(raw) {
+            .Some(e) => {
+                match e.kind {
+                    .Put => {
+                        q.push(e.val)
+                        results.push(0)
+                    },
+                    .Take => {
+                        if q_head < q.len() {
+                            results.push(q[q_head])
+                            q_head += 1
+                        } else {
+                            results.push(0)
+                        }
+                    },
+                }
+            },
+            .None => { results.push(0) },
+        }
+    }
+    results
+}
+
+fn parse_mem_op(line: str) -> solution.MemOp {
+    let parts = line.trim().split(" ")
+    let head = parts[0]
+    if head == "load" {
+        let w = std.num.parse_u64(parts[1]) ?? 0
+        .Load(solution.Word { addr: w.to_u32() })
+    } else if head == "store" {
+        let w = std.num.parse_u64(parts[1]) ?? 0
+        let v = std.num.parse_u64(parts[2]) ?? 0
+        .Store(solution.Word { addr: w.to_u32() }, v.to_u32())
+    } else if head == "cas" {
+        let w = std.num.parse_u64(parts[1]) ?? 0
+        let old = std.num.parse_u64(parts[2]) ?? 0
+        let new = std.num.parse_u64(parts[3]) ?? 0
+        .Cas(solution.Word { addr: w.to_u32() }, old.to_u32(), new.to_u32())
+    } else if head == "add" {
+        let w = std.num.parse_u64(parts[1]) ?? 0
+        let d = std.num.parse_u64(parts[2]) ?? 0
+        .Add(solution.Word { addr: w.to_u32() }, d.to_u32())
+    } else {
+        let w = std.num.parse_u64(parts[1]) ?? 0
+        .Save(solution.Word { addr: w.to_u32() })
+    }
+}
+
+fn format_reply(r: solution.Reply) -> str {
+    match r {
+        .Ok => "ok",
+        .Val(v) => "${v.to_u64()}",
+    }
+}
+
+test "property: encoding round-trips all valid entries" {
+    verify.property(seed: 11, trials: 2000) { mut t =>
+        let tid = t.pick(4).to_u8()
+        let kind: solution.EntryKind = if t.bool() { .Put } else { .Take }
+        let seq = (t.pick(511) + 1).to_u16()
+        let val: u32 = match kind {
+            .Put => (t.pick(1000000) + 1).to_u32(),
+            .Take => 0,
+        }
+        let e = solution.Entry { tid, kind, seq, val }
+        let raw = solution.encode_entry(e)
+        if raw == 0 { return false }
+        match solution.decode_entry(raw) {
+            .Some(d) => d.tid == e.tid && d.kind == e.kind && d.seq == e.seq && d.val == e.val,
+            .None => false,
+        }
+    }
+}
+
+test "property: 4 threads, up to 40 ops/thread, random crashes via solution.answer" {
+    verify.property(seed: 42, trials: 1000) { mut t =>
+        let n_threads = t.pick(4) + 1
+        let mem = new_full_mem()
+        let dirty = new_dirty_mem()
+        let machs: Vec<solution.Machine> = []
+        let modes: Vec<u8> = []
+        let pending_line: Vec<str> = []
+        let answered_k: Vec<u64> = []
+        let answered_r: Vec<u32> = []
+        let issued: Vec<u64> = []
+        let interrupted_kind: Vec<u8> = []
+        let eff_kind_hist: Vec<Vec<u8>> = []
+        let eff_val_hist: Vec<Vec<u32>> = []
+        let lin_invoke: Vec<u64> = []
+        let lin_ret: Vec<u64> = []
+        let lin_raw: Vec<u32> = []
+        let lin_tid: Vec<u64> = []
+        let active_invoke: Vec<u64> = []
+        let active_kind: Vec<u8> = []
+        let active_val: Vec<u32> = []
+        let clock: u64 = 0
+        let total_steps = t.pick(120) + 40
+        for _ in 0..n_threads {
+            machs.push(solution.new())
+            modes.push(0)
+            pending_line.push("")
+            answered_k.push(0)
+            answered_r.push(0)
+            issued.push(0)
+            interrupted_kind.push(0)
+            eff_kind_hist.push([])
+            eff_val_hist.push([])
+            active_invoke.push(0)
+            active_kind.push(0)
+            active_val.push(0)
+        }
+        let max_total_ops: u64 = n_threads * 40
+        for _ in 0..total_steps {
+            let roll = t.pick(100)
+            if roll < 4 {
+                let cmode = t.pick(3)
+                full_mem_crash(mut mem, mut dirty, mut t, cmode)
+                for sl in 0..lin_raw.len() {
+                    if mem[sl + 1].cur == 0 {
+                        lin_raw[sl] = 0
+                        lin_invoke[sl] = 0
+                        lin_ret[sl] = 0
+                        lin_tid[sl] = 0
+                    }
+                }
+                for tid in 0..n_threads {
+                    if modes[tid] == 3 {
+                        interrupted_kind[tid] = active_kind[tid]
+                    }
+                    modes[tid] = 0
+                    machs[tid] = solution.new()
+                    pending_line[tid] = ""
+                }
+                continue
+            }
+            let tid = t.pick(n_threads)
+            if modes[tid] == 0 {
+                modes[tid] = 1
+                machs[tid] = solution.new()
+                let resp = solution.answer(mut machs[tid], "start $tid $n_threads")
+                pending_line[tid] = resp
+            } else if modes[tid] == 2 {
+                if issued[tid] >= 40 || lin_raw.len() >= max_total_ops { continue }
+                issued[tid] += 1
+                clock += 1
+                active_invoke[tid] = clock
+                let is_put = t.bool()
+                let req = if is_put {
+                    let v = (t.pick(1000000) + 1).to_u32()
+                    active_kind[tid] = 1
+                    active_val[tid] = v
+                    "put ${v.to_u64()}"
+                } else {
+                    active_kind[tid] = 2
+                    active_val[tid] = 0
+                    "take"
+                }
+                modes[tid] = 3
+                let resp = solution.answer(mut machs[tid], req)
+                pending_line[tid] = resp
+            } else {
+                let out_line = pending_line[tid]
+                let op = parse_mem_op(out_line)
+                let reply = full_mem_apply(mut mem, mut dirty, op)
+                if op is .Cas(w, old, new) {
+                    if w.addr >= 1 && old == 0 && reply is .Val(0) {
+                        clock += 1
+                        let slot = (w.addr - 1).to_u64()
+                        while lin_raw.len() <= slot {
+                            lin_raw.push(0)
+                            lin_invoke.push(0)
+                            lin_ret.push(0)
+                            lin_tid.push(0)
+                        }
+                        lin_raw[slot] = new
+                        lin_invoke[slot] = active_invoke[tid]
+                        lin_ret[slot] = 0
+                        lin_tid[slot] = tid
+                    }
+                }
+                let next_line = solution.answer(mut machs[tid], format_reply(reply))
+                if next_line.starts_with("ready ") {
+                    let parts = next_line.split(" ")
+                    let k = std.num.parse_u64(parts[1]) ?? 0
+                    let r = (std.num.parse_u64(parts[2]) ?? 0).to_u32()
+                    if k < answered_k[tid] { return false }
+                    if k == answered_k[tid] {
+                        if r != answered_r[tid] { return false }
+                        interrupted_kind[tid] = 0
+                    } else if k == answered_k[tid] + 1 && interrupted_kind[tid] != 0 {
+                        if interrupted_kind[tid] == 1 && r != 0 { return false }
+                        clock += 1
+                        let found_slot: u64 = 10000
+                        for sl in 0..lin_raw.len() {
+                            if lin_raw[sl] != 0 && lin_tid[sl] == tid && lin_ret[sl] == 0 {
+                                found_slot = sl
+                                break
+                            }
+                        }
+                        if found_slot >= lin_raw.len() { return false }
+                        if lin_invoke[found_slot] > clock { return false }
+                        lin_ret[found_slot] = clock
+                        let orec = check_oracle_replay(lin_raw)
+                        if orec[found_slot] != r { return false }
+                        answered_k[tid] = k
+                        answered_r[tid] = r
+                        eff_kind_hist[tid].push(interrupted_kind[tid])
+                        eff_val_hist[tid].push(r)
+                        interrupted_kind[tid] = 0
+                    } else {
+                        return false
+                    }
+                    modes[tid] = 2
+                    pending_line[tid] = ""
+                } else if next_line == "done" {
+                    clock += 1
+                    let found_slot: u64 = 10000
+                    for sl in 0..lin_raw.len() {
+                        if lin_raw[sl] != 0 && lin_tid[sl] == tid && lin_ret[sl] == 0 {
+                            found_slot = sl
+                            break
+                        }
+                    }
+                    if found_slot >= lin_raw.len() { return false }
+                    if lin_invoke[found_slot] > clock { return false }
+                    lin_ret[found_slot] = clock
+                    let orec = check_oracle_replay(lin_raw)
+                    if orec[found_slot] != 0 { return false }
+                    answered_k[tid] += 1
+                    answered_r[tid] = 0
+                    eff_kind_hist[tid].push(1)
+                    eff_val_hist[tid].push(0)
+                    modes[tid] = 2
+                    pending_line[tid] = ""
+                } else if next_line.starts_with("done ") {
+                    let parts = next_line.split(" ")
+                    let v = (std.num.parse_u64(parts[1]) ?? 0).to_u32()
+                    clock += 1
+                    let found_slot: u64 = 10000
+                    for sl in 0..lin_raw.len() {
+                        if lin_raw[sl] != 0 && lin_tid[sl] == tid && lin_ret[sl] == 0 {
+                            found_slot = sl
+                            break
+                        }
+                    }
+                    if found_slot >= lin_raw.len() { return false }
+                    if lin_invoke[found_slot] > clock { return false }
+                    lin_ret[found_slot] = clock
+                    let orec = check_oracle_replay(lin_raw)
+                    if orec[found_slot] != v { return false }
+                    answered_k[tid] += 1
+                    answered_r[tid] = v
+                    eff_kind_hist[tid].push(2)
+                    eff_val_hist[tid].push(v)
+                    modes[tid] = 2
+                    pending_line[tid] = ""
+                } else {
+                    pending_line[tid] = next_line
+                }
+            }
+        }
+        let final_mode = t.pick(3)
+        full_mem_crash(mut mem, mut dirty, mut t, final_mode)
+        let live_log: Vec<u32> = []
+        let scan: u64 = 1
+        while scan < 1024 && mem[scan].cur != 0 {
+            live_log.push(mem[scan].cur)
+            scan += 1
+        }
+        let oracle = check_oracle_replay(live_log)
+        for tid in 0..n_threads {
+            let m = solution.new()
+            let line = solution.answer(mut m, "start $tid $n_threads")
+            let steps: u64 = 0
+            while !line.starts_with("ready ") {
+                steps += 1
+                if steps > 3000 { return false }
+                let op = parse_mem_op(line)
+                let reply = full_mem_apply(mut mem, mut dirty, op)
+                line = solution.answer(mut m, format_reply(reply))
+            }
+            let parts = line.split(" ")
+            let k = std.num.parse_u64(parts[1]) ?? 0
+            let r = (std.num.parse_u64(parts[2]) ?? 0).to_u32()
+            if k < answered_k[tid] { return false }
+            let exp_k: u64 = 0
+            let exp_r: u32 = 0
+            for j in 0..live_log.len() {
+                if solution.decode_entry(live_log[j]) is .Some(e) && e.tid.to_u64() == tid {
+                    exp_k += 1
+                    exp_r = oracle[j]
+                }
+            }
+            if k != exp_k || r != exp_r { return false }
+            if k == answered_k[tid] && r != answered_r[tid] { return false }
+        }
+        true
+    }
+}
+
+test "property: full 4x40=160 ops R4 step limit and R5 save limit" {
+    verify.property(seed: 99, trials: 1000) { mut t =>
+        let mem = new_full_mem()
+        let dirty = new_dirty_mem()
+        let total = t.pick(160)
+        let q: Vec<u32> = []
+        let q_head: u64 = 0
+        let last_k: Vec<u64> = [0, 0, 0, 0]
+        let last_r: Vec<u32> = [0, 0, 0, 0]
+        for i in 0..total {
+            let tid = t.pick(4).to_u8()
+            let seq = (last_k[tid.to_u64()] + 1).to_u16()
+            let is_put = t.bool()
+            let v: u32 = if is_put { (t.pick(1000000) + 1).to_u32() } else { 0 }
+            let e = solution.Entry {
+                tid,
+                kind: if is_put { .Put } else { .Take },
+                seq,
+                val: v,
+            }
+            let raw = solution.encode_entry(e)
+            mem[i + 1].cur = raw
+            mem[i + 1].saved = raw
+            last_k[tid.to_u64()] += 1
+            if is_put {
+                q.push(v)
+                last_r[tid.to_u64()] = 0
+            } else {
+                if q_head < q.len() {
+                    last_r[tid.to_u64()] = q[q_head]
+                    q_head += 1
+                } else {
+                    last_r[tid.to_u64()] = 0
+                }
+            }
+        }
+        mem[0].cur = 0
+        mem[0].saved = 0
+        let stalled_mach = solution.new()
+        let stalled_op = solution.StepOut.Op(.Load(solution.Word { addr: 0 }))
+        if total < 159 && t.bool() {
+            let stid = t.pick(4).to_u8()
+            stalled_mach.tid = stid
+            stalled_mach.seq = (last_k[stid.to_u64()]).to_u16()
+            let _ = solution.begin(mut stalled_mach, .Put { val: 777 })
+            let s1 = solution.resume(mut stalled_mach, .Val(total.to_u32()))
+            if s1 is .Op(op1) {
+                let _ = full_mem_apply(mut mem, mut dirty, op1)
+                let s2 = solution.resume(mut stalled_mach, .Val(0))
+                if s2 is .Op(op2) {
+                    let _ = full_mem_apply(mut mem, mut dirty, op2)
+                    stalled_op = s2
+                }
+            }
+        }
+        let _ = stalled_op
+        let runner = solution.new()
+        let check_tid = t.pick(4).to_u8()
+        let out = solution.begin(mut runner, .Start { tid: check_tid, n_threads: 4 })
+        let start_steps: u64 = 0
+        while out is .Op(op) {
+            start_steps += 1
+            if start_steps > 3000 { return false }
+            let rep = full_mem_apply(mut mem, mut dirty, op)
+            out = solution.resume(mut runner, rep)
+        }
+        match out {
+            .Ans(.Ready { k, r }) => {
+                if k.to_u64() < last_k[check_tid.to_u64()] { return false }
+                if k.to_u64() == last_k[check_tid.to_u64()] && r != last_r[check_tid.to_u64()] { return false }
+            },
+            _ => { return false },
+        }
+        let op_req: solution.Request = if t.bool() {
+            .Put { val: (t.pick(1000000) + 1).to_u32() }
+        } else {
+            .Take
+        }
+        let out2 = solution.begin(mut runner, op_req)
+        let op_steps: u64 = 0
+        let op_saves: u64 = 0
+        while out2 is .Op(op) {
+            op_steps += 1
+            if op is .Save(_) { op_saves += 1 }
+            if op_steps > 3000 { return false }
+            let rep = full_mem_apply(mut mem, mut dirty, op)
+            out2 = solution.resume(mut runner, rep)
+        }
+        if op_saves > 10 { return false }
+        true
+    }
+}

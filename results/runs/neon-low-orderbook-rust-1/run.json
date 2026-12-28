@@ -1,0 +1,30 @@
+{
+ "agent": {
+  "cost": null,
+  "ended": "success",
+  "tokens": {
+   "cached": 613793,
+   "input": 691030,
+   "output": 30808
+  },
+  "turns": 22,
+  "words": "I've written the reference model and `proptest` suite in [matching_engine.rs](file:///home/user/.cache/verify-bench/runs/neon-low-orderbook-rust-1/work/tests/matching_engine.rs) and started `cargo test`; waiting for it to finish.\nImplemented the matching engine and verification suite, and `./check.sh` passed.\n\n- **Implementation**: [src/lib.rs](file:///home/user/.cache/verify-bench/runs/neon-low-orderbook-rust-1/work/src/lib.rs) \u2014 deterministic order book behind `Machine::answer` using `BTreeMap`/`VecDeque`/`BTreeSet`, typed request/event enums, `Option<NonZeroU64>` iceberg peaks, and `u128` level/FOK totals.\n- **Tests**: [tests/matching_engine.rs](file:///home/user/.cache/verify-bench/runs/neon-low-orderbook-rust-1/work/tests/matching_engine.rs) \u2014 independent flat-vector reference model (`RefBook`), 1000-case `proptest` suites for R1\u2013R4, a 10,000-order max-value R4 test, targeted edge-case tests (iceberg replenishment, self-trade prevention, FOK/POST, amend priority), and planted-bug tests confirming each rule's check catches violations.\n- **Claim**: [CLAIM.json](file:///home/user/.cache/verify-bench/runs/neon-low-orderbook-rust-1/work/CLAIM.json) \u2014 validated by `claim.py` inside `./check.sh`.\n"
+ },
+ "arm": "rust",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 10 tests\n..........\ntest result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\ncheck: everything passed\n"
+ },
+ "effort": "low",
+ "ended_at": 1798484350,
+ "exit": 0,
+ "full_name": "gemini-4-neon",
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "neon",
+ "rep": 1,
+ "seconds": 253,
+ "task": "orderbook",
+ "timed_out": false
+}

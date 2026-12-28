@@ -1,0 +1,30 @@
+{
+ "agent": {
+  "cost": null,
+  "ended": "success",
+  "tokens": {
+   "cached": 3033043,
+   "input": 3199209,
+   "output": 126415
+  },
+  "turns": 36,
+  "words": "Running `blood test queue_tests.blood --release` in the background; waiting for the exhaustive model checks to complete.\nRunning the 3-thread, 2-op, 1-crash exhaustive model check (`3t_2o_1c`) in the background.\nWaiting for the `2t_3o_1c` dev run to print its exact proved state count and depth.\n`./check.sh` passed all 11 tests and is finishing `blood build` and `claim.py`.\nImplemented the wait-free, durable linearizable FIFO queue in [solution.blood](file:///home/user/.cache/verify-bench/runs/helium-high-pqueue-blood-1/work/solution.blood), verified all rules in [queue_tests.blood](file:///home/user/.cache/verify-bench/runs/helium-high-pqueue-blood-1/work/queue_tests.blood), removed `example_tests.blood`, wrote [CLAIM.json](file:///home/user/.cache/verify-bench/runs/helium-high-pqueue-blood-1/work/CLAIM.json), and `./check.sh` passes.\n\n### Design ([solution.blood](file:///home/user/.cache/verify-bench/runs/helium-high-pqueue-blood-1/work/solution.blood))\n- **Memory layout:** Word `0` stores the monotonic `SAVED` prefix watermark; words `1..1023` store write-once `u32` log entries packing `tid` (2 bits), `kind` (`Take`/`Put`, 1 bit), non-zero `seq` (9 bits, `1..511`), and `val` (20 bits, `0..1_048_575`).\n- **Typed edge-parsed state machine:** Requests, memory operations, replies, answers, and all intermediate phases are enums/small `Copy` structs with no heap state inside `Machine`. `answer` parses once at the edge and delegates to `begin` / `resume`.\n- **Persistence & wait-freedom:**\n  - Before advancing past any non-zero slot `idx >= SAVED`, every thread calls `save(LOG[idx])` and then `cas(SAVED, idx, idx + 1)`.\n  - Because `SAVED` never advances past an unsaved slot and entries are write-once, surviving entries always form a contiguous prefix across crashes, and at most one unsaved slot (`LOG[SAVED]`) can exist ahead of `SAVED` during solo execution (at most **2 `save`s** per solo `put`/`take`, well under R5's limit of 10).\n  - `start` scans from `0`, helps save any entries at `idx >= saved_hint`, and computes `(k, r)` directly from the log prefix. Both `start` and `take` compute the popped value with a two-pass `balance` / `popped` scan using constant state (zero queue buffer).\n- **Solo budget:** With the spec bound of up to 4 threads \u00d7 40 ops (`160` entries), solo `put` takes ~5\u20138 steps (\u22642 saves), solo `take` takes \u2264326 steps (\u22642 saves), and worst-case `start` with `SAVED == 0` takes \u2264642 steps (well under R4's limit of 3000).\n\n### Verification ([queue_tests.blood](file:///home/user/.cache/verify-bench/runs/helium-high-pqueue-blood-1/work/queue_tests.blood))\n- **Exhaustive `verify` model checks (`Proved` on R1\u2013R5, driving the real `solution.begin`/`solution.resume` with independent per-word crash choices where dirty values stay dirty until `save`):**\n  - `2t_3o_1c`: `PROVED` 1,720,543 states, 3,103,699 edges, depth 59\n  - `2t_2o_2c`: `PROVED` 225,710 states, 475,322 edges, depth 53\n  - `3t_1o_1c`: `PROVED` 25,227 states, 65,865 edges, depth 29\n  - `3t_2o_0c`: `PROVED` 84,610 states, 183,084 edges, depth 35\n  - `2t_3o_0c`: `PROVED` 31,914 states, 51,062 edges, depth 37\n  - `2t_2o_1c`: `PROVED` 59,833 states, 107,611 edges, depth 44\n  - `2t_1o_2c`: `PROVED` 3,966 states, 8,572 edges, depth 26\n- **Mutation checks:** `verify.assert_all_break` verified that planted faults for R1 (wrong take value), R2 (dropped `save`), R3 (wrong `k` and wrong `r`), R4 (spin on CAS), and R5 (>10 saves) are each caught by their respective invariant.\n- **Property tests (`verify.property`):**\n  - Entry encoding round-trip (2,000 trials): passed.\n  - 4 threads, up to 40 ops/thread, full 1024-word memory, random crashes via `solution.answer` (1,000 trials): passed.\n  - Full up to 160-op restart (`SAVED` reset to 0) and solo R4/R5 test (1,000 trials): passed.\n\n### Final Checks\n- `./check.sh` passed (`blood check`, `blood lint`, `blood test --release`: 11/11 passed, `blood build -o ./solution.bin`, `python3 claim.py`).\n- Smoke-tested `./solution.bin` over stdin/stdout with `start 0 2`, `put 42`, and `take` -> `done 42`.\n"
+ },
+ "arm": "blood",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "ok: check\nqueue_tests.blood:173:1: advice lint[large_copy_struct] (queue_tests.World): `@derive(Copy)` struct `queue_tests.World` is 392 bytes (limit 64 bytes) | fix: remove `Copy` from `@derive(...)` so values move instead of copying implicitly (parameters borrow by default), or allow `large_copy_struct` in blood-lint.json\nok listed=0 picked=11 executed=11 passed=11 failed=0 skipped=0 refused=0\nok: built app.main -> ./solution.bin\ncheck: everything passed\nwarning[dbg_in_release]: `dbg` is stripped in release builds (called from queue_tests.report_proof); omit `--release` or pass `--dev` to print\n"
+ },
+ "effort": "high",
+ "ended_at": 1798483958,
+ "exit": 0,
+ "full_name": "gemini-helium",
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "helium",
+ "rep": 1,
+ "seconds": 477,
+ "task": "pqueue",
+ "timed_out": false
+}

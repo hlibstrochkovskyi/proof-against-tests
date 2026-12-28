@@ -1,0 +1,21 @@
+{
+  "rules": {
+    "R1": {
+      "status": "proved",
+      "how": "Exhaustively model-checked all 4-step sequences of new (gtc/ioc/fok/post, iceberg and normal, 2 owners, 2 prices), cancel, amend, and depth against an independent flat-book oracle, plus 1000 random differential trials."
+    },
+    "R2": {
+      "status": "proved",
+      "how": "Exhaustively model-checked all 4-step sequences including duplicate IDs, unknown or wrong-owner cancel and amend, and crossing post orders against an independent oracle, plus 1000 random differential trials."
+    },
+    "R3": {
+      "status": "proved",
+      "how": "Exhaustively model-checked all 4-step sequences verifying depth level prices and visible quantity sums against an independent oracle, plus 1000 random differential trials."
+    },
+    "R4": {
+      "status": "tested",
+      "how": "Verified with 1000 random differential trials near 10^12 prices and quantities and a unit test summing 10000 orders of 10^12 (total 10^16) in u64 without overflow."
+    }
+  },
+  "bugs": []
+}

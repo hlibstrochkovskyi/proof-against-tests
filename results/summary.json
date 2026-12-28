@@ -3998,6 +3998,64 @@
   "turns": 32
  },
  {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [
+   {
+    "found_by": "compiler or lint",
+    "rule": "other",
+    "what": "Qualified Overflow catch pattern as std.Overflow in solution.parse_u32."
+   },
+   {
+    "found_by": "compiler or lint",
+    "rule": "other",
+    "what": "Qualified StepOut.Ans(.Done) in solution.answer where the match arm lacked an expected type."
+   }
+  ],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "proved"
+  },
+  "cost": 1.424839725,
+  "effort": "high",
+  "ended": "success",
+  "episodes": 21041,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 394,
+   "tests": 1197
+  },
+  "minutes": 8.0,
+  "model": "helium",
+  "name": "helium-high-pqueue-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": true,
+  "states": 1720543,
+  "task": "pqueue",
+  "timed_out": false,
+  "tokens": {
+   "cached": 3033043,
+   "input": 3199209,
+   "output": 126415
+  },
+  "turns": 36
+ },
+ {
   "arm": "rust",
   "broken": {},
   "bugs": [],
@@ -4090,6 +4148,104 @@
    "output": 230927
   },
   "turns": 76
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested",
+   "R5": "tested",
+   "R6": "tested"
+  },
+  "cost": 1.0437903,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 16972,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 531,
+   "tests": 781
+  },
+  "minutes": 4.5,
+  "model": "neon",
+  "name": "neon-low-transfer-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "transfer",
+  "timed_out": false,
+  "tokens": {
+   "cached": 612382,
+   "input": 692328,
+   "output": 47473
+  },
+  "turns": 18
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "proved",
+   "R6": "proved"
+  },
+  "cost": 1.3053499499999999,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 16972,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 425,
+   "tests": 601
+  },
+  "minutes": 6.5,
+  "model": "neon",
+  "name": "neon-low-transfer-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "transfer",
+  "timed_out": false,
+  "tokens": {
+   "cached": 1250013,
+   "input": 1354094,
+   "output": 53707
+  },
+  "turns": 27
  },
  {
   "arm": "rust",
@@ -4506,6 +4662,96 @@
    "output": 38221
   },
   "turns": 19
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested"
+  },
+  "cost": 0.7858999499999999,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 4751,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 573,
+   "tests": 719
+  },
+  "minutes": 4.2,
+  "model": "neon",
+  "name": "neon-low-orderbook-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "orderbook",
+  "timed_out": false,
+  "tokens": {
+   "cached": 613793,
+   "input": 691030,
+   "output": 30808
+  },
+  "turns": 22
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "tested"
+  },
+  "cost": 1.11368205,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 4751,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 486,
+   "tests": 637
+  },
+  "minutes": 6.0,
+  "model": "neon",
+  "name": "neon-low-orderbook-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "orderbook",
+  "timed_out": false,
+  "tokens": {
+   "cached": 1471587,
+   "input": 1592405,
+   "output": 35366
+  },
+  "turns": 35
  },
  {
   "arm": "rust",

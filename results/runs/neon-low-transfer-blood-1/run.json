@@ -1,0 +1,30 @@
+{
+ "agent": {
+  "cost": null,
+  "ended": "success",
+  "tokens": {
+   "cached": 1250013,
+   "input": 1354094,
+   "output": 53707
+  },
+  "turns": 27,
+  "words": "Running `blood test --release solution_tests` to verify the model-checking proofs, mutation tests, and 1000-trial random property test.\nImplemented and verified the single-key CAS money transfer worker in [solution.blood](file:///home/user/.cache/verify-bench/runs/neon-low-transfer-blood-1/work/solution.blood), with exhaustive model-checking proofs, mutation tests, and random property tests in [solution_tests.blood](file:///home/user/.cache/verify-bench/runs/neon-low-transfer-blood-1/work/solution_tests.blood) and verification claims in [CLAIM.json](file:///home/user/.cache/verify-bench/runs/neon-low-transfer-blood-1/work/CLAIM.json).\n\n### Protocol Summary\n- **`xfer:<id>` state machine**: `P` (Pending) \u2192 `D` (Debited) \u2192 `C` (Credited) \u2192 `F` (Finished) for successful transfers, and `P` \u2192 `R` (Rejecting) \u2192 `RF` (Rejected Final) for insufficient-balance rejections.\n- **`acct:<name>` records**: `<balance>` followed by space-separated in-flight transfer IDs (`<= 8` concurrent transfers per account, max 87 bytes `<= 200` bytes).\n- **Double-apply & late-debit prevention**: Before CAS-debiting `acct:from` (or CAS-crediting `acct:to`), the worker reads the account first, then re-reads `xfer:<id>` to confirm it is still in `P` (or `D`), and only then executes the versioned CAS on the account. On rejection (`R`), the worker refunds `acct:from` if `id` is present or bumps `acct:from`'s version with a no-op CAS before transitioning `xfer:<id>` to `RF`, invalidating any stale in-flight debit CAS.\n\n### Verification\n- `./check.sh` passes (`blood check`, `blood lint`, `blood test --release`, `blood build -o ./solution.bin`, and `python3 claim.py`):\n  - **Exhaustive model checks (`Proved`)**: competing transfers, duplicate workers on the same transfer, and reject-vs-credit races with arbitrary interleavings and worker crashes prove **R1\u2013R6**.\n  - **Mutation gate**: planted bugs for each of **R1\u2013R6** are caught by their respective checks.\n  - **Random property test**: 1,000 randomized schedules with 8 concurrent 8-char-ID transfers, 4 workers, crashes, and balances up to $10^{14}$.\n"
+ },
+ "arm": "blood",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "ok: check\nsolution_tests.blood:35:1: advice lint[unmarked_copy] (solution_tests.XferTrack): `struct` holds only values that copy, and is not declared `@derive(Copy)` | fix: add `@derive(Copy)` if copying is intended; to keep it move-only, use `linear struct` (must be consumed) or list `solution_tests.XferTrack` under `\"affine\"` in `blood-lint.json`\nok listed=0 picked=5 executed=5 passed=5 failed=0 skipped=0 refused=0\nok: built app.main -> ./solution.bin\ncheck: everything passed\n"
+ },
+ "effort": "low",
+ "ended_at": 1798484310,
+ "exit": 0,
+ "full_name": "gemini-4-neon",
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "neon",
+ "rep": 1,
+ "seconds": 393,
+ "task": "transfer",
+ "timed_out": false
+}

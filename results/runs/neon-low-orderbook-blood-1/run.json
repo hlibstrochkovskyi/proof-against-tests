@@ -1,0 +1,30 @@
+{
+ "agent": {
+  "cost": null,
+  "ended": "success",
+  "tokens": {
+   "cached": 1471587,
+   "input": 1592405,
+   "output": 35366
+  },
+  "turns": 35,
+  "words": "Implemented the matching engine in [solution.blood](file:///home/user/.cache/verify-bench/runs/neon-low-orderbook-blood-1/work/solution.blood), added exhaustive model-checking, mutation, differential property, and unit tests in [solution_tests.blood](file:///home/user/.cache/verify-bench/runs/neon-low-orderbook-blood-1/work/solution_tests.blood), removed `example_tests.blood`, and recorded the verification claims in [CLAIM.json](file:///home/user/.cache/verify-bench/runs/neon-low-orderbook-blood-1/work/CLAIM.json).\n\n### Summary\n- **Implementation ([solution.blood](file:///home/user/.cache/verify-bench/runs/neon-low-orderbook-blood-1/work/solution.blood)):**\n  - Typed request/event/order enums and structs (`Side`, `Kind`, `RejectReason`, `Request`, `Event`, `RestingOrder`, `PriceLevel`, `OrderLoc`, `Machine`), parsed once at the edge.\n  - Supports `new` (`gtc`, `ioc`, `fok`, `post`, icebergs with peak replenishment and queue rotation, self-trade prevention), `cancel`, `amend` (in-place shrink hiding-first vs. cancel-and-reenter as `gtc`), `depth`, and `duplicate`/`unknown`/`cross` rejects.\n  - Uses `u64` arithmetic throughout, safely handling prices/quantities up to `10^12` and sums of up to `10,000` max-size orders (`10^16`).\n- **Verification ([solution_tests.blood](file:///home/user/.cache/verify-bench/runs/neon-low-orderbook-blood-1/work/solution_tests.blood)):**\n  - Exhaustive `verify.Model` check (`Proved`) over 4-step sequences driving `solution.answer` against an independent flat-book oracle and book-invariant checks for R1, R2, and R3.\n  - Mutation checks (`verify.breaks`) confirming planted bugs for R1, R2, R3, and R4 are caught.\n  - Two 1,000-trial `verify.property` differential test suites (standard and `10^12`-scale large numbers) plus unit tests for 10,000-order `10^16` sums, iceberg queue rotation, STP, and in-place amend.\n- **Result:** `./check.sh` passed (`blood check`, `blood lint`, `blood test --release`, `blood build -o ./solution.bin`, and `claim.py`).\n"
+ },
+ "arm": "blood",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "ok: check\nok: 0 lint findings\nok listed=0 picked=8 executed=8 passed=8 failed=0 skipped=0 refused=0\nok: built app.main -> ./solution.bin\ncheck: everything passed\n"
+ },
+ "effort": "low",
+ "ended_at": 1798484623,
+ "exit": 0,
+ "full_name": "gemini-4-neon",
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "neon",
+ "rep": 1,
+ "seconds": 360,
+ "task": "orderbook",
+ "timed_out": false
+}
