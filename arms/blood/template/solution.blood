@@ -1,0 +1,11 @@
+namespace solution
+
+@derive(Copy)
+pub struct Machine { handled: u64 }
+
+pub fn new() -> Machine { Machine { handled: 0 } }
+
+pub fn answer(mut m: Machine, _line: str) -> str {
+    m.handled += 1
+    "-"
+}

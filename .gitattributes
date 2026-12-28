@@ -1,0 +1,3 @@
+results/** linguist-vendored
+report/index.html linguist-generated
+report/*.svg linguist-generated

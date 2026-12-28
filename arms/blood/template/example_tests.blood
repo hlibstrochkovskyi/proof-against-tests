@@ -1,0 +1,102 @@
+namespace example_tests
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Door { Inner, Outer }
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Airlock { inner: bool, outer: bool }
+
+fn request(mut a: Airlock, door: Door, open: bool) -> bool {
+    match door {
+        .Inner => { if open && a.outer { return false }; a.inner = open },
+        .Outer => { if open && a.inner { return false }; a.outer = open },
+    }
+    true
+}
+
+fn request_unchecked(mut a: Airlock, door: Door, open: bool) -> bool {
+    match door { .Inner => { a.inner = open }, .Outer => { a.outer = open } }
+    true
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct World { code: Airlock, inner_open: bool, outer_open: bool, presses: u8 }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Act { Open(Door), Close(Door) }
+
+@derive(Copy)
+pub struct Station { broken: bool, presses: u8 }
+
+fn next(m: Station, w: World, act: Act) -> Option<World> {
+    if w.presses == m.presses { return .None }
+    let n = w
+    n.presses += 1
+    let (door, open) = match act { .Open(d) => (d, true), .Close(d) => (d, false) }
+    let granted = if m.broken { request_unchecked(mut n.code, door, open) } else { request(mut n.code, door, open) }
+    if granted { match door { .Inner => { n.inner_open = open }, .Outer => { n.outer_open = open } } }
+    .Some(n)
+}
+
+impl verify.Named<Act> for Station {
+    fn action_name(_m: Self, act: Act) -> str {
+        match act { .Open(d) => "open $d", .Close(d) => "close $d" }
+    }
+}
+
+impl verify.Model<World, Act> for Station {
+    fn init(_m: Self, mut out: Vec<World>) {
+        out.push(World { code: Airlock { inner: false, outer: false }, inner_open: false, outer_open: false, presses: 0 })
+    }
+    fn actions(m: Self, w: World, mut out: Vec<Act>) {
+        let all: [Act; 4] = [.Open(.Inner), .Open(.Outer), .Close(.Inner), .Close(.Outer)]
+        for i in 0..4 { if next(m, w, all[i]) is .Some(_) { out.push(all[i]) } }
+    }
+    fn step(m: Self, w: World, act: Act) -> Option<World> { next(m, w, act) }
+    fn check(_m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        if w.inner_open && w.outer_open {
+            broken.push(verify.FailureId.invariant("air", verify.FailureKind.Custom("both doors are open")))
+        }
+    }
+}
+
+fn explore(m: Station) -> verify.Proof<Act> {
+    verify.spec<Station, World, Act>(m).try_explore(.{ name: "airlock", deadlock: false }).verdict
+}
+
+fn tell(m: Station, proof: verify.Proof<Act>) -> str {
+    match proof {
+        .Proved { stats: .Graph { states, edges, depth, .. } } => "PROVED $states states, $edges edges, depth $depth",
+        .Bounded { states, depth, .. } => "NOT A PROOF, stopped after $states states at depth $depth",
+        .Violated { id, witness: .Trace { steps, .. }, .. } => {
+            let out = "VIOLATED ${id.text()}"
+            for i in 0..steps.len() { out.push("\n    ${i + 1}. ${verify.Named.action_name(m, steps[i])}") }
+            out
+        },
+        _ => "NO VERDICT",
+    }
+}
+
+test "airlock: every sequence of presses is safe" {
+    let m = Station { broken: false, presses: 8 }
+    let proof = explore(m)
+    let _ = dbg(tell(m, proof))
+    proof.assert_proved()
+}
+
+test "airlock: the model catches a missing check" {
+    verify.assert_all_break([verify.breaks("no interlock", explore(Station { broken: true, presses: 8 }), op: .Some("air"))])
+}
+
+test "airlock: random presses never open both doors" {
+    verify.property(seed: 1, trials: 1000) { mut t =>
+        let code = Airlock { inner: false, outer: false }
+        let safe = true
+        for _ in 0..t.pick(50) {
+            let door: Door = if t.bool() { .Inner } else { .Outer }
+            let _ = request(mut code, door, t.bool())
+            if code.inner && code.outer { safe = false }
+        }
+        safe
+    }
+}
