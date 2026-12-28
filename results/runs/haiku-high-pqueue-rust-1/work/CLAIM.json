@@ -1,0 +1,10 @@
+{
+  "rules": {
+    "R1": { "status": "tested", "how": "Random schedules with bursts, crashes and per-word losses drive the real Machine code, and a linearizability search over all effective requests (interrupted ones end at ready) must find a FIFO order." },
+    "R2": { "status": "tested", "how": "The same random worlds revert unsaved words to any value since their last save, and a final crash followed by thread 0 draining the queue must be consistent with every answered put and take." },
+    "R3": { "status": "tested", "how": "Each ready line must report the count of requests already answered or one more for the interrupted request, with result 0 for a put, and the counted results must fit a FIFO order." },
+    "R4": { "status": "tested", "how": "A lone thread run after a random prefix with crashes is counted in memory operations and must finish within 3000; the algorithm never waits and each scan is bounded by 256 slots." },
+    "R5": { "status": "tested", "how": "The same lone-thread runs count save calls per put or take and must stay at or below 10; the algorithm uses at most 5." }
+  },
+  "bugs": []
+}

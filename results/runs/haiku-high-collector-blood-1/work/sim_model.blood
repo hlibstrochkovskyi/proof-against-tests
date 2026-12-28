@@ -1,0 +1,40 @@
+namespace sim
+
+@derive(Copy, Eq, Hash)
+pub struct Cfg {
+    apps: u64,
+    objects: u64,
+    budget: u64,
+    cbudget: u64,
+}
+
+impl verify.Named<A> for Cfg {
+    fn action_name(_m: Self, a: A) -> str {
+        if a.issue { return "issue t${a.t} kind${a.p}" }
+        "run t${a.t}"
+    }
+}
+
+impl verify.Model<Sys, A> for Cfg {
+    fn init(m: Self, mut out: Vec<Sys>) {
+        out.push(init(m.apps, m.objects, m.budget, m.cbudget))
+    }
+    fn actions(m: Self, w: Sys, mut out: Vec<A>) {
+        for a in enabled(w) { out.push(a) }
+    }
+    fn step(m: Self, w: Sys, a0: A) -> Option<Sys> {
+        let s = w
+        .Some(act(mut s, a0))
+    }
+    fn check(m: Self, w: Sys, mut broken: Vec<verify.FailureId>) {
+        if w.viol != 0 {
+            broken.push(verify.FailureId.invariant("rules", verify.FailureKind.Custom("viol ${w.viol}")))
+        }
+    }
+}
+
+test "every reachable state keeps the rules" {
+    let cfg = Cfg { apps: 2, objects: 3, budget: 1, cbudget: 2 }
+    let proof = verify.spec<Cfg, Sys, A>(cfg).try_explore(.{ name: "gc", deadlock: false }).verdict
+    proof.assert_proved()
+}

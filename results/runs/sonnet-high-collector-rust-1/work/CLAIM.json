@@ -1,0 +1,12 @@
+{
+  "rules": {
+    "R1": { "status": "proved", "how": "Every interleaving of the real code was checked for 1 to 3 apps, 4 objects, bounded request and collection counts from the start states in tests/rules/exhaustive.rs; larger heaps and 4 apps are only randomly tested." },
+    "R2": { "status": "proved", "how": "Checked in the same exhaustive searches at every collection end (bounded collection counts, 4 objects); larger sizes are only randomly tested." },
+    "R3": { "status": "proved", "how": "Every read answer and every field write was checked in the same exhaustive searches within their bounds; larger sizes are only randomly tested." },
+    "R4": { "status": "proved", "how": "Every app request in the same exhaustive searches finished within the limit, and no app request path has a loop (at most 3 operations)." },
+    "R5": { "status": "tested", "how": "3000 random fair schedules with up to 4 busy apps and 16 objects after an arbitrary prefix, plus the pause-gap check in all other runs." }
+  },
+  "bugs": [
+    { "rule": "R5", "found_by": "random test", "what": "A collection that never had to wait did not pause, so back-to-back collections could exceed 1500 steps without a pause." }
+  ]
+}

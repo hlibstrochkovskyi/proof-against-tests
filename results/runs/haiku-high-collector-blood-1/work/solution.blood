@@ -1,0 +1,528 @@
+namespace solution
+
+@derive(Copy, Eq, Hash)
+pub enum Op {
+    Load(u64),
+    Store(u64, u64),
+    Cas(u64, u64, u64),
+    Add(u64, u64),
+    Get(u64, u64),
+    Put(u64, u64, u64),
+    Take,
+    Free(u64),
+    Pause,
+    Answer(u64),
+}
+
+@derive(Copy, Eq, Hash)
+pub struct Step {
+    m: Machine,
+    op: Op,
+}
+
+@derive(Copy, Eq, Hash)
+pub struct Machine {
+    collector: bool,
+    me: u64,
+    apps: u64,
+    objects: u64,
+    held: u64,
+    seq: u64,
+    kind: u64,
+    o: u64,
+    f: u64,
+    v: u64,
+    pc: u64,
+    ret: u64,
+    idx: u64,
+    jdx: u64,
+    mc0: u64,
+    s: u64,
+    x: u64,
+}
+
+pub fn new() -> Machine {
+    Machine { collector: false, me: 0, apps: 1, objects: 4, held: 0, seq: 0, kind: 0, o: 0, f: 0, v: 0, pc: 0, ret: 0, idx: 0, jdx: 0, mc0: 0, s: 0, x: 0 }
+}
+
+pub fn mark_word(x: u64) -> u64 { x }
+
+pub fn alloc_word(x: u64) -> u64 { 16 + x }
+
+pub fn seq_word(i: u64) -> u64 { 40 + i }
+
+pub fn slot_word(i: u64, j: u64) -> u64 { 48 + 6 * i + j }
+
+pub fn mc_word() -> u64 { 80 }
+
+pub fn slot_content(held: u64, j: u64) -> u64 { (held >> (5 * j)) & 31 }
+
+pub fn held_has(held: u64, x: u64) -> bool {
+    if x == 1 { return true }
+    for j in 0..6 {
+        if slot_content(held, j) == x { return true }
+    }
+    false
+}
+
+pub fn free_slot(held: u64) -> u64 {
+    for j in 0..6 {
+        if slot_content(held, j) == 0 { return j }
+    }
+    6
+}
+
+pub fn slot_of(held: u64, x: u64) -> u64 {
+    for j in 0..6 {
+        if slot_content(held, j) == x { return j }
+    }
+    6
+}
+
+pub fn with_slot(held: u64, j: u64, x: u64) -> u64 {
+    held - (slot_content(held, j) << (5 * j)) + (x << (5 * j))
+}
+
+pub fn step(mut m: Machine, res: u64) -> Step {
+    if m.pc == 60 { return mark_step(mut m, res) }
+    if m.pc == 61 { return mark_step(mut m, res) }
+    if m.pc == 62 { return mark_step(mut m, res) }
+    if m.collector { return collector_step(mut m, res) }
+    app_step(mut m, res)
+}
+
+fn mark_step(mut m: Machine, res: u64) -> Step {
+    if m.pc == 60 {
+        m.pc = 61
+        return Step { m: m, op: .Cas(mark_word(m.x), 0, 1) }
+    }
+    if m.pc == 61 {
+        if res == 0 {
+            m.pc = 62
+            return Step { m: m, op: .Add(mc_word(), 0) }
+        }
+        m.pc = m.ret
+        return step(mut m, 0)
+    }
+    m.pc = m.ret
+    step(mut m, 0)
+}
+
+fn app_step(mut m: Machine, res: u64) -> Step {
+    if m.pc == 0 {
+        if m.kind == 5 {
+            m.v = 0
+            m.pc = 31
+            return step(mut m, 0)
+        }
+        if m.kind == 2 {
+            let op: Op = .Put(m.o, m.f, m.v)
+            m.v = 0
+            m.pc = 31
+            return Step { m: m, op: op }
+        }
+        if m.kind == 4 {
+            if m.o == 1 || held_has(m.held, m.o) == false {
+                m.v = 0
+                m.pc = 31
+                return step(mut m, 0)
+            }
+            m.x = m.o
+            m.ret = 41
+            m.pc = 60
+            return step(mut m, 0)
+        }
+        if m.kind == 1 {
+            m.seq += 1
+            m.pc = 10
+            return Step { m: m, op: .Store(seq_word(m.me), m.seq) }
+        }
+        m.seq += 1
+        m.pc = 20
+        return Step { m: m, op: .Store(seq_word(m.me), m.seq) }
+    }
+    if m.pc == 10 {
+        m.pc = 11
+        return Step { m: m, op: .Get(m.o, m.f) }
+    }
+    if m.pc == 11 {
+        m.v = res
+        if res == 0 {
+            m.pc = 30
+            return step(mut m, 0)
+        }
+        if held_has(m.held, res) {
+            m.x = res
+            m.ret = 30
+            m.pc = 60
+            return step(mut m, 0)
+        }
+        let j = free_slot(m.held)
+        m.held = with_slot(m.held, j, res)
+        m.pc = 12
+        return Step { m: m, op: .Store(slot_word(m.me, j), res) }
+    }
+    if m.pc == 12 {
+        m.x = m.v
+        m.ret = 30
+        m.pc = 60
+        return step(mut m, 0)
+    }
+    if m.pc == 20 {
+        m.pc = 21
+        return Step { m: m, op: .Take }
+    }
+    if m.pc == 21 {
+        m.v = res
+        let j = free_slot(m.held)
+        m.held = with_slot(m.held, j, res)
+        m.pc = 22
+        return Step { m: m, op: .Store(slot_word(m.me, j), res) }
+    }
+    if m.pc == 22 {
+        m.x = m.v
+        m.ret = 23
+        m.pc = 60
+        return step(mut m, 0)
+    }
+    if m.pc == 23 {
+        m.pc = 30
+        return Step { m: m, op: .Store(alloc_word(m.v), 1) }
+    }
+    if m.pc == 30 {
+        m.seq += 1
+        m.pc = 31
+        return Step { m: m, op: .Store(seq_word(m.me), m.seq) }
+    }
+    if m.pc == 31 {
+        m.pc = 32
+        return Step { m: m, op: .Answer(m.v) }
+    }
+    if m.pc == 41 {
+        let j = slot_of(m.held, m.o)
+        m.held = with_slot(m.held, j, 0)
+        m.v = 0
+        m.pc = 42
+        return Step { m: m, op: .Store(slot_word(m.me, j), 0) }
+    }
+    if m.pc == 42 {
+        m.pc = 31
+        return step(mut m, 0)
+    }
+    m.pc = 31
+    step(mut m, 0)
+}
+
+fn collector_step(mut m: Machine, res: u64) -> Step {
+    if m.pc == 0 {
+        m.idx = 1
+        m.pc = 100
+        return step(mut m, 0)
+    }
+    if m.pc == 100 {
+        if m.idx > m.objects {
+            m.pc = 104
+            return step(mut m, 0)
+        }
+        let x = m.idx
+        m.idx += 1
+        return Step { m: m, op: .Store(mark_word(x), 0) }
+    }
+    if m.pc == 104 {
+        m.pc = 110
+        return Step { m: m, op: .Store(mark_word(1), 1) }
+    }
+    if m.pc == 110 {
+        m.pc = 111
+        return Step { m: m, op: .Pause }
+    }
+    if m.pc == 111 {
+        m.pc = 112
+        return Step { m: m, op: .Load(mc_word()) }
+    }
+    if m.pc == 112 {
+        m.mc0 = res
+        m.jdx = 0
+        m.pc = 120
+        return step(mut m, 0)
+    }
+    if m.pc == 120 {
+        if m.jdx >= m.apps * 6 {
+            m.idx = 1
+            m.pc = 130
+            return step(mut m, 0)
+        }
+        m.pc = 121
+        return Step { m: m, op: .Load(slot_word(m.jdx / 6, m.jdx % 6)) }
+    }
+    if m.pc == 121 {
+        if res == 0 {
+            m.jdx += 1
+            m.pc = 120
+            return step(mut m, 0)
+        }
+        m.x = res
+        m.ret = 122
+        m.pc = 60
+        return step(mut m, 0)
+    }
+    if m.pc == 122 {
+        m.jdx += 1
+        m.pc = 120
+        return step(mut m, 0)
+    }
+    if m.pc == 130 {
+        m.idx = 1
+        m.pc = 131
+        return step(mut m, 0)
+    }
+    if m.pc == 131 {
+        if m.idx > m.objects {
+            m.pc = 140
+            return step(mut m, 0)
+        }
+        m.pc = 132
+        return Step { m: m, op: .Load(mark_word(m.idx)) }
+    }
+    if m.pc == 132 {
+        if res == 1 {
+            m.jdx = 0
+            m.pc = 133
+            return step(mut m, 0)
+        }
+        m.idx += 1
+        m.pc = 131
+        return step(mut m, 0)
+    }
+    if m.pc == 133 {
+        if m.jdx >= 2 {
+            m.idx += 1
+            m.pc = 131
+            return step(mut m, 0)
+        }
+        m.pc = 134
+        return Step { m: m, op: .Get(m.idx, m.jdx) }
+    }
+    if m.pc == 134 {
+        m.jdx += 1
+        if res == 0 {
+            m.pc = 133
+            return step(mut m, 0)
+        }
+        m.x = res
+        m.ret = 133
+        m.pc = 60
+        return step(mut m, 0)
+    }
+    if m.pc == 140 {
+        m.pc = 141
+        return Step { m: m, op: .Load(mc_word()) }
+    }
+    if m.pc == 141 {
+        if res == m.mc0 {
+            m.idx = 2
+            m.pc = 151
+            return step(mut m, 0)
+        }
+        m.pc = 110
+        return step(mut m, 0)
+    }
+    if m.pc == 151 {
+        if m.idx > m.objects {
+            m.pc = 190
+            return step(mut m, 0)
+        }
+        m.pc = 152
+        return Step { m: m, op: .Load(alloc_word(m.idx)) }
+    }
+    if m.pc == 152 {
+        if res != 1 {
+            m.idx += 1
+            m.pc = 151
+            return step(mut m, 0)
+        }
+        m.pc = 153
+        return Step { m: m, op: .Load(mark_word(m.idx)) }
+    }
+    if m.pc == 153 {
+        if res != 0 {
+            m.idx += 1
+            m.pc = 151
+            return step(mut m, 0)
+        }
+        m.jdx = 0
+        m.pc = 154
+        return step(mut m, 0)
+    }
+    if m.pc == 154 {
+        if m.jdx >= m.apps {
+            m.jdx = 0
+            m.pc = 160
+            return step(mut m, 0)
+        }
+        m.pc = 155
+        return Step { m: m, op: .Load(seq_word(m.jdx)) }
+    }
+    if m.pc == 155 {
+        if res % 2 == 0 {
+            m.jdx += 1
+            m.pc = 154
+            return step(mut m, 0)
+        }
+        m.s = res
+        m.pc = 156
+        return Step { m: m, op: .Load(seq_word(m.jdx)) }
+    }
+    if m.pc == 156 {
+        if res != m.s {
+            m.jdx += 1
+            m.pc = 154
+            return step(mut m, 0)
+        }
+        m.pc = 157
+        return Step { m: m, op: .Pause }
+    }
+    if m.pc == 157 {
+        m.pc = 156
+        return Step { m: m, op: .Load(seq_word(m.jdx)) }
+    }
+    if m.pc == 160 {
+        if m.jdx >= m.apps * 6 {
+            m.pc = 162
+            return Step { m: m, op: .Load(mark_word(m.idx)) }
+        }
+        m.pc = 161
+        return Step { m: m, op: .Load(slot_word(m.jdx / 6, m.jdx % 6)) }
+    }
+    if m.pc == 161 {
+        if res == m.idx {
+            m.idx += 1
+            m.pc = 151
+            return step(mut m, 0)
+        }
+        m.jdx += 1
+        m.pc = 160
+        return step(mut m, 0)
+    }
+    if m.pc == 162 {
+        if res != 0 {
+            m.idx += 1
+            m.pc = 151
+            return step(mut m, 0)
+        }
+        m.pc = 163
+        return Step { m: m, op: .Store(alloc_word(m.idx), 0) }
+    }
+    if m.pc == 163 {
+        m.pc = 164
+        return Step { m: m, op: .Free(m.idx) }
+    }
+    if m.pc == 164 {
+        m.idx += 1
+        m.pc = 165
+        return Step { m: m, op: .Pause }
+    }
+    if m.pc == 165 {
+        m.pc = 151
+        return step(mut m, 0)
+    }
+    m.pc = 190
+    Step { m: m, op: .Answer(0) }
+}
+
+pub struct Io {
+    pub buf: std.bytes.Bytes,
+    pub pos: u64,
+}
+
+pub fn Io.new() -> Io {
+    Io { buf: std.bytes.Bytes.new(), pos: 0 }
+}
+
+pub fn read_line(mut io: Io) -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let line = std.bytes.Bytes.new()
+    while true {
+        if io.pos >= io.buf.len() {
+            io.buf.clear()
+            io.pos = 0
+            if std.sys.Stdio.read_in(mut io.buf)? == 0 { return line.to_str()? }
+        }
+        let b = io.buf.view_of()[io.pos]
+        io.pos += 1
+        if b == '\n' { return line.to_str()? }
+        line.push_byte(b)
+    }
+    line.to_str()?
+}
+
+fn reply(mut io: Io) -> u64 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let s = read_line(mut io)?
+    if s == "ok" { return 0 }
+    std.num.parse_u64(s)?
+}
+
+pub fn answer(mut m: Machine, mut io: Io, line: str) -> Machine needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let p = line.split(" ")
+    if p[0] == "app" {
+        m.collector = false
+        m.me = std.num.parse_u64(p[1])? - 1
+        m.apps = std.num.parse_u64(p[2])?
+        m.objects = std.num.parse_u64(p[3])?
+        m.kind = 0
+        std.sys.Stdio.write_out("done\n")?
+        return m
+    }
+    if p[0] == "collector" {
+        m.collector = true
+        m.apps = std.num.parse_u64(p[1])?
+        m.objects = std.num.parse_u64(p[2])?
+        m.kind = 6
+        m.pc = 0
+        return run(mut m, mut io)?
+    }
+    m.pc = 0
+    m.kind = 5
+    if p[0] == "read" {
+        m.kind = 1
+        m.o = std.num.parse_u64(p[1])?
+        m.f = std.num.parse_u64(p[2])?
+    }
+    if p[0] == "write" {
+        m.kind = 2
+        m.o = std.num.parse_u64(p[1])?
+        m.f = std.num.parse_u64(p[2])?
+        m.v = std.num.parse_u64(p[3])?
+    }
+    if p[0] == "new" { m.kind = 3 }
+    if p[0] == "drop" {
+        m.kind = 4
+        m.o = std.num.parse_u64(p[1])?
+    }
+    run(mut m, mut io)?
+}
+
+fn run(mut m: Machine, mut io: Io) -> Machine needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let st = step(mut m, 0)
+    while true {
+        match st.op {
+            .Answer(v) => {
+                if st.m.kind == 1 || st.m.kind == 3 {
+                    std.sys.Stdio.write_out("done $v\n")?
+                } else {
+                    std.sys.Stdio.write_out("done\n")?
+                }
+                return st.m
+            },
+            .Load(w) => { std.sys.Stdio.write_out("load $w\n")?; let r = reply(mut io)?; st = step(mut st.m, r) },
+            .Store(w, x) => { std.sys.Stdio.write_out("store $w $x\n")?; let r = reply(mut io)?; st = step(mut st.m, r) },
+            .Cas(w, a, b) => { std.sys.Stdio.write_out("cas $w $a $b\n")?; let r = reply(mut io)?; st = step(mut st.m, r) },
+            .Add(w, d) => { std.sys.Stdio.write_out("add $w $d\n")?; let r = reply(mut io)?; st = step(mut st.m, r) },
+            .Get(o, f) => { std.sys.Stdio.write_out("get $o $f\n")?; let r = reply(mut io)?; st = step(mut st.m, r) },
+            .Put(o, f, v) => { std.sys.Stdio.write_out("put $o $f $v\n")?; let r = reply(mut io)?; st = step(mut st.m, r) },
+            .Take => { std.sys.Stdio.write_out("take\n")?; let r = reply(mut io)?; st = step(mut st.m, r) },
+            .Free(o) => { std.sys.Stdio.write_out("free $o\n")?; let r = reply(mut io)?; st = step(mut st.m, r) },
+            .Pause => { std.sys.Stdio.write_out("pause\n")?; let r = reply(mut io)?; st = step(mut st.m, r) },
+        }
+    }
+    st.m
+}

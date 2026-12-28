@@ -1,0 +1,47 @@
+namespace sim
+
+priv fn describe(a: A) -> str {
+    if a.issue { return "issue t=${a.t} kind=${a.p} a=${a.a} b=${a.b} c=${a.c}" }
+    "run t=${a.t} p=${a.p}"
+}
+
+priv fn pick(acts: Vec<A>, x: u64) -> A {
+    let tt = (x / 7) % 3
+    let n: u64 = 0
+    for a in acts { if a.t == tt { n += 1 } }
+    if n == 0 { return acts[x % acts.len()] }
+    let k = (x / 3) % n
+    let chosen = acts[0]
+    for a in acts {
+        if a.t == tt {
+            if k == 0 { chosen = a }
+            if k == 0 { return chosen }
+            k -= 1
+        }
+    }
+    chosen
+}
+
+test "debug first violating schedule" {
+    let x: u64 = 7
+    let found = false
+    for _ in 0..20000 {
+        if found { break }
+        let s = init(2, 3, 3, 2)
+        let trace = ""
+        for _ in 0..400 {
+            let acts = enabled(s)
+            if acts.len() == 0 { break }
+            x = (x * 1103515245 + 12345) % 2147483648
+            let a = pick(acts, x)
+            trace = "$trace\n  ${describe(a)} :: ${s.viol}"
+            s = act(mut s, a)
+            if s.viol != 0 {
+                let _ = s.viol
+                found = true
+                break
+            }
+        }
+    }
+    assert found == false
+}

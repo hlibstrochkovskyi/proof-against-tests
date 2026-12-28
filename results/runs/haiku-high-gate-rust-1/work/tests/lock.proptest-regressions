@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 9934392dad0d817659f263343d980d468c0a3d341bc4bf1cc2dbf83e658beff8 # shrinks to actions = [Begin(5, Read), Step(0), Step(5), Begin(0, Read), Step(0), Step(0), Step(0), Step(0), Begin(1, Write), Step(1), Step(1), Step(1), Step(1), Begin(2, Read), Step(0), Step(0), Step(0), Step(0), Cancel(1), Step(0), Step(0), Step(0), Step(0), Step(1), Step(1), Step(0)]
+cc 4d3f4df9a0207d31435f69bd72692de0225221fb654389e67b2e8062da57e321 # shrinks to actions = [Begin(1, Read), Step(1), Step(0), Begin(2, Write), Step(0), Step(0), Step(0), Step(2), Step(0), Step(2), Step(2), Step(0), Step(2), Begin(3, Read), Step(0)]
+cc 17638cfc7a4f3b5e61f393d76dfb356abbcb2ba0328c5fd0d13a558bc44de8ff # shrinks to actions = [Step(0), Begin(5, Read), Step(5), Step(0), Begin(3, Write), Step(0), Step(3), Step(0), Step(0), Step(0), Step(0), Step(0), Spurious(0), Step(0), Step(3), Step(3), Step(0), Step(0), Step(0), Step(0), Step(0), Step(5), Begin(5, Read), Step(0), Step(0), Step(0), Step(5), Step(0), Step(0), Step(0), Step(0), Step(3), Step(0), Step(5), Step(0), Step(0), Step(0), Step(0), Step(0), Step(0), Step(0), Step(0), Step(0), Step(5), Step(0), Step(0), Step(0), Step(5)]
+cc 166e3209486915af7c8a3de3e34e8f93c95794497fd91aabf63ec48a4f3219bf # shrinks to actions = [Begin(4, Read), Step(4), Step(0), Begin(5, Write), Step(0), Begin(1, Read), Step(2), Step(5), Step(5), Step(5), Step(2), Step(1), Step(1), Step(1), Step(5), Cancel(5), Step(1), Step(1), Step(5), Step(5), Step(5)]

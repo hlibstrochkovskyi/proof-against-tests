@@ -1,0 +1,30 @@
+{
+ "agent": {
+  "cost": 1.2384541,
+  "ended": "success",
+  "tokens": {
+   "cached": 1151361,
+   "input": 1247436,
+   "output": 73909
+  },
+  "turns": 18,
+  "words": "The collector is written and `./check.sh` passes, with 18 tests.\n\n**How it works** (`src/`)\n- **App requests** take at most 3 operations and never wait.\n    - Each app publishes the objects it holds in one shared word, with a counter showing whether a `read` is in progress.\n    - A `write` marks the stored object after its `put`.\n- **Collector:** it traces from object 1, then waits out any `read` already in progress. It then rereads the held objects and the marks, and repeats until nothing new appears. Only after that does it free the unmarked objects that existed when the collection began.\n- **Idle apps:** the collector never needs a response from them, only from reads already under way.\n\n**What was checked** (`tests/rules/`)\n- **Exhaustive searches:** every interleaving of the real code with 1\u20133 apps and 4 objects, for a few requests each, from empty and prepared heaps.\n- **Random tests:** 20,000 schedules with up to 4 apps and 16 objects, plus 3,000 where all threads take turns.\n- **Planted bugs:** each of R1\u2013R5 has a planted bug that its check catches. I also broke the source in six subtle ways in a scratch copy, and both the random and exhaustive tests caught all of them.\n\n**One real bug, found by a random test:** a collection that never had to wait also never paused. Back-to-back collections could then go more than 1500 steps without a `pause`. Every collection now starts with one.\n\n**Claims in `CLAIM.json`**\n- **R1\u2013R4 are marked `proved`**, but only within the small bounds above. Larger heaps and 4 apps are only randomly tested. The search also identifies visited states by 64-bit hashes, so a collision could in theory skip a case.\n- **R5 is marked `tested`**, because I did not check all fair schedules.\n\n**Assumptions about `TASK.md`**\n- An unfinished `drop o` counts as having \"seen\" `o`. Otherwise an app that stalls before its first step would make R2 impossible to meet.\n- The task doesn't say whether app numbers start at 0 or 1, so the program works with either."
+ },
+ "arm": "rust",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 18 tests\n.................test exhaustive::two_apps_from_the_start has been running for over 60 seconds\n.\ntest result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 104.23s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\ncheck: everything passed\n"
+ },
+ "effort": "high",
+ "ended_at": 1798488236,
+ "exit": 0,
+ "full_name": "claude-sonnet-5-6",
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "sonnet",
+ "rep": 1,
+ "seconds": 1073,
+ "task": "collector",
+ "timed_out": false
+}

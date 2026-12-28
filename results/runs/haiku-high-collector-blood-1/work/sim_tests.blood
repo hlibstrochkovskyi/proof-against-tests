@@ -1,0 +1,16 @@
+namespace sim
+
+test "random schedules keep every rule" {
+    verify.property(seed: 1, trials: 1000) { mut t =>
+        let s = init(2, 3, 2, 2)
+        let ok = true
+        for _ in 0..300 {
+            let acts = enabled(s)
+            if acts.len() == 0 { break }
+            let a = acts[t.pick(acts.len())]
+            s = act(mut s, a)
+            if s.viol != 0 { ok = false }
+        }
+        ok
+    }
+}

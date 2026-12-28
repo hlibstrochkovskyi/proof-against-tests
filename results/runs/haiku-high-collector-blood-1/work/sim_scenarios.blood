@@ -1,0 +1,38 @@
+namespace sim
+
+priv fn issue(mut s: Sys, t: u64, kind: u64, a: u64, b: u64, c: u64) -> Sys {
+    act(mut s, A { issue: true, t: t, p: kind, a: a, b: b, c: c })
+}
+
+priv fn run_once(mut s: Sys, t: u64) -> Sys {
+    act(mut s, A { issue: false, t: t, p: 2, a: 0, b: 0, c: 0 })
+}
+
+priv fn finish(mut s: Sys, t: u64, cap: u64) -> Sys {
+    let n = 0
+    while s.th[t].busy && n < cap {
+        s = run_once(mut s, t)
+        n += 1
+    }
+    s
+}
+
+test "a read in flight is not freed by a collect that starts meanwhile" {
+    let s0 = init(2, 2, 4, 1)
+    let s1 = issue(mut s0, 1, 3, 0, 0, 0)
+    let s2 = finish(mut s1, 1, 100)
+    let s3 = issue(mut s2, 1, 2, 1, 0, 2)
+    let s4 = finish(mut s3, 1, 100)
+    let s5 = issue(mut s4, 1, 4, 2, 0, 0)
+    let s6 = finish(mut s5, 1, 100)
+    let s7 = issue(mut s6, 0, 1, 1, 0, 0)
+    let s8 = run_once(mut s7, 0)
+    let s9 = run_once(mut s8, 0)
+    let s10 = issue(mut s9, 1, 2, 1, 0, 0)
+    let s11 = finish(mut s10, 1, 100)
+    let s12 = issue(mut s11, 2, 6, 0, 0, 0)
+    let s13 = finish(mut s12, 2, 200)
+    let s14 = finish(mut s13, 0, 100)
+    let s15 = finish(mut s14, 2, 3000)
+    assert s15.viol == 0
+}

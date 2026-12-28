@@ -1,0 +1,13 @@
+{
+  "rules": {
+    "R1": { "status": "tested", "how": "Random schedules of six threads with pauses, spurious wakes and cancels; after every step the world checks that no writer holds the lock together with any other holder." },
+    "R2": { "status": "tested", "how": "After every step, if all threads are asleep, idle or holding, the world checks that some sleeper waits for a conflicting holder; wakes go to exactly the granted threads, so no sleeper is left behind." },
+    "R3": { "status": "tested", "how": "Each lock request records the conflicting sleepers present when it starts; the world rejects a grant to it while any of them is still waiting and not yet cancelled." },
+    "R4": { "status": "tested", "how": "A reader that falls asleep while no writer holds or is inside lock_write is rejected by the world; random schedules and a scripted reader-sharing test exercise this." },
+    "R5": { "status": "tested", "how": "After every step the world clones itself and runs each requesting thread alone for 60 steps, rejecting it unless it has finished or fallen asleep." },
+    "R6": { "status": "tested", "how": "Every wait or wake issued while all other threads are idle is rejected; an uncontended lock/unlock test also checks this." }
+  },
+  "bugs": [
+    { "rule": "R2", "found_by": "reading", "what": "The first design woke all sleepers through one shared generation word, which loses wakeups if wake only wakes some of the requested threads; replaced by one word per thread, woken exactly when granted." }
+  ]
+}

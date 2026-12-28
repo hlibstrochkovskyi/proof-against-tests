@@ -1,0 +1,15 @@
+namespace app
+
+fn serve() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let machine = solution.new()
+    let io = solution.Io.new()
+    while true {
+        let line = solution.read_line(mut io)?
+        if line.len() == 0 { return }
+        machine = solution.answer(mut machine, mut io, line)?
+    }
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } { serve()? }
+}

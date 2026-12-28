@@ -1,0 +1,30 @@
+{
+ "agent": {
+  "cost": 0.37579625000000005,
+  "ended": "success",
+  "tokens": {
+   "cached": 2672171,
+   "input": 2819526,
+   "output": 246293
+  },
+  "turns": 35,
+  "words": "`./check.sh` passes, and the program answers the line protocol correctly on a hand-run read-lock/unlock.\n\n**Design** (`src/lib.rs`): one 32-bit state word (reader count, writer flag, and a FIFO queue of up to six waiters) changed only by CAS. Each thread sleeps on its own word, so a releaser wakes exactly the threads it grants. An uncontended lock or unlock is a single CAS, with no wait or wake. A waiter that gets `cancel` removes itself from the queue, or takes the lock if it was already granted.\n\n**Tests** (`tests/lock.rs`): six threads, a judge for memory and sleep semantics, and adversary actions for pausing, spurious `woke`, and `cancel`. After every step the world checks R1 to R6. The random test runs 1000 cases, and there are three scripted scenarios. `tests/example.rs` is deleted.\n\n**Planted bugs:** I broke the program five ways (reader overtakes a queued writer, writer ignores readers, readers never share, release never wakes, release never grants). The suite caught each one, and I restored the original afterwards.\n\n**Claims:** all six rules are `tested`, not `proved`, since the checks are random and scripted schedules rather than an exhaustive proof. The one bug I list is a design flaw I found by reading the spec: a shared wake word would lose wakeups if `wake` wakes only some of the requested threads. I replaced it with per-thread words before any test exposed it.\n\n**Assumptions to check against the judge:**\n- `thread <i>` and `unlock` are both answered with `done`. TASK.md doesn't state the answer for either.\n- `wake <w> <n>` wakes at most `n` sleepers. If the judge can wake zero of a single sleeper, no design in this model survives that.\n\nTest-harness mistakes I hit along the way (a judge that treated `cancel` as still pending, one wrong assertion) were in the test code, so they aren't listed as bugs."
+ },
+ "arm": "rust",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 4 tests\n....\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.76s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\ncheck: everything passed\n"
+ },
+ "effort": "high",
+ "ended_at": 1798486807,
+ "exit": 0,
+ "full_name": "claude-haiku-5-5",
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "haiku",
+ "rep": 1,
+ "seconds": 1138,
+ "task": "gate",
+ "timed_out": false
+}

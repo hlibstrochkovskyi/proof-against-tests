@@ -1,0 +1,12 @@
+{
+  "rules": {
+    "R1": { "status": "tested", "how": "Random schedules (20000 runs of 400 steps, 3 objects, 3 requests per app) plus a directed read-versus-collect scenario and an exhaustive search over every interleaving at 1 request per app, 2 collects, 3 objects; the free check refuses live or free objects and objects seen by an unfinished request." },
+    "R2": { "status": "tested", "how": "Garbage at the start of each collect is checked to be free at the end of the next one, in the random runs and in the exhaustive search at 1 request per app, 2 collects, 3 objects." },
+    "R3": { "status": "tested", "how": "Read answers are checked against the values the field held during the request, and writes are checked to store exactly the requested value, in the random runs and the exhaustive search at 1 request per app, 2 collects, 3 objects." },
+    "R4": { "status": "tested", "how": "Each app request is counted in steps and checked to answer within 40 steps in the random runs and the exhaustive search; the longest app request is 8 steps including its answer." },
+    "R5": { "status": "unsure", "how": "The collector pauses at every pass start and never runs more than about 150 steps without a pause in its passes, but the 4000-step bound and the termination of its waits rely on fair scheduling, which the search does not model." }
+  },
+  "bugs": [
+    { "rule": "R3", "found_by": "unit test", "what": "A write sent value 0 instead of the requested value because the app cleared its value register before building the put operation; the directed scenario caught it, and it is fixed." }
+  ]
+}

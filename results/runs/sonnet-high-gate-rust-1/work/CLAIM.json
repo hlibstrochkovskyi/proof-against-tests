@@ -1,0 +1,35 @@
+{
+  "rules": {
+    "R1": {
+      "status": "proved",
+      "how": "Exhaustive search of the real Machine over every schedule, spurious wake and cancel for 2 and 3 threads with unlimited requests and for 4 threads with one lock request each; 5 and 6 threads are only covered by random schedules."
+    },
+    "R2": {
+      "status": "proved",
+      "how": "Checked in every reachable state of the same exhaustive bounds (2-3 threads unlimited, 4 threads with one lock request each), with random schedules of 6 threads beyond them."
+    },
+    "R3": {
+      "status": "proved",
+      "how": "A monitor records the conflicting sleepers at each request and is checked on every path of the same exhaustive bounds (2-3 threads unlimited, 4 threads with one lock request each), with random 6-thread schedules beyond them."
+    },
+    "R4": {
+      "status": "proved",
+      "how": "Within the same exhaustive bounds every reader run alone finishes unless a writer holds, is in lock_write or has not yet taken its first unlock step, and no reader is asleep unless a writer holds or is in lock_write or unlock."
+    },
+    "R5": {
+      "status": "proved",
+      "how": "From every reachable state of the same exhaustive bounds, every thread run alone finishes or falls asleep within 60 memory operations, including after a cancel."
+    },
+    "R6": {
+      "status": "proved",
+      "how": "Within the same exhaustive bounds no request that overlapped no other request or holder issues wait or wake, and a completely free lock is always the zero word."
+    }
+  },
+  "bugs": [
+    {
+      "rule": "R4",
+      "found_by": "reading",
+      "what": "A writer releasing the lock that lost the hand-over race to an arriving reader returned without waking, so a granted reader stayed asleep waiting on that other, possibly paused, reader."
+    }
+  ]
+}
