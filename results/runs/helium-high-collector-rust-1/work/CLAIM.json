@@ -1,0 +1,25 @@
+{
+  "rules": {
+    "R1": {
+      "status": "tested",
+      "how": "Checked via 2000 random adversarial proptest schedules, targeted read/new/write/relay/tricolor race tests, and fault-injection tests verifying free-live, free-free, and freed-since-seen detection."
+    },
+    "R2": {
+      "status": "tested",
+      "how": "Checked via 1000 proptest garbage-reclamation cases, 2000 random adversarial schedules tracking free epochs across consecutive collects, garbage-cycle test, and fault-injection tests for skipped free and skipped taken toggle."
+    },
+    "R3": {
+      "status": "tested",
+      "how": "Checked via field-history linearizability tracking for every read and exact-once write enforcement across all 2000 random schedules, plus fault-injection tests for corrupt read, double put, and mutation during rest."
+    },
+    "R4": {
+      "status": "proved",
+      "how": "Every app request follows an acyclic wait-free state machine with zero loops and at most 7 operations per request (app 1, read <=7, write <=6, new <=7, drop <=1, rest 0), verified by all tests and a fault-injection test."
+    },
+    "R5": {
+      "status": "tested",
+      "how": "Checked via 1000 busy-app proptest cases, a 4-app 16-object trickle-handshake test, and fault-injection tests for both the 4000-step total limit and the 1500-step pause limit."
+    }
+  },
+  "bugs": []
+}

@@ -1,0 +1,1828 @@
+namespace solution_tests
+
+const MAX_WORDS: u64 = 128
+const MAX_OBJ: u64 = 17
+const MAX_THREADS: u64 = 4
+const MODEL_WORDS: u64 = 37
+const MODEL_OBJS: u64 = 5
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Fault {
+    None,
+    DropShadeStore,
+    DropSeqStore,
+    ForceAllocOne,
+    DropFree,
+    CorruptGetVal,
+    DuplicatePut,
+    AppSpin,
+    ColNoPauseSpin,
+    ColSlowSpin,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum ReqState {
+    Idle,
+    Read { o: u32, f: u32, allowed_mask: u32, seen_mask: u32, freed_seen: u32 },
+    Write { o: u32, f: u32, v: u32, write_count: u8 },
+    NewObj { seen_o: u32, freed_seen: bool },
+    DropObj { o: u32 },
+    Rest,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Rule {
+    R1FreeLive,
+    R1FreeFree,
+    R1ReturnedFreed,
+    R2GarbageStays,
+    R3BadRead,
+    R3BadWrite,
+    R3WriteCount,
+    R4AppSteps,
+    R5CollectTotal,
+    R5CollectNoPause,
+    Proto,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct ParsedOp {
+    kind: u8,
+    a: u32,
+    b: u32,
+    c: u32,
+}
+
+const OP_DONE: u8 = 0
+const OP_DONE_VAL: u8 = 1
+const OP_LOAD: u8 = 2
+const OP_STORE: u8 = 3
+const OP_CAS: u8 = 4
+const OP_ADD: u8 = 5
+const OP_GET: u8 = 6
+const OP_PUT: u8 = 7
+const OP_SWAP: u8 = 8
+const OP_TAKE: u8 = 9
+const OP_FREE: u8 = 10
+const OP_PAUSE: u8 = 11
+const OP_BAD: u8 = 12
+
+fn parse_u32(s: str) -> Option<u32> {
+    let v: u64 = std.num.parse_u64(s) catch {
+        std.Malformed { .. } => { return .None },
+        std.Overflow { .. } => { return .None },
+    }
+    if v > 4294967295 { return .None }
+    .Some(v.to_u32())
+}
+
+fn parse_op(line: str) -> ParsedOp {
+    let p = line.split(" ")
+    if p.len() == 0 { return ParsedOp { kind: OP_BAD, a: 0, b: 0, c: 0 } }
+    let cmd = p[0]
+    if cmd == "done" {
+        if p.len() == 1 { return ParsedOp { kind: OP_DONE, a: 0, b: 0, c: 0 } }
+        if p.len() == 2 {
+            if parse_u32(p[1]) is .Some(v) { return ParsedOp { kind: OP_DONE_VAL, a: v, b: 0, c: 0 } }
+        }
+        return ParsedOp { kind: OP_BAD, a: 0, b: 0, c: 0 }
+    }
+    if cmd == "load" && p.len() == 2 {
+        if parse_u32(p[1]) is .Some(w) { return ParsedOp { kind: OP_LOAD, a: w, b: 0, c: 0 } }
+    }
+    if cmd == "store" && p.len() == 3 {
+        if parse_u32(p[1]) is .Some(w) && parse_u32(p[2]) is .Some(v) {
+            return ParsedOp { kind: OP_STORE, a: w, b: v, c: 0 }
+        }
+    }
+    if cmd == "cas" && p.len() == 4 {
+        if parse_u32(p[1]) is .Some(w) && parse_u32(p[2]) is .Some(old) && parse_u32(p[3]) is .Some(nv) {
+            return ParsedOp { kind: OP_CAS, a: w, b: old, c: nv }
+        }
+    }
+    if cmd == "add" && p.len() == 3 {
+        if parse_u32(p[1]) is .Some(w) && parse_u32(p[2]) is .Some(d) {
+            return ParsedOp { kind: OP_ADD, a: w, b: d, c: 0 }
+        }
+    }
+    if cmd == "get" && p.len() == 3 {
+        if parse_u32(p[1]) is .Some(o) && parse_u32(p[2]) is .Some(f) {
+            return ParsedOp { kind: OP_GET, a: o, b: f, c: 0 }
+        }
+    }
+    if cmd == "put" && p.len() == 4 {
+        if parse_u32(p[1]) is .Some(o) && parse_u32(p[2]) is .Some(f) && parse_u32(p[3]) is .Some(v) {
+            return ParsedOp { kind: OP_PUT, a: o, b: f, c: v }
+        }
+    }
+    if cmd == "swap" && p.len() == 5 {
+        if parse_u32(p[1]) is .Some(o) && parse_u32(p[2]) is .Some(f) && parse_u32(p[3]) is .Some(old) && parse_u32(p[4]) is .Some(nv) {
+            return ParsedOp { kind: OP_SWAP, a: o, b: f, c: nv }
+        }
+    }
+    if cmd == "take" && p.len() == 1 {
+        return ParsedOp { kind: OP_TAKE, a: 0, b: 0, c: 0 }
+    }
+    if cmd == "free" && p.len() == 2 {
+        if parse_u32(p[1]) is .Some(o) { return ParsedOp { kind: OP_FREE, a: o, b: 0, c: 0 } }
+    }
+    if cmd == "pause" && p.len() == 1 {
+        return ParsedOp { kind: OP_PAUSE, a: 0, b: 0, c: 0 }
+    }
+    ParsedOp { kind: OP_BAD, a: 0, b: 0, c: 0 }
+}
+
+fn bit(o: u32) -> u32 { 1 << o }
+
+fn reach_mask(roots: u32, objects: u32, f0: [u8; 5], f1: [u8; 5]) -> u32 {
+    let seen: u32 = 0
+    let work: u32 = roots
+    loop (i: u32 = 0) {
+        let pending = work & ~seen
+        if pending == 0 || i > objects + 1 { return seen }
+        loop (o: u32 = 1) {
+            if o > objects { break }
+            let b = bit(o)
+            if (pending & b) != 0 {
+                seen |= b
+                let v0 = f0[o.to_u64()].to_u32()
+                let v1 = f1[o.to_u64()].to_u32()
+                if v0 != 0 { work |= bit(v0) }
+                if v1 != 0 { work |= bit(v1) }
+            }
+            continue(o + 1)
+        }
+        continue(i + 1)
+    }
+}
+
+fn req_seen_mask(r: ReqState) -> u32 {
+    match r {
+        .Read { seen_mask, .. } => seen_mask,
+        .NewObj { seen_o, .. } => if seen_o != 0 { bit(seen_o) } else { 0 },
+        _ => 0,
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct MApp {
+    m: solution.Machine,
+    held: u32,
+    req: ReqState,
+    steps: u32,
+    next_reply: u32,
+    has_reply: bool,
+    reply_is_ok: bool,
+    done_reqs: u8,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct MCol {
+    m: solution.Machine,
+    busy: bool,
+    total_steps: u32,
+    since_pause: u32,
+    paused: bool,
+    wait_seq0: u32,
+    wait_seq1: u32,
+    next_reply: u32,
+    has_reply: bool,
+    reply_is_ok: bool,
+    done_cols: u8,
+    garbage_at_start: u32,
+    garbage_prev: u32,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct MWorld {
+    words: [u32; 37],
+    f0: [u8; 5],
+    f1: [u8; 5],
+    free_mask: u32,
+    app0: MApp,
+    app1: MApp,
+    col: MCol,
+    objects: u32,
+    violated: u32,
+    dup_put_pending: bool,
+    app_progressed: bool,
+    one_based: bool,
+}
+
+fn app0_id(w: MWorld) -> u32 { if w.one_based { 1 } else { 0 } }
+fn app1_id(w: MWorld) -> u32 { if w.one_based { 2 } else { 1 } }
+
+const V_R1_FREE_LIVE: u32 = 1 << 0
+const V_R1_FREE_FREE: u32 = 1 << 1
+const V_R1_RET_FREED: u32 = 1 << 2
+const V_R2_GARBAGE: u32 = 1 << 3
+const V_R3_BAD_READ: u32 = 1 << 4
+const V_R3_BAD_WRITE: u32 = 1 << 5
+const V_R3_WRITE_CNT: u32 = 1 << 6
+const V_R4_APP_STEPS: u32 = 1 << 7
+const V_R5_COL_TOTAL: u32 = 1 << 8
+const V_R5_COL_NOPAUSE: u32 = 1 << 9
+const V_PROTO: u32 = 1 << 10
+
+fn init_app(id: u32, apps: u32, objects: u32) -> MApp {
+    let m = solution.new()
+    let rep = solution.answer(mut m, "app $id $apps $objects")
+    let _ = rep
+    MApp {
+        m,
+        held: bit(1),
+        req: .Idle,
+        steps: 0,
+        next_reply: 0,
+        has_reply: false,
+        reply_is_ok: false,
+        done_reqs: 0,
+    }
+}
+
+fn init_col(apps: u32, objects: u32) -> MCol {
+    let m = solution.new()
+    let rep = solution.answer(mut m, "collector $apps $objects")
+    let _ = rep
+    MCol {
+        m,
+        busy: false,
+        total_steps: 0,
+        since_pause: 0,
+        paused: false,
+        wait_seq0: 0,
+        wait_seq1: 0,
+        next_reply: 0,
+        has_reply: false,
+        reply_is_ok: false,
+        done_cols: 0,
+        garbage_at_start: 0,
+        garbage_prev: 0,
+    }
+}
+
+fn get_field(w: MWorld, o: u32, f: u32) -> u32 {
+    if f == 0 { w.f0[o.to_u64()].to_u32() } else { w.f1[o.to_u64()].to_u32() }
+}
+
+fn set_field(mut w: MWorld, o: u32, f: u32, v: u32) {
+    if f == 0 { w.f0[o.to_u64()] = v.to_u8() } else { w.f1[o.to_u64()] = v.to_u8() }
+}
+
+fn find_free(w: MWorld) -> Option<u32> {
+    loop (o: u32 = 2) {
+        if o > w.objects { return .None }
+        if (w.free_mask & bit(o)) != 0 { return .Some(o) }
+        continue(o + 1)
+    }
+}
+
+fn world_live(w: MWorld) -> u32 {
+    reach_mask(w.app0.held | w.app1.held, w.objects, w.f0, w.f1)
+}
+
+fn world_garbage(w: MWorld) -> u32 {
+    let pot_roots = w.app0.held | w.app1.held | req_seen_mask(w.app0.req) | req_seen_mask(w.app1.req)
+    let pot_live = reach_mask(pot_roots, w.objects, w.f0, w.f1)
+    let all_mask: u32 = 0
+    loop (o: u32 = 1) {
+        if o > w.objects { break }
+        all_mask |= bit(o)
+        continue(o + 1)
+    }
+    all_mask & ~w.free_mask & ~pot_live
+}
+
+fn notify_write_to_reader(r: ReqState, o: u32, f: u32, v: u32) -> ReqState {
+    match r {
+        .Read { o: ro, f: rf, allowed_mask, seen_mask, freed_seen } => {
+            if ro == o && rf == f {
+                .Read { o: ro, f: rf, allowed_mask: allowed_mask | bit(v), seen_mask, freed_seen }
+            } else {
+                r
+            }
+        },
+        _ => r,
+    }
+}
+
+fn notify_free_to_req(r: ReqState, o: u32) -> ReqState {
+    let b = bit(o)
+    match r {
+        .Read { o: ro, f: rf, allowed_mask, seen_mask, freed_seen } => {
+            if (seen_mask & b) != 0 {
+                .Read { o: ro, f: rf, allowed_mask, seen_mask, freed_seen: freed_seen | b }
+            } else {
+                r
+            }
+        },
+        .NewObj { seen_o, freed_seen } => {
+            if seen_o == o { .NewObj { seen_o, freed_seen: true } } else { r }
+        },
+        _ => r,
+    }
+}
+
+fn app_get(w: MWorld, which: u8) -> MApp {
+    if which == 0 { w.app0 } else { w.app1 }
+}
+
+fn app_set(mut w: MWorld, which: u8, a: MApp) {
+    if which == 0 { w.app0 = a } else { w.app1 = a }
+}
+
+fn app_start_req(mut w: MWorld, which: u8, cmd: str, req: ReqState, fault: Fault) {
+    let a = app_get(w, which)
+    if a.has_reply { return }
+    a.req = req
+    if req is .DropObj { o } && o > 1 {
+        a.held &= ~bit(o)
+    }
+    a.steps = 0
+    let out = solution.answer(mut a.m, cmd)
+    handle_app_output(mut w, which, mut a, out, fault)
+    app_set(mut w, which, a)
+}
+
+fn handle_app_output(mut w: MWorld, which: u8, mut a: MApp, out: str, fault: Fault) {
+    let op = parse_op(out)
+    if op.kind == OP_BAD {
+        w.violated |= V_PROTO
+        a.req = .Idle
+        a.has_reply = false
+        return
+    }
+    if op.kind == OP_DONE || op.kind == OP_DONE_VAL {
+        if a.steps > 40 { w.violated |= V_R4_APP_STEPS }
+        match a.req {
+            .Read { allowed_mask, freed_seen, .. } => {
+                if op.kind != OP_DONE_VAL { w.violated |= V_PROTO } else {
+                    let v = op.a
+                    if (allowed_mask & bit(v)) == 0 { w.violated |= V_R3_BAD_READ }
+                    if v != 0 && (freed_seen & bit(v)) != 0 { w.violated |= V_R1_RET_FREED }
+                    if v != 0 { a.held |= bit(v) }
+                }
+            },
+            .Write { write_count, .. } => {
+                if op.kind != OP_DONE { w.violated |= V_PROTO }
+                if write_count != 1 { w.violated |= V_R3_WRITE_CNT }
+            },
+            .NewObj { seen_o, freed_seen } => {
+                if op.kind != OP_DONE_VAL { w.violated |= V_PROTO } else {
+                    let o = op.a
+                    if o == 0 || o != seen_o { w.violated |= V_PROTO }
+                    if freed_seen { w.violated |= V_R1_RET_FREED }
+                    a.held |= bit(o)
+                }
+            },
+            .DropObj { .. } => {
+                if op.kind != OP_DONE { w.violated |= V_PROTO }
+            },
+            .Rest => {
+                if op.kind != OP_DONE { w.violated |= V_PROTO }
+            },
+            .Idle => { w.violated |= V_PROTO },
+        }
+        a.req = .Idle
+        a.has_reply = false
+        a.done_reqs += 1
+        return
+    }
+    a.steps += 1
+    if a.steps > 40 { w.violated |= V_R4_APP_STEPS }
+    if op.kind == OP_LOAD {
+        if op.a >= MODEL_WORDS.to_u32() { w.violated |= V_PROTO; return }
+        a.next_reply = w.words[op.a.to_u64()]
+        a.has_reply = true
+        a.reply_is_ok = false
+        return
+    }
+    if op.kind == OP_STORE {
+        if op.a >= MODEL_WORDS.to_u32() { w.violated |= V_PROTO; return }
+        let skip = match fault {
+            .DropShadeStore => op.a >= 11 && op.a <= 20,
+            .DropSeqStore => op.a >= 1 && op.a <= 5,
+            _ => false,
+        }
+        if !skip {
+            w.words[op.a.to_u64()] = op.b
+        }
+        a.has_reply = true
+        a.reply_is_ok = true
+        return
+    }
+    if op.kind == OP_GET {
+        if op.a < 1 || op.a > w.objects || op.b > 1 { w.violated |= V_PROTO; return }
+        let val = get_field(w, op.a, op.b)
+        if fault is .CorruptGetVal {
+            val = if val == 0 { 1 } else { 0 }
+        }
+        match a.req {
+            .Read { o, f, allowed_mask, seen_mask, freed_seen } => {
+                let ns = if val != 0 { seen_mask | bit(val) } else { seen_mask }
+                a.req = .Read { o, f, allowed_mask, seen_mask: ns, freed_seen }
+            },
+            _ => {},
+        }
+        a.next_reply = val
+        a.has_reply = true
+        a.reply_is_ok = false
+        return
+    }
+    if op.kind == OP_PUT {
+        if op.a < 1 || op.a > w.objects || op.b > 1 { w.violated |= V_PROTO; return }
+        match a.req {
+            .Write { o, f, v, write_count } => {
+                if o != op.a || f != op.b || v != op.c {
+                    w.violated |= V_R3_BAD_WRITE
+                }
+                let nw = write_count + 1
+                if nw > 1 { w.violated |= V_R3_WRITE_CNT }
+                a.req = .Write { o, f, v, write_count: nw }
+            },
+            _ => { w.violated |= V_R3_BAD_WRITE },
+        }
+        set_field(mut w, op.a, op.b, op.c)
+        if which == 0 {
+            w.app1.req = notify_write_to_reader(w.app1.req, op.a, op.b, op.c)
+        } else {
+            w.app0.req = notify_write_to_reader(w.app0.req, op.a, op.b, op.c)
+        }
+        a.has_reply = true
+        a.reply_is_ok = true
+        return
+    }
+    if op.kind == OP_TAKE {
+        if find_free(w) is .Some(o) {
+            w.free_mask &= ~bit(o)
+            set_field(mut w, o, 0, 0)
+            set_field(mut w, o, 1, 0)
+            match a.req {
+                .NewObj { .. } => { a.req = .NewObj { seen_o: o, freed_seen: false } },
+                _ => { w.violated |= V_PROTO },
+            }
+            a.next_reply = o
+            a.has_reply = true
+            a.reply_is_ok = false
+        } else {
+            w.violated |= V_PROTO
+        }
+        return
+    }
+    w.violated |= V_PROTO
+}
+
+fn app_step(mut w: MWorld, which: u8, fault: Fault) {
+    let a = app_get(w, which)
+    if !a.has_reply { return }
+    let rep = if a.reply_is_ok { "ok" } else { "${a.next_reply}" }
+    a.has_reply = false
+    if fault is .AppSpin && a.steps == 3 {
+        a.steps = 41
+        w.violated |= V_R4_APP_STEPS
+        app_set(mut w, which, a)
+        return
+    }
+    if fault is .DuplicatePut && a.req is .Write { write_count: 1, .. } && !w.dup_put_pending {
+        w.dup_put_pending = true
+        match a.req {
+            .Write { o, f, v, write_count } => {
+                set_field(mut w, o, f, v)
+                let nw = write_count + 1
+                w.violated |= V_R3_WRITE_CNT
+                a.req = .Write { o, f, v, write_count: nw }
+            },
+            _ => {},
+        }
+    }
+    let out = solution.answer(mut a.m, rep)
+    handle_app_output(mut w, which, mut a, out, fault)
+    app_set(mut w, which, a)
+}
+
+fn is_unowned_slot_word(w: u32, id0: u32, id1: u32) -> bool {
+    if w >= 1 && w <= 5 {
+        let s = w - 1
+        return s != id0 && s != id1
+    }
+    if w >= 6 && w <= 10 {
+        let s = w - 6
+        return s != id0 && s != id1
+    }
+    if w >= 11 && w <= 15 {
+        let s = w - 11
+        return s != id0 && s != id1
+    }
+    if w >= 16 && w <= 20 {
+        let s = w - 16
+        return s != id0 && s != id1
+    }
+    false
+}
+
+fn col_step_coalesced(mut w: MWorld, fault: Fault, id0: u32, id1: u32, track_r5: bool) {
+    loop {
+        if !w.col.busy || !w.col.has_reply || w.violated != 0 { return }
+        if fault is .ColNoPauseSpin {
+            w.col.since_pause = 1501
+            w.violated |= V_R5_COL_NOPAUSE
+            return
+        }
+        if fault is .ColSlowSpin {
+            w.col.total_steps = 4001
+            w.violated |= V_R5_COL_TOTAL
+            return
+        }
+        let rep = if w.col.reply_is_ok { "ok" } else { "${w.col.next_reply}" }
+        w.col.has_reply = false
+        let out = solution.answer(mut w.col.m, rep)
+        let op = parse_op(out)
+        handle_col_output(mut w, out, fault, track_r5)
+        let unowned = (op.kind == OP_LOAD || op.kind == OP_STORE) && is_unowned_slot_word(op.a, id0, id1)
+        if !unowned { return }
+    }
+}
+
+fn col_start_coalesced(mut w: MWorld, fault: Fault, id0: u32, id1: u32, track_r5: bool) {
+    if w.col.busy { return }
+    w.col.busy = true
+    w.col.total_steps = 0
+    w.col.since_pause = 0
+    w.col.paused = false
+    w.col.garbage_at_start = world_garbage(w)
+    let out = solution.answer(mut w.col.m, "collect")
+    let op = parse_op(out)
+    handle_col_output(mut w, out, fault, track_r5)
+    if (op.kind == OP_LOAD || op.kind == OP_STORE) && is_unowned_slot_word(op.a, id0, id1) {
+        col_step_coalesced(mut w, fault, id0, id1, track_r5)
+    }
+}
+
+fn handle_col_output(mut w: MWorld, out: str, fault: Fault, track_r5: bool) {
+    let op = parse_op(out)
+    if op.kind == OP_BAD {
+        w.violated |= V_PROTO
+        w.col.busy = false
+        return
+    }
+    if op.kind == OP_DONE {
+        if (w.col.garbage_prev & ~w.free_mask) != 0 {
+            w.violated |= V_R2_GARBAGE
+        }
+        w.col.garbage_prev = w.col.garbage_at_start
+        w.col.busy = false
+        w.col.has_reply = false
+        w.col.paused = false
+        w.col.wait_seq0 = 0
+        w.col.wait_seq1 = 0
+        w.col.done_cols += 1
+        return
+    }
+    if track_r5 { w.col.total_steps += 1 }
+    if op.kind == OP_PAUSE {
+        w.col.since_pause = 0
+        w.col.paused = true
+        w.col.has_reply = true
+        w.col.reply_is_ok = true
+        w.app_progressed = false
+        if track_r5 && w.col.total_steps > 4000 { w.violated |= V_R5_COL_TOTAL }
+        return
+    }
+    w.col.paused = false
+    if track_r5 { w.col.since_pause += 1 }
+    if track_r5 && w.col.total_steps > 4000 { w.violated |= V_R5_COL_TOTAL }
+    if track_r5 && w.col.since_pause > 1500 { w.violated |= V_R5_COL_NOPAUSE }
+    if op.kind == OP_LOAD {
+        if op.a >= MODEL_WORDS.to_u32() { w.violated |= V_PROTO; return }
+        let val = w.words[op.a.to_u64()]
+        if fault is .ForceAllocOne && op.a == 22 {
+            val = 1
+        }
+        if op.a == 1 + app0_id(w) {
+            w.col.wait_seq0 = if (val & 1) == 1 { val } else { 0 }
+        } else if op.a == 1 + app1_id(w) {
+            w.col.wait_seq1 = if (val & 1) == 1 { val } else { 0 }
+        }
+        w.col.next_reply = val
+        w.col.has_reply = true
+        w.col.reply_is_ok = false
+        return
+    }
+    if op.kind == OP_STORE {
+        if op.a >= MODEL_WORDS.to_u32() { w.violated |= V_PROTO; return }
+        w.words[op.a.to_u64()] = op.b
+        w.col.has_reply = true
+        w.col.reply_is_ok = true
+        return
+    }
+    if op.kind == OP_GET {
+        if op.a < 1 || op.a > w.objects || op.b > 1 { w.violated |= V_PROTO; return }
+        w.col.next_reply = get_field(w, op.a, op.b)
+        w.col.has_reply = true
+        w.col.reply_is_ok = false
+        return
+    }
+    if op.kind == OP_FREE {
+        let o = op.a
+        if o < 1 || o > w.objects { w.violated |= V_PROTO; return }
+        if fault is .DropFree {
+            w.col.has_reply = true
+            w.col.reply_is_ok = true
+            return
+        }
+        let b = bit(o)
+        if (w.free_mask & b) != 0 {
+            w.violated |= V_R1_FREE_FREE
+        } else if (world_live(w) & b) != 0 {
+            w.violated |= V_R1_FREE_LIVE
+        }
+        w.free_mask |= b
+        w.col.garbage_prev &= ~b
+        w.col.garbage_at_start &= ~b
+        set_field(mut w, o, 0, 0)
+        set_field(mut w, o, 1, 0)
+        w.app0.req = notify_free_to_req(w.app0.req, o)
+        w.app1.req = notify_free_to_req(w.app1.req, o)
+        w.col.has_reply = true
+        w.col.reply_is_ok = true
+        return
+    }
+    w.violated |= V_PROTO
+}
+
+fn col_step(mut w: MWorld, fault: Fault) {
+    if !w.col.busy || !w.col.has_reply { return }
+    let rep = if w.col.reply_is_ok { "ok" } else { "${w.col.next_reply}" }
+    w.col.has_reply = false
+    let out = solution.answer(mut w.col.m, rep)
+    handle_col_output(mut w, out, fault, true)
+}
+
+fn push_violations(v: u32, mut broken: Vec<verify.FailureId>) {
+    if (v & V_R1_FREE_LIVE) != 0 {
+        broken.push(verify.FailureId.invariant("R1", verify.FailureKind.Custom("free called on live object")))
+    }
+    if (v & V_R1_FREE_FREE) != 0 {
+        broken.push(verify.FailureId.invariant("R1", verify.FailureKind.Custom("free called on free object")))
+    }
+    if (v & V_R1_RET_FREED) != 0 {
+        broken.push(verify.FailureId.invariant("R1", verify.FailureKind.Custom("read or new returned freed object")))
+    }
+    if (v & V_R2_GARBAGE) != 0 {
+        broken.push(verify.FailureId.invariant("R2", verify.FailureKind.Custom("garbage survived two collections")))
+    }
+    if (v & V_R3_BAD_READ) != 0 {
+        broken.push(verify.FailureId.invariant("R3", verify.FailureKind.Custom("read returned value field never had during request")))
+    }
+    if (v & V_R3_BAD_WRITE) != 0 {
+        broken.push(verify.FailureId.invariant("R3", verify.FailureKind.Custom("write mutated wrong field or value")))
+    }
+    if (v & V_R3_WRITE_CNT) != 0 {
+        broken.push(verify.FailureId.invariant("R3", verify.FailureKind.Custom("write did not write field exactly once")))
+    }
+    if (v & V_R4_APP_STEPS) != 0 {
+        broken.push(verify.FailureId.invariant("R4", verify.FailureKind.Custom("app exceeded 40 steps")))
+    }
+    if (v & V_R5_COL_TOTAL) != 0 {
+        broken.push(verify.FailureId.invariant("R5", verify.FailureKind.Custom("collect exceeded 4000 steps")))
+    }
+    if (v & V_R5_COL_NOPAUSE) != 0 {
+        broken.push(verify.FailureId.invariant("R5", verify.FailureKind.Custom("collect exceeded 1500 steps without pause")))
+    }
+    if (v & V_PROTO) != 0 {
+        broken.push(verify.FailureId.invariant("PROTO", verify.FailureKind.Custom("protocol error")))
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Scenario {
+    ReadWriteRace,
+    ClassicLostObject,
+    ReadSeenNotFreed,
+    NewSweepRace,
+    GarbageTwoCollects,
+    ReuseThreeCollects,
+    OneBasedIds,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum MAct {
+    App0StartNew,
+    App0StartRead { o: u32, f: u32 },
+    App0StartWrite { o: u32, f: u32, v: u32 },
+    App0StartDrop { o: u32 },
+    App0Step,
+    App1StartNew,
+    App1StartRead { o: u32, f: u32 },
+    App1StartWrite { o: u32, f: u32, v: u32 },
+    App1StartDrop { o: u32 },
+    App1Step,
+    ColStart,
+    ColStep,
+}
+
+@derive(Copy)
+pub struct GcModel {
+    scenario: Scenario,
+    fault: Fault,
+    max_cols: u8,
+    max_reqs_per_app: u8,
+}
+
+impl verify.Named<MAct> for GcModel {
+    fn action_name(_m: Self, act: MAct) -> str {
+        match act {
+            .App0StartNew => "app0:start new",
+            .App0StartRead { o, f } => "app0:start read $o $f",
+            .App0StartWrite { o, f, v } => "app0:start write $o $f $v",
+            .App0StartDrop { o } => "app0:start drop $o",
+            .App0Step => "app0:step",
+            .App1StartNew => "app1:start new",
+            .App1StartRead { o, f } => "app1:start read $o $f",
+            .App1StartWrite { o, f, v } => "app1:start write $o $f $v",
+            .App1StartDrop { o } => "app1:start drop $o",
+            .App1Step => "app1:step",
+            .ColStart => "col:start",
+            .ColStep => "col:step",
+        }
+    }
+}
+
+fn make_world(scenario: Scenario) -> MWorld {
+    let words: [u32; 37] = [0; 37]
+    let f0: [u8; 5] = [0; 5]
+    let f1: [u8; 5] = [0; 5]
+    let id0: u32 = match scenario { .OneBasedIds => 1, _ => 0 }
+    let id1: u32 = match scenario { .OneBasedIds => 2, _ => 1 }
+    let free_mask: u32 = match scenario {
+        .ReadWriteRace | .ClassicLostObject | .OneBasedIds => bit(4),
+        .ReadSeenNotFreed => bit(3) | bit(4),
+        .NewSweepRace => bit(2) | bit(3) | bit(4),
+        .GarbageTwoCollects => bit(4),
+        .ReuseThreeCollects => bit(3) | bit(4),
+    }
+    match scenario {
+        .ReadWriteRace | .ClassicLostObject | .OneBasedIds => {
+            f0[1] = 2
+            f0[2] = 3
+            words[22] = 1
+            words[23] = 1
+        },
+        .ReadSeenNotFreed => {
+            f0[1] = 2
+            words[22] = 1
+        },
+        .GarbageTwoCollects => {
+            f0[1] = 2
+            words[22] = 1
+            words[23] = 1
+        },
+        .ReuseThreeCollects => {
+            f0[1] = 2
+            words[22] = 1
+        },
+        .NewSweepRace => {},
+    }
+    MWorld {
+        words,
+        f0,
+        f1,
+        free_mask,
+        app0: init_app(id0, 2, 4),
+        app1: init_app(id1, 2, 4),
+        col: init_col(2, 4),
+        objects: 4,
+        violated: 0,
+        dup_put_pending: false,
+        app_progressed: true,
+        one_based: match scenario { .OneBasedIds => true, _ => false },
+    }
+}
+
+fn can_app_start(a: MApp, max_reqs: u8) -> bool {
+    a.req is .Idle && !a.has_reply && a.done_reqs < max_reqs
+}
+
+fn app_next_script(m: GcModel, w: MWorld, which: u8, mut out: Vec<MAct>) {
+    let a = app_get(w, which)
+    if a.has_reply {
+        out.push(if which == 0 { .App0Step } else { .App1Step })
+        return
+    }
+    if !can_app_start(a, m.max_reqs_per_app) { return }
+    match m.scenario {
+        .ReadSeenNotFreed => {
+            if which == 0 {
+                if a.done_reqs == 0 { out.push(.App0StartRead { o: 1, f: 0 }) }
+            } else {
+                if a.done_reqs == 0 { out.push(.App1StartWrite { o: 1, f: 0, v: 0 }) }
+            }
+        },
+        .ClassicLostObject => {
+            if which == 0 {
+                match a.done_reqs {
+                    0 => { out.push(.App0StartRead { o: 1, f: 0 }) },
+                    1 => {
+                        if (a.held & bit(2)) != 0 { out.push(.App0StartRead { o: 2, f: 0 }) }
+                        else { out.push(.App0StartRead { o: 1, f: 0 }) }
+                    },
+                    2 => {
+                        if (a.held & bit(3)) != 0 { out.push(.App0StartWrite { o: 1, f: 1, v: 3 }) }
+                    },
+                    3 => {
+                        if (a.held & bit(3)) != 0 { out.push(.App0StartDrop { o: 3 }) }
+                    },
+                    _ => {},
+                }
+            } else {
+                match a.done_reqs {
+                    0 => { out.push(.App1StartRead { o: 1, f: 0 }) },
+                    1 => {
+                        if (a.held & bit(2)) != 0 { out.push(.App1StartWrite { o: 2, f: 0, v: 0 }) }
+                    },
+                    _ => {},
+                }
+            }
+        },
+        .ReadWriteRace | .OneBasedIds => {
+            if which == 0 {
+                match a.done_reqs {
+                    0 => { out.push(.App0StartRead { o: 1, f: 0 }) },
+                    1 => {
+                        if (a.held & bit(2)) != 0 { out.push(.App0StartWrite { o: 1, f: 0, v: 0 }) }
+                        else { out.push(.App0StartRead { o: 1, f: 0 }) }
+                    },
+                    2 => {
+                        if (a.held & bit(2)) != 0 { out.push(.App0StartDrop { o: 2 }) }
+                    },
+                    _ => {},
+                }
+            } else {
+                match a.done_reqs {
+                    0 => { out.push(.App1StartRead { o: 1, f: 0 }) },
+                    1 => {
+                        if (a.held & bit(2)) != 0 { out.push(.App1StartRead { o: 2, f: 0 }) }
+                    },
+                    2 => {
+                        if (a.held & bit(3)) != 0 { out.push(.App1StartWrite { o: 1, f: 1, v: 3 }) }
+                    },
+                    _ => {},
+                }
+            }
+        },
+        .NewSweepRace => {
+            if which == 0 {
+                match a.done_reqs {
+                    0 => { out.push(.App0StartNew) },
+                    1 => {
+                        if (a.held & bit(2)) != 0 { out.push(.App0StartDrop { o: 2 }) }
+                        else if (a.held & bit(3)) != 0 { out.push(.App0StartDrop { o: 3 }) }
+                    },
+                    _ => {},
+                }
+            } else {
+                match a.done_reqs {
+                    0 => { out.push(.App1StartNew) },
+                    1 => {
+                        if (a.held & bit(2)) != 0 { out.push(.App1StartWrite { o: 1, f: 0, v: 2 }) }
+                        else if (a.held & bit(3)) != 0 { out.push(.App1StartWrite { o: 1, f: 0, v: 3 }) }
+                    },
+                    _ => {},
+                }
+            }
+        },
+        .GarbageTwoCollects => {
+            if which == 0 {
+                match a.done_reqs {
+                    0 => { out.push(.App0StartRead { o: 1, f: 0 }) },
+                    1 => {
+                        if (a.held & bit(2)) != 0 { out.push(.App0StartDrop { o: 2 }) }
+                    },
+                    _ => {},
+                }
+            } else {
+                if a.done_reqs == 0 { out.push(.App1StartNew) }
+            }
+        },
+        .ReuseThreeCollects => {
+            if which == 0 {
+                match a.done_reqs {
+                    0 => { out.push(.App0StartRead { o: 1, f: 0 }) },
+                    1 => { out.push(.App0StartWrite { o: 1, f: 0, v: 0 }) },
+                    2 => {
+                        if (a.held & bit(2)) != 0 { out.push(.App0StartDrop { o: 2 }) }
+                    },
+                    _ => {},
+                }
+            } else {
+                if a.done_reqs == 0 { out.push(.App1StartNew) }
+            }
+        },
+    }
+}
+
+fn apply_act(m: GcModel, w: MWorld, act: MAct) -> Option<MWorld> {
+    if w.violated != 0 { return .None }
+    let n = w
+    match act {
+        .App0StartNew => {
+            if !can_app_start(n.app0, m.max_reqs_per_app) { return .None }
+            n.app_progressed = true
+            app_start_req(mut n, 0, "new", .NewObj { seen_o: 0, freed_seen: false }, m.fault)
+        },
+        .App0StartRead { o, f } => {
+            if !can_app_start(n.app0, m.max_reqs_per_app) { return .None }
+            if (n.app0.held & bit(o)) == 0 { return .None }
+            let init_val = get_field(n, o, f)
+            n.app_progressed = true
+            app_start_req(mut n, 0, "read $o $f", .Read { o, f, allowed_mask: bit(init_val), seen_mask: 0, freed_seen: 0 }, m.fault)
+        },
+        .App0StartWrite { o, f, v } => {
+            if !can_app_start(n.app0, m.max_reqs_per_app) { return .None }
+            if (n.app0.held & bit(o)) == 0 { return .None }
+            if v != 0 && (n.app0.held & bit(v)) == 0 { return .None }
+            n.app_progressed = true
+            app_start_req(mut n, 0, "write $o $f $v", .Write { o, f, v, write_count: 0 }, m.fault)
+        },
+        .App0StartDrop { o } => {
+            if !can_app_start(n.app0, m.max_reqs_per_app) { return .None }
+            if o <= 1 || (n.app0.held & bit(o)) == 0 { return .None }
+            n.app_progressed = true
+            app_start_req(mut n, 0, "drop $o", .DropObj { o }, m.fault)
+        },
+        .App0Step => {
+            if !n.app0.has_reply { return .None }
+            n.app_progressed = true
+            app_step(mut n, 0, m.fault)
+        },
+        .App1StartNew => {
+            if !can_app_start(n.app1, m.max_reqs_per_app) { return .None }
+            n.app_progressed = true
+            app_start_req(mut n, 1, "new", .NewObj { seen_o: 0, freed_seen: false }, m.fault)
+        },
+        .App1StartRead { o, f } => {
+            if !can_app_start(n.app1, m.max_reqs_per_app) { return .None }
+            if (n.app1.held & bit(o)) == 0 { return .None }
+            let init_val = get_field(n, o, f)
+            n.app_progressed = true
+            app_start_req(mut n, 1, "read $o $f", .Read { o, f, allowed_mask: bit(init_val), seen_mask: 0, freed_seen: 0 }, m.fault)
+        },
+        .App1StartWrite { o, f, v } => {
+            if !can_app_start(n.app1, m.max_reqs_per_app) { return .None }
+            if (n.app1.held & bit(o)) == 0 { return .None }
+            if v != 0 && (n.app1.held & bit(v)) == 0 { return .None }
+            n.app_progressed = true
+            app_start_req(mut n, 1, "write $o $f $v", .Write { o, f, v, write_count: 0 }, m.fault)
+        },
+        .App1StartDrop { o } => {
+            if !can_app_start(n.app1, m.max_reqs_per_app) { return .None }
+            if o <= 1 || (n.app1.held & bit(o)) == 0 { return .None }
+            n.app_progressed = true
+            app_start_req(mut n, 1, "drop $o", .DropObj { o }, m.fault)
+        },
+        .App1Step => {
+            if !n.app1.has_reply { return .None }
+            n.app_progressed = true
+            app_step(mut n, 1, m.fault)
+        },
+        .ColStart => {
+            if n.col.busy || n.col.done_cols >= m.max_cols { return .None }
+            let id0: u32 = match m.scenario { .OneBasedIds => 1, _ => 0 }
+            let id1: u32 = match m.scenario { .OneBasedIds => 2, _ => 1 }
+            col_start_coalesced(mut n, m.fault, id0, id1, m.fault is .ColNoPauseSpin || m.fault is .ColSlowSpin)
+        },
+        .ColStep => {
+            if !n.col.busy || !n.col.has_reply { return .None }
+            let id0: u32 = match m.scenario { .OneBasedIds => 1, _ => 0 }
+            let id1: u32 = match m.scenario { .OneBasedIds => 2, _ => 1 }
+            col_step_coalesced(mut n, m.fault, id0, id1, m.fault is .ColNoPauseSpin || m.fault is .ColSlowSpin)
+        },
+    }
+    .Some(n)
+}
+
+impl verify.Model<MWorld, MAct> for GcModel {
+    fn init(m: Self, mut out: Vec<MWorld>) {
+        out.push(make_world(m.scenario))
+    }
+    fn actions(m: Self, w: MWorld, mut out: Vec<MAct>) {
+        if w.violated != 0 { return }
+        let before = out.len()
+        app_next_script(m, w, 0, mut out)
+        app_next_script(m, w, 1, mut out)
+        let apps_can_run = out.len() > before
+        if !w.col.busy && w.col.done_cols < m.max_cols {
+            out.push(.ColStart)
+        } else if w.col.busy && w.col.has_reply {
+            let wake0 = w.col.wait_seq0 != 0 && w.words[(1 + app0_id(w)).to_u64()] != w.col.wait_seq0
+            let wake1 = w.col.wait_seq1 != 0 && w.words[(1 + app1_id(w)).to_u64()] != w.col.wait_seq1
+            let no_waiters = w.col.wait_seq0 == 0 && w.col.wait_seq1 == 0
+            let allow_col = !w.col.paused || wake0 || wake1 || no_waiters || !apps_can_run || m.fault is .ColNoPauseSpin || m.fault is .ColSlowSpin
+            if allow_col { out.push(.ColStep) }
+        }
+    }
+    fn step(m: Self, w: MWorld, act: MAct) -> Option<MWorld> {
+        apply_act(m, w, act)
+    }
+    fn check(_m: Self, w: MWorld, mut broken: Vec<verify.FailureId>) {
+        push_violations(w.violated, mut broken)
+    }
+}
+
+fn explore(m: GcModel, name: str) -> verify.Proof<MAct> {
+    verify.spec<GcModel, MWorld, MAct>(m).try_explore(.{ name: name.clone(), deadlock: false, max_states: .Some(1000000) }).verdict
+}
+
+fn tell(m: GcModel, proof: verify.Proof<MAct>) -> str {
+    match proof {
+        .Proved { stats: .Graph { states, edges, depth, .. } } => "PROVED $states states, $edges edges, depth $depth",
+        .Bounded { states, depth, .. } => "BOUNDED $states states, depth $depth",
+        .Violated { id, witness: .Trace { steps, .. }, .. } => {
+            let out = "VIOLATED ${id.text()}"
+            for i in 0..steps.len() { out.push("\n    ${i + 1}. ${verify.Named.action_name(m, steps[i])}") }
+            out
+        },
+        _ => "NO VERDICT",
+    }
+}
+
+test "model: ReadSeenNotFreed (unfinished read seen object never freed)" {
+    let m = GcModel { scenario: .ReadSeenNotFreed, fault: .None, max_cols: 1, max_reqs_per_app: 1 }
+    let proof = explore(m, "read_seen")
+    let _ = dbg(tell(m, proof))
+    proof.assert_proved()
+}
+
+test "model: ClassicLostObject (tri-color lost-object proof)" {
+    let m = GcModel { scenario: .ClassicLostObject, fault: .None, max_cols: 1, max_reqs_per_app: 4 }
+    let proof = explore(m, "lost_obj")
+    let _ = dbg(tell(m, proof))
+    proof.assert_proved()
+}
+
+test "model: ReadWriteRace (0-based, 1 collect)" {
+    let m = GcModel { scenario: .ReadWriteRace, fault: .None, max_cols: 1, max_reqs_per_app: 3 }
+    let proof = explore(m, "rw_race")
+    let _ = dbg(tell(m, proof))
+    proof.assert_proved()
+}
+
+test "model: NewSweepRace (1 collect)" {
+    let m = GcModel { scenario: .NewSweepRace, fault: .None, max_cols: 1, max_reqs_per_app: 2 }
+    let proof = explore(m, "new_sweep")
+    let _ = dbg(tell(m, proof))
+    proof.assert_proved()
+}
+
+test "model: GarbageTwoCollects (R2, 2 collects)" {
+    let m = GcModel { scenario: .GarbageTwoCollects, fault: .None, max_cols: 2, max_reqs_per_app: 2 }
+    let proof = explore(m, "garbage_2col")
+    let _ = dbg(tell(m, proof))
+    proof.assert_proved()
+}
+
+test "model: ReuseThreeCollects (3 collects, epoch ping-pong)" {
+    let m = GcModel { scenario: .ReuseThreeCollects, fault: .None, max_cols: 3, max_reqs_per_app: 3 }
+    let proof = explore(m, "reuse_3col")
+    let _ = dbg(tell(m, proof))
+    proof.assert_proved()
+}
+
+test "model: OneBasedIds (1-based app ids, 1 collect)" {
+    let m = GcModel { scenario: .OneBasedIds, fault: .None, max_cols: 1, max_reqs_per_app: 3 }
+    let proof = explore(m, "one_based")
+    let _ = dbg(tell(m, proof))
+    proof.assert_proved()
+}
+
+test "mutants: every rule check catches a planted bug" {
+    let rw = GcModel { scenario: .ClassicLostObject, fault: .DropShadeStore, max_cols: 1, max_reqs_per_app: 4 }
+    let rw_seq = GcModel { scenario: .ClassicLostObject, fault: .DropSeqStore, max_cols: 1, max_reqs_per_app: 4 }
+    let ns_alloc = GcModel { scenario: .NewSweepRace, fault: .ForceAllocOne, max_cols: 1, max_reqs_per_app: 2 }
+    let r2 = GcModel { scenario: .GarbageTwoCollects, fault: .DropFree, max_cols: 2, max_reqs_per_app: 2 }
+    let r3r = GcModel { scenario: .ReadWriteRace, fault: .CorruptGetVal, max_cols: 1, max_reqs_per_app: 2 }
+    let r3w = GcModel { scenario: .ReadWriteRace, fault: .DuplicatePut, max_cols: 1, max_reqs_per_app: 2 }
+    let r4 = GcModel { scenario: .ReadWriteRace, fault: .AppSpin, max_cols: 1, max_reqs_per_app: 2 }
+    let r5a = GcModel { scenario: .ReadWriteRace, fault: .ColNoPauseSpin, max_cols: 1, max_reqs_per_app: 2 }
+    let r5b = GcModel { scenario: .ReadWriteRace, fault: .ColSlowSpin, max_cols: 1, max_reqs_per_app: 2 }
+    let r1_seen = GcModel { scenario: .ReadSeenNotFreed, fault: .DropSeqStore, max_cols: 1, max_reqs_per_app: 1 }
+    verify.assert_all_break([
+        verify.breaks("R1 drop shade", explore(rw, "m_r1_shade"), op: .Some("R1")),
+        verify.breaks("R1 drop seq", explore(rw_seq, "m_r1_seq"), op: .Some("R1")),
+        verify.breaks("R1 seen freed", explore(r1_seen, "m_r1_seen"), op: .Some("R1")),
+        verify.breaks("R1 free free", explore(ns_alloc, "m_r1_free"), op: .Some("R1")),
+        verify.breaks("R2 drop free", explore(r2, "m_r2"), op: .Some("R2")),
+        verify.breaks("R3 bad read", explore(r3r, "m_r3r"), op: .Some("R3")),
+        verify.breaks("R3 dup put", explore(r3w, "m_r3w"), op: .Some("R3")),
+        verify.breaks("R4 app spin", explore(r4, "m_r4"), op: .Some("R4")),
+        verify.breaks("R5 no pause", explore(r5a, "m_r5a"), op: .Some("R5")),
+        verify.breaks("R5 slow col", explore(r5b, "m_r5b"), op: .Some("R5")),
+    ])
+}
+
+@derive(Copy)
+pub struct SimApp {
+    m: solution.Machine,
+    id: u32,
+    held: u32,
+    req: ReqState,
+    steps: u32,
+    next_reply: u32,
+    has_reply: bool,
+    reply_is_ok: bool,
+}
+
+@derive(Copy)
+pub struct SimCol {
+    m: solution.Machine,
+    busy: bool,
+    total_steps: u32,
+    since_pause: u32,
+    paused: bool,
+    next_reply: u32,
+    has_reply: bool,
+    reply_is_ok: bool,
+    garbage_at_start: u32,
+    garbage_prev: u32,
+    done_cols: u32,
+}
+
+fn sim_reach(roots: u32, objects: u32, f0: [u8; 17], f1: [u8; 17]) -> u32 {
+    let seen: u32 = 0
+    let work: u32 = roots
+    loop (i: u32 = 0) {
+        let pending = work & ~seen
+        if pending == 0 || i > objects + 1 { return seen }
+        loop (o: u32 = 1) {
+            if o > objects { break }
+            let b = bit(o)
+            if (pending & b) != 0 {
+                seen |= b
+                let v0 = f0[o.to_u64()].to_u32()
+                let v1 = f1[o.to_u64()].to_u32()
+                if v0 != 0 { work |= bit(v0) }
+                if v1 != 0 { work |= bit(v1) }
+            }
+            continue(o + 1)
+        }
+        continue(i + 1)
+    }
+}
+
+fn count_bits(mask: u32, objects: u32) -> u32 {
+    let n: u32 = 0
+    loop (o: u32 = 1) {
+        if o > objects { return n }
+        if (mask & bit(o)) != 0 { n += 1 }
+        continue(o + 1)
+    }
+}
+
+fn pick_held(held: u32, objects: u32, pick: u32) -> u32 {
+    let seen: u32 = 0
+    loop (o: u32 = 1) {
+        if o > objects { return 1 }
+        if (held & bit(o)) != 0 {
+            if seen == pick { return o }
+            seen += 1
+        }
+        continue(o + 1)
+    }
+}
+
+fn sim_run_trial(mut t: std.Tape, one_based: bool) -> bool {
+    let apps = t.uint_span(1, 4).to_u32()
+    let objects = t.uint_span(4, 16).to_u32()
+    let words: [u32; 128] = [0; 128]
+    let f0: [u8; 17] = [0; 17]
+    let f1: [u8; 17] = [0; 17]
+    let free_mask: u32 = 0
+    loop (o: u32 = 2) {
+        if o > objects { break }
+        free_mask |= bit(o)
+        continue(o + 1)
+    }
+    let app_vec: Vec<SimApp> = []
+    loop (i: u32 = 0) {
+        if i >= apps { break }
+        let id = if one_based { i + 1 } else { i }
+        let m = solution.new()
+        let _ = solution.answer(mut m, "app $id $apps $objects")
+        app_vec.push(SimApp {
+            m,
+            id,
+            held: bit(1),
+            req: .Idle,
+            steps: 0,
+            next_reply: 0,
+            has_reply: false,
+            reply_is_ok: false,
+        })
+        continue(i + 1)
+    }
+    let cm = solution.new()
+    let _ = solution.answer(mut cm, "collector $apps $objects")
+    let col = SimCol {
+        m: cm,
+        busy: false,
+        total_steps: 0,
+        since_pause: 0,
+        paused: false,
+        next_reply: 0,
+        has_reply: false,
+        reply_is_ok: false,
+        garbage_at_start: 0,
+        garbage_prev: 0,
+        done_cols: 0,
+    }
+    let all_mask: u32 = 0
+    loop (o: u32 = 1) {
+        if o > objects { break }
+        all_mask |= bit(o)
+        continue(o + 1)
+    }
+    let target_ticks = t.uint_span(40, 200)
+    let ok = true
+    let mode_round_robin = t.bool()
+    let rr_idx: u64 = 0
+    loop (tick: u64 = 0) {
+        if !ok { break }
+        let force_finish = tick >= target_ticks
+        if force_finish && !col.busy && col.done_cols >= 2 {
+            let idle_all = true
+            for i in 0..apps.to_u64() {
+                if !(app_vec[i].req is .Idle) { idle_all = false }
+            }
+            if idle_all { break }
+        }
+        if tick > target_ticks + 10000 { let _ = dbg("timeout done_cols=${col.done_cols} col_busy=${col.busy} col_paused=${col.paused} apps=$apps objs=$objects"); return false }
+        let act_kind: u64 = if force_finish {
+            let busy_app: u64 = apps.to_u64()
+            for i in 0..apps.to_u64() {
+                if !(app_vec[i].req is .Idle) { busy_app = i; break }
+            }
+            if busy_app < apps.to_u64() {
+                busy_app
+            } else if col.busy || col.done_cols < 2 {
+                apps.to_u64()
+            } else {
+                apps.to_u64()
+            }
+        } else if mode_round_robin {
+            rr_idx % (apps.to_u64() + 1)
+        } else {
+            t.pick(apps.to_u64() + 1)
+        }
+        rr_idx += 1
+        if act_kind == apps.to_u64() {
+            if !col.busy {
+                if !force_finish || col.done_cols < 2 {
+                    let roots: u32 = 0
+                    let seen_all: u32 = 0
+                    for i in 0..apps.to_u64() {
+                        roots |= app_vec[i].held
+                        seen_all |= req_seen_mask(app_vec[i].req)
+                    }
+                    let pot_live = sim_reach(roots | seen_all, objects, f0, f1)
+                    col.garbage_at_start = all_mask & ~free_mask & ~pot_live
+                    col.busy = true
+                    col.total_steps = 0
+                    col.since_pause = 0
+                    col.paused = false
+                    let out = solution.answer(mut col.m, "collect")
+                    let op = parse_op(out)
+                    if op.kind == OP_BAD { return false }
+                    if op.kind == OP_DONE {
+                        if (col.garbage_prev & ~free_mask) != 0 { let _ = dbg("R2 start"); return false }
+                        col.garbage_prev = col.garbage_at_start
+                        col.busy = false
+                        col.done_cols += 1
+                    } else {
+                        col.total_steps += 1
+                        if op.kind == OP_PAUSE {
+                            col.since_pause = 0
+                            col.paused = true
+                            col.has_reply = true
+                            col.reply_is_ok = true
+                        } else if op.kind == OP_LOAD && op.a < MAX_WORDS.to_u32() {
+                            col.since_pause += 1
+                            col.next_reply = words[op.a.to_u64()]
+                            col.has_reply = true
+                            col.reply_is_ok = false
+                        } else if op.kind == OP_STORE && op.a < MAX_WORDS.to_u32() {
+                            col.since_pause += 1
+                            words[op.a.to_u64()] = op.b
+                            col.has_reply = true
+                            col.reply_is_ok = true
+                        } else {
+                            let _ = dbg("col start bad op $out")
+                            return false
+                        }
+                    }
+                }
+            } else if col.has_reply {
+                let rep = if col.reply_is_ok { "ok" } else { "${col.next_reply}" }
+                col.has_reply = false
+                let out = solution.answer(mut col.m, rep)
+                let op = parse_op(out)
+                if op.kind == OP_BAD { return false }
+                if op.kind == OP_DONE {
+                    if (col.garbage_prev & ~free_mask) != 0 { let _ = dbg("R2 end prev=${col.garbage_prev} free=$free_mask"); return false }
+                    col.garbage_prev = col.garbage_at_start
+                    col.busy = false
+                    col.paused = false
+                    col.done_cols += 1
+                } else {
+                    col.total_steps += 1
+                    if col.total_steps > 4000 { let _ = dbg("R5 total col_op=$out paused=${col.paused} words_seq=${words[1]},${words[2]}"); return false }
+                    if op.kind == OP_PAUSE {
+                        col.since_pause = 0
+                        col.paused = true
+                        col.has_reply = true
+                        col.reply_is_ok = true
+                    } else {
+                        col.paused = false
+                        col.since_pause += 1
+                        if col.since_pause > 1500 { let _ = dbg("R5 nopause"); return false }
+                        if op.kind == OP_LOAD && op.a < MAX_WORDS.to_u32() {
+                            col.next_reply = words[op.a.to_u64()]
+                            col.has_reply = true
+                            col.reply_is_ok = false
+                        } else if op.kind == OP_STORE && op.a < MAX_WORDS.to_u32() {
+                            words[op.a.to_u64()] = op.b
+                            col.has_reply = true
+                            col.reply_is_ok = true
+                        } else if op.kind == OP_GET && op.a >= 1 && op.a <= objects && op.b <= 1 {
+                            col.next_reply = if op.b == 0 { f0[op.a.to_u64()].to_u32() } else { f1[op.a.to_u64()].to_u32() }
+                            col.has_reply = true
+                            col.reply_is_ok = false
+                        } else if op.kind == OP_FREE && op.a >= 1 && op.a <= objects {
+                            let b = bit(op.a)
+                            if (free_mask & b) != 0 { let _ = dbg("R1 free_free ${op.a}"); return false }
+                            let roots: u32 = 0
+                            for i in 0..apps.to_u64() { roots |= app_vec[i].held }
+                            if (sim_reach(roots, objects, f0, f1) & b) != 0 { let _ = dbg("R1 free_live ${op.a}"); return false }
+                            free_mask |= b
+                            col.garbage_prev &= ~b
+                            col.garbage_at_start &= ~b
+                            f0[op.a.to_u64()] = 0
+                            f1[op.a.to_u64()] = 0
+                            for i in 0..apps.to_u64() {
+                                let ai = app_vec[i]
+                                ai.req = notify_free_to_req(ai.req, op.a)
+                                app_vec[i] = ai
+                            }
+                            col.has_reply = true
+                            col.reply_is_ok = true
+                        } else {
+                            let _ = dbg("col bad op $out")
+                            return false
+                        }
+                    }
+                }
+            }
+        } else {
+            let idx = act_kind
+            let a = app_vec[idx]
+            let out_opt: Option<str> = .None
+            if a.has_reply {
+                let rep = if a.reply_is_ok { "ok" } else { "${a.next_reply}" }
+                a.has_reply = false
+                out_opt = .Some(solution.answer(mut a.m, rep))
+            } else if a.req is .Idle && !force_finish {
+                let held_n = count_bits(a.held, objects)
+                let op_pick = t.pick(5)
+                if op_pick == 0 {
+                    let o = pick_held(a.held, objects, t.pick(held_n.to_u64()).to_u32())
+                    let f = t.pick(2).to_u32()
+                    let init_v = if f == 0 { f0[o.to_u64()].to_u32() } else { f1[o.to_u64()].to_u32() }
+                    a.req = .Read { o, f, allowed_mask: bit(init_v), seen_mask: 0, freed_seen: 0 }
+                    a.steps = 0
+                    out_opt = .Some(solution.answer(mut a.m, "read $o $f"))
+                } else if op_pick == 1 {
+                    let o = pick_held(a.held, objects, t.pick(held_n.to_u64()).to_u32())
+                    let f = t.pick(2).to_u32()
+                    let vp = t.pick(held_n.to_u64() + 1).to_u32()
+                    let v = if vp == 0 { 0 } else { pick_held(a.held, objects, vp - 1) }
+                    a.req = .Write { o, f, v, write_count: 0 }
+                    a.steps = 0
+                    out_opt = .Some(solution.answer(mut a.m, "write $o $f $v"))
+                } else if op_pick == 2 && held_n < 6 {
+                    let in_flight_news: u32 = 0
+                    for j in 0..apps.to_u64() {
+                        if app_vec[j].req is .NewObj { seen_o: 0, .. } { in_flight_news += 1 }
+                    }
+                    let free_n = count_bits(free_mask, objects)
+                    if free_n > in_flight_news {
+                        a.req = .NewObj { seen_o: 0, freed_seen: false }
+                        a.steps = 0
+                        out_opt = .Some(solution.answer(mut a.m, "new"))
+                    } else {
+                        a.req = .Rest
+                        a.steps = 0
+                        out_opt = .Some(solution.answer(mut a.m, "rest"))
+                    }
+                } else if op_pick == 3 && held_n > 1 {
+                    let o = pick_held(a.held & ~bit(1), objects, t.pick((held_n - 1).to_u64()).to_u32())
+                    a.held &= ~bit(o)
+                    a.req = .DropObj { o }
+                    a.steps = 0
+                    out_opt = .Some(solution.answer(mut a.m, "drop $o"))
+                } else {
+                    a.req = .Rest
+                    a.steps = 0
+                    out_opt = .Some(solution.answer(mut a.m, "rest"))
+                }
+            }
+            if out_opt is .Some(out) {
+                let op = parse_op(out)
+                if op.kind == OP_BAD { return false }
+                if op.kind == OP_DONE || op.kind == OP_DONE_VAL {
+                    if a.steps > 40 { let _ = dbg("R4 app steps done"); return false }
+                    match a.req {
+                        .Read { allowed_mask, freed_seen, .. } => {
+                            if op.kind != OP_DONE_VAL { let _ = dbg("read bad done $out"); return false }
+                            let v = op.a
+                            if (allowed_mask & bit(v)) == 0 { let _ = dbg("R3 bad read v=$v allowed=$allowed_mask"); return false }
+                            if v != 0 && (freed_seen & bit(v)) != 0 { let _ = dbg("R1 read freed v=$v"); return false }
+                            if v != 0 { a.held |= bit(v) }
+                        },
+                        .Write { write_count, .. } => {
+                            if op.kind != OP_DONE || write_count != 1 { let _ = dbg("R3 write cnt=$write_count"); return false }
+                        },
+                        .NewObj { seen_o, freed_seen } => {
+                            if op.kind != OP_DONE_VAL || op.a != seen_o || freed_seen { let _ = dbg("new bad done $out seen=$seen_o freed=$freed_seen"); return false }
+                            a.held |= bit(op.a)
+                        },
+                        .DropObj { .. } => {
+                            if op.kind != OP_DONE { let _ = dbg("drop bad done"); return false }
+                        },
+                        .Rest => {
+                            if op.kind != OP_DONE { let _ = dbg("rest bad done"); return false }
+                        },
+                        .Idle => { let _ = dbg("idle done"); return false },
+                    }
+                    a.req = .Idle
+                    a.has_reply = false
+                } else {
+                    a.steps += 1
+                    if a.steps > 40 { let _ = dbg("R4 app steps op"); return false }
+                    if op.kind == OP_LOAD && op.a < MAX_WORDS.to_u32() {
+                        a.next_reply = words[op.a.to_u64()]
+                        a.has_reply = true
+                        a.reply_is_ok = false
+                    } else if op.kind == OP_STORE && op.a < MAX_WORDS.to_u32() {
+                        words[op.a.to_u64()] = op.b
+                        a.has_reply = true
+                        a.reply_is_ok = true
+                    } else if op.kind == OP_GET && op.a >= 1 && op.a <= objects && op.b <= 1 {
+                        let val = if op.b == 0 { f0[op.a.to_u64()].to_u32() } else { f1[op.a.to_u64()].to_u32() }
+                        match a.req {
+                            .Read { o, f, allowed_mask, seen_mask, freed_seen } => {
+                                let ns = if val != 0 { seen_mask | bit(val) } else { seen_mask }
+                                a.req = .Read { o, f, allowed_mask, seen_mask: ns, freed_seen }
+                            },
+                            _ => {},
+                        }
+                        a.next_reply = val
+                        a.has_reply = true
+                        a.reply_is_ok = false
+                    } else if op.kind == OP_PUT && op.a >= 1 && op.a <= objects && op.b <= 1 {
+                        match a.req {
+                            .Write { o, f, v, write_count } => {
+                                if o != op.a || f != op.b || v != op.c || write_count != 0 { let _ = dbg("R3 put"); return false }
+                                a.req = .Write { o, f, v, write_count: 1 }
+                            },
+                            _ => { let _ = dbg("R3 put req"); return false },
+                        }
+                        if op.b == 0 { f0[op.a.to_u64()] = op.c.to_u8() } else { f1[op.a.to_u64()] = op.c.to_u8() }
+                        for j in 0..apps.to_u64() {
+                            if j != idx {
+                                let aj = app_vec[j]
+                                aj.req = notify_write_to_reader(aj.req, op.a, op.b, op.c)
+                                app_vec[j] = aj
+                            }
+                        }
+                        a.has_reply = true
+                        a.reply_is_ok = true
+                    } else if op.kind == OP_TAKE {
+                        let found: u32 = 0
+                        loop (o: u32 = 2) {
+                            if o > objects { break }
+                            if (free_mask & bit(o)) != 0 { found = o; break }
+                            continue(o + 1)
+                        }
+                        if found == 0 { let _ = dbg("take empty"); return false }
+                        free_mask &= ~bit(found)
+                        f0[found.to_u64()] = 0
+                        f1[found.to_u64()] = 0
+                        match a.req {
+                            .NewObj { .. } => { a.req = .NewObj { seen_o: found, freed_seen: false } },
+                            _ => { return false },
+                        }
+                        a.next_reply = found
+                        a.has_reply = true
+                        a.reply_is_ok = false
+                    } else {
+                        return false
+                    }
+                }
+            }
+            app_vec[idx] = a
+        }
+        continue(tick + 1)
+    }
+    ok
+}
+
+test "random: 0-based apps (1..4) and objects (4..16), 1000 trials" {
+    verify.property(seed: 42, trials: 1000) { mut t =>
+        sim_run_trial(mut t, false)
+    }
+}
+
+test "random: 1-based apps (1..4) and objects (4..16), 1000 trials" {
+    verify.property(seed: 1337, trials: 1000) { mut t =>
+        sim_run_trial(mut t, true)
+    }
+}
+
+fn busy_r5_trial(mut t: std.Tape) -> bool {
+    let apps: u32 = 4
+    let objects: u32 = 16
+    let words: [u32; 128] = [0; 128]
+    let f0: [u8; 17] = [0; 17]
+    let f1: [u8; 17] = [0; 17]
+    let free_mask: u32 = 0
+    loop (o: u32 = 2) {
+        if o > objects { break }
+        free_mask |= bit(o)
+        continue(o + 1)
+    }
+    let app_vec: Vec<SimApp> = []
+    loop (i: u32 = 0) {
+        if i >= apps { break }
+        let m = solution.new()
+        let _ = solution.answer(mut m, "app $i $apps $objects")
+        app_vec.push(SimApp {
+            m,
+            id: i,
+            held: bit(1),
+            req: .Idle,
+            steps: 0,
+            next_reply: 0,
+            has_reply: false,
+            reply_is_ok: false,
+        })
+        continue(i + 1)
+    }
+    let cm = solution.new()
+    let _ = solution.answer(mut cm, "collector $apps $objects")
+    let col = SimCol {
+        m: cm,
+        busy: false,
+        total_steps: 0,
+        since_pause: 0,
+        paused: false,
+        next_reply: 0,
+        has_reply: false,
+        reply_is_ok: false,
+        garbage_at_start: 0,
+        garbage_prev: 0,
+        done_cols: 0,
+    }
+    let all_mask: u32 = 0
+    loop (o: u32 = 1) {
+        if o > objects { break }
+        all_mask |= bit(o)
+        continue(o + 1)
+    }
+    let one_app_per_pause = t.bool()
+    let next_app: u64 = 0
+    loop (round: u64 = 0) {
+        if col.done_cols >= 3 { return true }
+        if round > 12000 { return false }
+        let turn_is_col = if col.busy && col.paused && one_app_per_pause {
+            (round % 2) == 1
+        } else {
+            (round % 5) == 4
+        }
+        if turn_is_col {
+            let out = if !col.busy {
+                let roots: u32 = 0
+                let seen_all: u32 = 0
+                for i in 0..apps.to_u64() {
+                    roots |= app_vec[i].held
+                    seen_all |= req_seen_mask(app_vec[i].req)
+                }
+                col.garbage_at_start = all_mask & ~free_mask & ~sim_reach(roots | seen_all, objects, f0, f1)
+                col.busy = true
+                col.total_steps = 0
+                col.since_pause = 0
+                col.paused = false
+                solution.answer(mut col.m, "collect")
+            } else {
+                let rep = if col.reply_is_ok { "ok" } else { "${col.next_reply}" }
+                col.has_reply = false
+                solution.answer(mut col.m, rep)
+            }
+            let op = parse_op(out)
+            if op.kind == OP_BAD { return false }
+            if op.kind == OP_DONE {
+                if (col.garbage_prev & ~free_mask) != 0 { return false }
+                col.garbage_prev = col.garbage_at_start
+                col.busy = false
+                col.paused = false
+                col.done_cols += 1
+            } else {
+                col.total_steps += 1
+                if col.total_steps > 4000 { return false }
+                if op.kind == OP_PAUSE {
+                    col.since_pause = 0
+                    col.paused = true
+                    col.has_reply = true
+                    col.reply_is_ok = true
+                } else {
+                    col.paused = false
+                    col.since_pause += 1
+                    if col.since_pause > 1500 { return false }
+                    if op.kind == OP_LOAD && op.a < MAX_WORDS.to_u32() {
+                        col.next_reply = words[op.a.to_u64()]
+                        col.has_reply = true
+                        col.reply_is_ok = false
+                    } else if op.kind == OP_STORE && op.a < MAX_WORDS.to_u32() {
+                        words[op.a.to_u64()] = op.b
+                        col.has_reply = true
+                        col.reply_is_ok = true
+                    } else if op.kind == OP_GET && op.a >= 1 && op.a <= objects && op.b <= 1 {
+                        col.next_reply = if op.b == 0 { f0[op.a.to_u64()].to_u32() } else { f1[op.a.to_u64()].to_u32() }
+                        col.has_reply = true
+                        col.reply_is_ok = false
+                    } else if op.kind == OP_FREE && op.a >= 1 && op.a <= objects {
+                        let b = bit(op.a)
+                        if (free_mask & b) != 0 { return false }
+                        let roots: u32 = 0
+                        for i in 0..apps.to_u64() { roots |= app_vec[i].held }
+                        if (sim_reach(roots, objects, f0, f1) & b) != 0 { return false }
+                        free_mask |= b
+                        col.garbage_prev &= ~b
+                        col.garbage_at_start &= ~b
+                        f0[op.a.to_u64()] = 0
+                        f1[op.a.to_u64()] = 0
+                        for i in 0..apps.to_u64() {
+                            let ai = app_vec[i]
+                            ai.req = notify_free_to_req(ai.req, op.a)
+                            app_vec[i] = ai
+                        }
+                        col.has_reply = true
+                        col.reply_is_ok = true
+                    } else {
+                        return false
+                    }
+                }
+            }
+        } else {
+            let idx = next_app % apps.to_u64()
+            next_app += 1
+            let a = app_vec[idx]
+            let out_opt: Option<str> = .None
+            if a.has_reply {
+                let rep = if a.reply_is_ok { "ok" } else { "${a.next_reply}" }
+                a.has_reply = false
+                out_opt = .Some(solution.answer(mut a.m, rep))
+            } else {
+                let held_n = count_bits(a.held, objects)
+                let op_pick = t.pick(4)
+                if op_pick == 0 {
+                    let o = pick_held(a.held, objects, t.pick(held_n.to_u64()).to_u32())
+                    let f = t.pick(2).to_u32()
+                    let init_v = if f == 0 { f0[o.to_u64()].to_u32() } else { f1[o.to_u64()].to_u32() }
+                    a.req = .Read { o, f, allowed_mask: bit(init_v), seen_mask: 0, freed_seen: 0 }
+                    a.steps = 0
+                    out_opt = .Some(solution.answer(mut a.m, "read $o $f"))
+                } else if op_pick == 1 {
+                    let o = pick_held(a.held, objects, t.pick(held_n.to_u64()).to_u32())
+                    let f = t.pick(2).to_u32()
+                    let vp = t.pick(held_n.to_u64() + 1).to_u32()
+                    let v = if vp == 0 { 0 } else { pick_held(a.held, objects, vp - 1) }
+                    a.req = .Write { o, f, v, write_count: 0 }
+                    a.steps = 0
+                    out_opt = .Some(solution.answer(mut a.m, "write $o $f $v"))
+                } else if op_pick == 2 && held_n < 4 {
+                    let in_flight_news: u32 = 0
+                    for j in 0..apps.to_u64() {
+                        if app_vec[j].req is .NewObj { seen_o: 0, .. } { in_flight_news += 1 }
+                    }
+                    if count_bits(free_mask, objects) > in_flight_news {
+                        a.req = .NewObj { seen_o: 0, freed_seen: false }
+                        a.steps = 0
+                        out_opt = .Some(solution.answer(mut a.m, "new"))
+                    }
+                } else if held_n > 1 {
+                    let o = pick_held(a.held & ~bit(1), objects, t.pick((held_n - 1).to_u64()).to_u32())
+                    a.held &= ~bit(o)
+                    a.req = .DropObj { o }
+                    a.steps = 0
+                    out_opt = .Some(solution.answer(mut a.m, "drop $o"))
+                }
+            }
+            if out_opt is .Some(out) {
+                let op = parse_op(out)
+                if op.kind == OP_BAD { return false }
+                if op.kind == OP_DONE || op.kind == OP_DONE_VAL {
+                    if a.steps > 40 { return false }
+                    match a.req {
+                        .Read { allowed_mask, freed_seen, .. } => {
+                            if op.kind != OP_DONE_VAL { return false }
+                            let v = op.a
+                            if (allowed_mask & bit(v)) == 0 { return false }
+                            if v != 0 && (freed_seen & bit(v)) != 0 { return false }
+                            if v != 0 { a.held |= bit(v) }
+                        },
+                        .Write { write_count, .. } => {
+                            if op.kind != OP_DONE || write_count != 1 { return false }
+                        },
+                        .NewObj { seen_o, freed_seen } => {
+                            if op.kind != OP_DONE_VAL || op.a != seen_o || freed_seen { return false }
+                            a.held |= bit(op.a)
+                        },
+                        .DropObj { .. } => { if op.kind != OP_DONE { return false } },
+                        _ => { return false },
+                    }
+                    a.req = .Idle
+                    a.has_reply = false
+                } else {
+                    a.steps += 1
+                    if a.steps > 40 { return false }
+                    if op.kind == OP_LOAD && op.a < MAX_WORDS.to_u32() {
+                        a.next_reply = words[op.a.to_u64()]
+                        a.has_reply = true
+                        a.reply_is_ok = false
+                    } else if op.kind == OP_STORE && op.a < MAX_WORDS.to_u32() {
+                        words[op.a.to_u64()] = op.b
+                        a.has_reply = true
+                        a.reply_is_ok = true
+                    } else if op.kind == OP_GET && op.a >= 1 && op.a <= objects && op.b <= 1 {
+                        let val = if op.b == 0 { f0[op.a.to_u64()].to_u32() } else { f1[op.a.to_u64()].to_u32() }
+                        match a.req {
+                            .Read { o, f, allowed_mask, seen_mask, freed_seen } => {
+                                let ns = if val != 0 { seen_mask | bit(val) } else { seen_mask }
+                                a.req = .Read { o, f, allowed_mask, seen_mask: ns, freed_seen }
+                            },
+                            _ => {},
+                        }
+                        a.next_reply = val
+                        a.has_reply = true
+                        a.reply_is_ok = false
+                    } else if op.kind == OP_PUT && op.a >= 1 && op.a <= objects && op.b <= 1 {
+                        match a.req {
+                            .Write { o, f, v, write_count } => {
+                                if o != op.a || f != op.b || v != op.c || write_count != 0 { return false }
+                                a.req = .Write { o, f, v, write_count: 1 }
+                            },
+                            _ => { return false },
+                        }
+                        if op.b == 0 { f0[op.a.to_u64()] = op.c.to_u8() } else { f1[op.a.to_u64()] = op.c.to_u8() }
+                        for j in 0..apps.to_u64() {
+                            if j != idx {
+                                let aj = app_vec[j]
+                                aj.req = notify_write_to_reader(aj.req, op.a, op.b, op.c)
+                                app_vec[j] = aj
+                            }
+                        }
+                        a.has_reply = true
+                        a.reply_is_ok = true
+                    } else if op.kind == OP_TAKE {
+                        let found: u32 = 0
+                        loop (o: u32 = 2) {
+                            if o > objects { break }
+                            if (free_mask & bit(o)) != 0 { found = o; break }
+                            continue(o + 1)
+                        }
+                        if found == 0 { return false }
+                        free_mask &= ~bit(found)
+                        f0[found.to_u64()] = 0
+                        f1[found.to_u64()] = 0
+                        match a.req {
+                            .NewObj { .. } => { a.req = .NewObj { seen_o: found, freed_seen: false } },
+                            _ => { return false },
+                        }
+                        a.next_reply = found
+                        a.has_reply = true
+                        a.reply_is_ok = false
+                    } else {
+                        return false
+                    }
+                }
+            }
+            app_vec[idx] = a
+        }
+        continue(round + 1)
+    }
+}
+
+test "random: busy 4 apps, 16 objects, R5 stress (1000 trials)" {
+    verify.property(seed: 999, trials: 1000) { mut t =>
+        busy_r5_trial(mut t)
+    }
+}

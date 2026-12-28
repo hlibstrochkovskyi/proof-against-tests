@@ -1,0 +1,664 @@
+namespace solution
+
+const MAX_APPS: u32 = 5
+const MAX_OBJECTS: u32 = 16
+const WORD_EPOCH: u32 = 0
+const WORD_SEQ_BASE: u32 = 1
+const WORD_HELD_BASE: u32 = 6
+const WORD_SHADE_EVEN_BASE: u32 = 11
+const WORD_SHADE_ODD_BASE: u32 = 16
+const WORD_ALLOC_BASE: u32 = 21
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Field {
+    Zero,
+    One,
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Slot {
+    Even,
+    Odd,
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+enum HandshakeKind {
+    First,
+    Second,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+enum AppStep {
+    Idle,
+    ReadWaitSeq { o: u32, f: Field },
+    ReadWaitVal,
+    ReadWaitEpoch { v: u32 },
+    ReadWaitShade { v: u32 },
+    ReadWaitHeld { v: u32 },
+    ReadWaitEnd { v: u32 },
+    WriteWaitDirectPut,
+    WriteWaitSeq { o: u32, f: Field, v: u32 },
+    WriteWaitEpoch { o: u32, f: Field, v: u32 },
+    WriteWaitPut { e: u32, v: u32 },
+    WriteWaitShade,
+    NewWaitSeq,
+    NewWaitTake,
+    NewWaitAlloc { o: u32 },
+    NewWaitEpoch { o: u32 },
+    NewWaitShade { o: u32 },
+    NewWaitHeld { o: u32 },
+    DropWaitSeq { o: u32 },
+    DropWaitEpoch { o: u32 },
+    DropWaitShade { o: u32 },
+    DropWaitHeld,
+    WaitDone,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+enum CollectStep {
+    Idle,
+    ClearShade { next_i: u32 },
+    WaitEpoch,
+    HsScan { next_i: u32 },
+    HsWaitPause,
+    HsPoll { next_i: u32 },
+    SnapAlloc { next_o: u32 },
+    SnapHeld { next_i: u32 },
+    TraceGet0 { o: u32 },
+    TraceGet1,
+    CheckShade { next_i: u32 },
+    ReCheckShade { next_i: u32 },
+    SweepClearAlloc { o: u32 },
+    SweepFree { o: u32 },
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct AppState {
+    id: u32,
+    seq: u32,
+    held: u32,
+    last_epoch_even: u32,
+    last_epoch_odd: u32,
+    shade_even: u32,
+    shade_odd: u32,
+    step: AppStep,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct CollectorState {
+    objects: u32,
+    epoch: u32,
+    slot: Slot,
+    candidates: u32,
+    work: u32,
+    marked: u32,
+    to_free: u32,
+    hs_kind: HandshakeKind,
+    hs_wait_mask: u32,
+    hs_seq0: u32,
+    hs_seq1: u32,
+    hs_seq2: u32,
+    hs_seq3: u32,
+    hs_seq4: u32,
+    step: CollectStep,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Role {
+    Uninit,
+    App(AppState),
+    Collector(CollectorState),
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Machine {
+    role: Role,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+enum Request {
+    InitApp { id: u32, apps: u32, objects: u32 },
+    InitCollector { apps: u32, objects: u32 },
+    Read { o: u32, f: Field },
+    Write { o: u32, f: Field, v: u32 },
+    NewObj,
+    DropObj { o: u32 },
+    Rest,
+    Collect,
+}
+
+pub fn new() -> Machine {
+    Machine { role: .Uninit }
+}
+
+fn slot_of(epoch: u32) -> Slot {
+    if (epoch & 1) == 0 { .Even } else { .Odd }
+}
+
+fn field_num(f: Field) -> u32 {
+    match f {
+        .Zero => 0,
+        .One => 1,
+    }
+}
+
+fn parse_field(s: str) -> Field {
+    if s == "1" { .One } else { .Zero }
+}
+
+fn parse_u32(s: str) -> u32 {
+    let v: u64 = std.num.parse_u64(s) catch {
+        std.Malformed { .. } => 0,
+        std.Overflow { .. } => 0,
+    }
+    v.to_u32()
+}
+
+fn parse_request(line: str) -> Request {
+    let parts = line.split(" ")
+    if parts.len() == 0 { return .Rest }
+    let cmd = parts[0]
+    if cmd == "app" && parts.len() >= 4 {
+        return .InitApp { id: parse_u32(parts[1]), apps: parse_u32(parts[2]), objects: parse_u32(parts[3]) }
+    }
+    if cmd == "collector" && parts.len() >= 3 {
+        return .InitCollector { apps: parse_u32(parts[1]), objects: parse_u32(parts[2]) }
+    }
+    if cmd == "read" && parts.len() >= 3 {
+        return .Read { o: parse_u32(parts[1]), f: parse_field(parts[2]) }
+    }
+    if cmd == "write" && parts.len() >= 4 {
+        return .Write { o: parse_u32(parts[1]), f: parse_field(parts[2]), v: parse_u32(parts[3]) }
+    }
+    if cmd == "new" {
+        return .NewObj
+    }
+    if cmd == "drop" && parts.len() >= 2 {
+        return .DropObj { o: parse_u32(parts[1]) }
+    }
+    if cmd == "collect" {
+        return .Collect
+    }
+    .Rest
+}
+
+fn seq_word(id: u32) -> u32 { WORD_SEQ_BASE + id }
+fn held_word(id: u32) -> u32 { WORD_HELD_BASE + id }
+fn alloc_word(o: u32) -> u32 { WORD_ALLOC_BASE + (o - 1) }
+
+fn shade_word(slot: Slot, id: u32) -> u32 {
+    match slot {
+        .Even => WORD_SHADE_EVEN_BASE + id,
+        .Odd => WORD_SHADE_ODD_BASE + id,
+    }
+}
+
+fn op_load(w: u32) -> str { "load $w" }
+fn op_store(w: u32, v: u32) -> str { "store $w $v" }
+fn op_get(o: u32, f: Field) -> str { "get $o ${field_num(f)}" }
+fn op_put(o: u32, f: Field, v: u32) -> str { "put $o ${field_num(f)} $v" }
+fn op_take() -> str { "take" }
+fn op_free(o: u32) -> str { "free $o" }
+fn op_pause() -> str { "pause" }
+
+fn bit_of(o: u32) -> u32 { 1 << o }
+
+fn next_seq(s: u32) -> u32 {
+    s.wrapping_add(1)
+}
+
+fn record_shade(mut a: AppState, epoch: u32, obj: u32) -> Option<(u32, u32)> {
+    if epoch == 0 || obj <= 1 { return .None }
+    let slot = slot_of(epoch)
+    let bit = bit_of(obj)
+    match slot {
+        .Even => {
+            if a.last_epoch_even != epoch {
+                a.last_epoch_even = epoch
+                a.shade_even = 0
+            }
+            if (a.shade_even & bit) != 0 { return .None }
+            a.shade_even |= bit
+            .Some((shade_word(.Even, a.id), a.shade_even))
+        },
+        .Odd => {
+            if a.last_epoch_odd != epoch {
+                a.last_epoch_odd = epoch
+                a.shade_odd = 0
+            }
+            if (a.shade_odd & bit) != 0 { return .None }
+            a.shade_odd |= bit
+            .Some((shade_word(.Odd, a.id), a.shade_odd))
+        },
+    }
+}
+
+fn app_end_op(mut a: AppState) -> str {
+    a.seq = next_seq(a.seq)
+    op_store(seq_word(a.id), a.seq)
+}
+
+fn app_step_read_after_shade(mut a: AppState, v: u32) -> str {
+    let bit = bit_of(v)
+    if (a.held & bit) == 0 {
+        a.held |= bit
+        a.step = .ReadWaitHeld { v }
+        return op_store(held_word(a.id), a.held)
+    }
+    a.step = .ReadWaitEnd { v }
+    app_end_op(mut a)
+}
+
+fn app_step_new_after_shade(mut a: AppState, o: u32) -> str {
+    a.held |= bit_of(o)
+    a.step = .NewWaitHeld { o }
+    op_store(held_word(a.id), a.held)
+}
+
+fn app_step_drop_after_shade(mut a: AppState, o: u32) -> str {
+    a.held &= ~bit_of(o)
+    a.step = .DropWaitHeld
+    op_store(held_word(a.id), a.held)
+}
+
+fn step_app(mut a: AppState, line: str) -> str {
+    match a.step {
+        .Idle => {
+            let req = parse_request(line)
+            match req {
+                .Read { o, f } => {
+                    a.seq = next_seq(a.seq)
+                    a.step = .ReadWaitSeq { o, f }
+                    op_store(seq_word(a.id), a.seq)
+                },
+                .Write { o, f, v } => {
+                    if v <= 1 {
+                        a.step = .WriteWaitDirectPut
+                        op_put(o, f, v)
+                    } else {
+                        a.seq = next_seq(a.seq)
+                        a.step = .WriteWaitSeq { o, f, v }
+                        op_store(seq_word(a.id), a.seq)
+                    }
+                },
+                .NewObj => {
+                    a.seq = next_seq(a.seq)
+                    a.step = .NewWaitSeq
+                    op_store(seq_word(a.id), a.seq)
+                },
+                .DropObj { o } => {
+                    if o <= 1 || (a.held & bit_of(o)) == 0 {
+                        "done"
+                    } else {
+                        a.seq = next_seq(a.seq)
+                        a.step = .DropWaitSeq { o }
+                        op_store(seq_word(a.id), a.seq)
+                    }
+                },
+                _ => "done",
+            }
+        },
+        .ReadWaitSeq { o, f } => {
+            a.step = .ReadWaitVal
+            op_get(o, f)
+        },
+        .ReadWaitVal => {
+            let v = parse_u32(line)
+            if v <= 1 {
+                a.step = .ReadWaitEnd { v }
+                app_end_op(mut a)
+            } else {
+                a.step = .ReadWaitEpoch { v }
+                op_load(WORD_EPOCH)
+            }
+        },
+        .ReadWaitEpoch { v } => {
+            let e = parse_u32(line)
+            if record_shade(mut a, e, v) is .Some((w, val)) {
+                a.step = .ReadWaitShade { v }
+                op_store(w, val)
+            } else {
+                app_step_read_after_shade(mut a, v)
+            }
+        },
+        .ReadWaitShade { v } => app_step_read_after_shade(mut a, v),
+        .ReadWaitHeld { v } => {
+            a.step = .ReadWaitEnd { v }
+            app_end_op(mut a)
+        },
+        .ReadWaitEnd { v } => {
+            a.step = .Idle
+            "done $v"
+        },
+        .WriteWaitDirectPut => {
+            a.step = .Idle
+            "done"
+        },
+        .WriteWaitSeq { o, f, v } => {
+            a.step = .WriteWaitEpoch { o, f, v }
+            op_load(WORD_EPOCH)
+        },
+        .WriteWaitEpoch { o, f, v } => {
+            let e = parse_u32(line)
+            a.step = .WriteWaitPut { e, v }
+            op_put(o, f, v)
+        },
+        .WriteWaitPut { e, v } => {
+            if record_shade(mut a, e, v) is .Some((w, val)) {
+                a.step = .WriteWaitShade
+                op_store(w, val)
+            } else {
+                a.step = .WaitDone
+                app_end_op(mut a)
+            }
+        },
+        .WriteWaitShade => {
+            a.step = .WaitDone
+            app_end_op(mut a)
+        },
+        .NewWaitSeq => {
+            a.step = .NewWaitTake
+            op_take()
+        },
+        .NewWaitTake => {
+            let o = parse_u32(line)
+            a.step = .NewWaitAlloc { o }
+            op_store(alloc_word(o), 1)
+        },
+        .NewWaitAlloc { o } => {
+            a.step = .NewWaitEpoch { o }
+            op_load(WORD_EPOCH)
+        },
+        .NewWaitEpoch { o } => {
+            let e = parse_u32(line)
+            if record_shade(mut a, e, o) is .Some((w, val)) {
+                a.step = .NewWaitShade { o }
+                op_store(w, val)
+            } else {
+                app_step_new_after_shade(mut a, o)
+            }
+        },
+        .NewWaitShade { o } => app_step_new_after_shade(mut a, o),
+        .NewWaitHeld { o } => {
+            a.step = .ReadWaitEnd { v: o }
+            app_end_op(mut a)
+        },
+        .DropWaitSeq { o } => {
+            a.step = .DropWaitEpoch { o }
+            op_load(WORD_EPOCH)
+        },
+        .DropWaitEpoch { o } => {
+            let e = parse_u32(line)
+            if record_shade(mut a, e, o) is .Some((w, val)) {
+                a.step = .DropWaitShade { o }
+                op_store(w, val)
+            } else {
+                app_step_drop_after_shade(mut a, o)
+            }
+        },
+        .DropWaitShade { o } => app_step_drop_after_shade(mut a, o),
+        .DropWaitHeld => {
+            a.step = .WaitDone
+            app_end_op(mut a)
+        },
+        .WaitDone => {
+            a.step = .Idle
+            "done"
+        },
+    }
+}
+
+fn hs_seq_get(c: CollectorState, i: u32) -> u32 {
+    match i {
+        0 => c.hs_seq0,
+        1 => c.hs_seq1,
+        2 => c.hs_seq2,
+        3 => c.hs_seq3,
+        _ => c.hs_seq4,
+    }
+}
+
+fn hs_seq_set(mut c: CollectorState, i: u32, v: u32) {
+    match i {
+        0 => { c.hs_seq0 = v },
+        1 => { c.hs_seq1 = v },
+        2 => { c.hs_seq2 = v },
+        3 => { c.hs_seq3 = v },
+        _ => { c.hs_seq4 = v },
+    }
+}
+
+fn next_set_bit(mask: u32, from: u32, limit: u32) -> Option<u32> {
+    loop (i: u32 = from) {
+        if i >= limit { return .None }
+        if (mask & bit_of(i)) != 0 { return .Some(i) }
+        continue(i + 1)
+    }
+}
+
+fn collector_start_handshake(mut c: CollectorState, kind: HandshakeKind) -> str {
+    c.hs_kind = kind
+    c.hs_wait_mask = 0
+    c.step = .HsScan { next_i: 0 }
+    op_load(seq_word(0))
+}
+
+fn collector_after_handshake(mut c: CollectorState) -> str {
+    match c.hs_kind {
+        .First => {
+            c.candidates = 0
+            c.work = bit_of(1)
+            c.marked = 0
+            c.step = .SnapAlloc { next_o: 2 }
+            op_load(alloc_word(2))
+        },
+        .Second => {
+            c.step = .ReCheckShade { next_i: 0 }
+            op_load(shade_word(c.slot, 0))
+        },
+    }
+}
+
+fn collector_next_trace_or_shade(mut c: CollectorState) -> str {
+    let pending = c.work & ~c.marked
+    if next_set_bit(pending, 1, MAX_OBJECTS + 1) is .Some(o) {
+        c.marked |= bit_of(o)
+        c.step = .TraceGet0 { o }
+        return op_get(o, .Zero)
+    }
+    c.step = .CheckShade { next_i: 0 }
+    op_load(shade_word(c.slot, 0))
+}
+
+fn collector_next_sweep(mut c: CollectorState, from_o: u32) -> str {
+    if next_set_bit(c.to_free, from_o, c.objects + 1) is .Some(o) {
+        c.step = .SweepClearAlloc { o }
+        return op_store(alloc_word(o), 0)
+    }
+    c.step = .Idle
+    "done"
+}
+
+fn collector_poll_next(mut c: CollectorState, from_i: u32) -> str {
+    if next_set_bit(c.hs_wait_mask, from_i, MAX_APPS) is .Some(i) {
+        c.step = .HsPoll { next_i: i }
+        return op_load(seq_word(i))
+    }
+    if c.hs_wait_mask != 0 {
+        c.step = .HsWaitPause
+        return op_pause()
+    }
+    collector_after_handshake(mut c)
+}
+
+fn step_collector(mut c: CollectorState, line: str) -> str {
+    match c.step {
+        .Idle => {
+            let req = parse_request(line)
+            match req {
+                .Collect => {
+                    c.epoch = next_seq(c.epoch)
+                    if c.epoch == 0 { c.epoch = 1 }
+                    c.slot = slot_of(c.epoch)
+                    c.step = .ClearShade { next_i: 0 }
+                    op_store(shade_word(c.slot, 0), 0)
+                },
+                _ => "done",
+            }
+        },
+        .ClearShade { next_i } => {
+            let ni = next_i + 1
+            if ni < MAX_APPS {
+                c.step = .ClearShade { next_i: ni }
+                op_store(shade_word(c.slot, ni), 0)
+            } else {
+                c.step = .WaitEpoch
+                op_store(WORD_EPOCH, c.epoch)
+            }
+        },
+        .WaitEpoch => collector_start_handshake(mut c, .First),
+        .HsScan { next_i } => {
+            let seen = parse_u32(line)
+            if (seen & 1) == 1 {
+                c.hs_wait_mask |= bit_of(next_i)
+                hs_seq_set(mut c, next_i, seen)
+            }
+            let ni = next_i + 1
+            if ni < MAX_APPS {
+                c.step = .HsScan { next_i: ni }
+                op_load(seq_word(ni))
+            } else if c.hs_wait_mask != 0 {
+                c.step = .HsWaitPause
+                op_pause()
+            } else {
+                collector_after_handshake(mut c)
+            }
+        },
+        .HsWaitPause => collector_poll_next(mut c, 0),
+        .HsPoll { next_i } => {
+            let seen = parse_u32(line)
+            if seen != hs_seq_get(c, next_i) {
+                c.hs_wait_mask &= ~bit_of(next_i)
+            }
+            collector_poll_next(mut c, next_i + 1)
+        },
+        .SnapAlloc { next_o } => {
+            let val = parse_u32(line)
+            if val != 0 { c.candidates |= bit_of(next_o) }
+            let no = next_o + 1
+            if no <= c.objects {
+                c.step = .SnapAlloc { next_o: no }
+                op_load(alloc_word(no))
+            } else {
+                c.step = .SnapHeld { next_i: 0 }
+                op_load(held_word(0))
+            }
+        },
+        .SnapHeld { next_i } => {
+            c.work |= parse_u32(line)
+            let ni = next_i + 1
+            if ni < MAX_APPS {
+                c.step = .SnapHeld { next_i: ni }
+                op_load(held_word(ni))
+            } else {
+                collector_next_trace_or_shade(mut c)
+            }
+        },
+        .TraceGet0 { o } => {
+            let v0 = parse_u32(line)
+            if v0 > 1 { c.work |= bit_of(v0) }
+            c.step = .TraceGet1
+            op_get(o, .One)
+        },
+        .TraceGet1 => {
+            let v1 = parse_u32(line)
+            if v1 > 1 { c.work |= bit_of(v1) }
+            collector_next_trace_or_shade(mut c)
+        },
+        .CheckShade { next_i } => {
+            c.work |= parse_u32(line)
+            let ni = next_i + 1
+            if ni < MAX_APPS {
+                c.step = .CheckShade { next_i: ni }
+                op_load(shade_word(c.slot, ni))
+            } else if (c.work & ~c.marked) != 0 {
+                collector_next_trace_or_shade(mut c)
+            } else {
+                collector_start_handshake(mut c, .Second)
+            }
+        },
+        .ReCheckShade { next_i } => {
+            c.work |= parse_u32(line)
+            let ni = next_i + 1
+            if ni < MAX_APPS {
+                c.step = .ReCheckShade { next_i: ni }
+                op_load(shade_word(c.slot, ni))
+            } else if (c.work & ~c.marked) != 0 {
+                collector_next_trace_or_shade(mut c)
+            } else {
+                c.to_free = c.candidates & ~c.marked
+                collector_next_sweep(mut c, 2)
+            }
+        },
+        .SweepClearAlloc { o } => {
+            c.step = .SweepFree { o }
+            op_free(o)
+        },
+        .SweepFree { o } => collector_next_sweep(mut c, o + 1),
+    }
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    match m.role {
+        .Uninit => {
+            match parse_request(line) {
+                .InitApp { id, .. } => {
+                    m.role = .App(AppState {
+                        id,
+                        seq: 0,
+                        held: bit_of(1),
+                        last_epoch_even: 0,
+                        last_epoch_odd: 0,
+                        shade_even: 0,
+                        shade_odd: 0,
+                        step: .Idle,
+                    })
+                    "done"
+                },
+                .InitCollector { objects, .. } => {
+                    m.role = .Collector(CollectorState {
+                        objects,
+                        epoch: 0,
+                        slot: .Even,
+                        candidates: 0,
+                        work: 0,
+                        marked: 0,
+                        to_free: 0,
+                        hs_kind: .First,
+                        hs_wait_mask: 0,
+                        hs_seq0: 0,
+                        hs_seq1: 0,
+                        hs_seq2: 0,
+                        hs_seq3: 0,
+                        hs_seq4: 0,
+                        step: .Idle,
+                    })
+                    "done"
+                },
+                _ => "done",
+            }
+        },
+        .App(a) => {
+            let st = a
+            let reply = step_app(mut st, line)
+            m.role = .App(st)
+            reply
+        },
+        .Collector(c) => {
+            let st = c
+            let reply = step_collector(mut st, line)
+            m.role = .Collector(st)
+            reply
+        },
+    }
+}

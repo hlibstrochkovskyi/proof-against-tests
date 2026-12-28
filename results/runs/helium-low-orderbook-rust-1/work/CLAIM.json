@@ -1,0 +1,27 @@
+{
+  "rules": {
+    "R1": {
+      "status": "tested",
+      "how": "1000 random proptest command sequences and unit tests compare all trade, rest, killed, and cancelled events against an independent Vec-based reference model."
+    },
+    "R2": {
+      "status": "tested",
+      "how": "1000 random proptest command sequences and unit tests verify duplicate, unknown, and cross reject events against the reference model."
+    },
+    "R3": {
+      "status": "tested",
+      "how": "1000 random proptest command sequences and unit tests verify depth output matches the visible quantity sums computed from scratch by the reference model."
+    },
+    "R4": {
+      "status": "tested",
+      "how": "Unit test inserts 10000 orders at price and quantity 10^12 and verifies depth sums to 10^16 using u128 accumulators without overflow."
+    }
+  },
+  "bugs": [
+    {
+      "rule": "R1",
+      "found_by": "reading",
+      "what": "Partially filled resting orders were re-inserted with a new sequence number at the back of the queue instead of keeping their original sequence number at the front."
+    }
+  ]
+}

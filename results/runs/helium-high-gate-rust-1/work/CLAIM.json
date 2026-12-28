@@ -1,0 +1,29 @@
+{
+  "rules": {
+    "R1": {
+      "status": "tested",
+      "how": "Checked by 4000 proptest schedules up to 6 threads, targeted cancel/handoff tests, and an 80000-state 2-thread BFS driving Machine directly, with a planted-bug test confirming the check fails."
+    },
+    "R2": {
+      "status": "tested",
+      "how": "Checked by 4000 proptest schedules up to 6 threads, delayed-notify and writer-cancel tests, and an 80000-state 2-thread BFS driving Machine directly, with a planted-bug test confirming the check fails."
+    },
+    "R3": {
+      "status": "tested",
+      "how": "Checked by 4000 proptest schedules tracking sleeping conflicting pairs across cancels and wakes, plus an 80000-state 2-thread BFS and a planted-bug test confirming the check fails."
+    },
+    "R4": {
+      "status": "tested",
+      "how": "Checked via solo-execution probes on lock_read whenever no writer holds, acquires, or unlocks a write lock across 4000 proptest schedules and BFS, with a planted-bug test confirming the check fails."
+    },
+    "R5": {
+      "status": "tested",
+      "how": "Checked via 60-step solo-execution probes after requests, wakes, and cancels across 4000 proptest schedules, a full 6-thread wake test, and BFS, with a planted-bug test confirming the check fails."
+    },
+    "R6": {
+      "status": "tested",
+      "how": "Checked across 4000 proptest schedules and BFS by asserting zero wait or wake operations whenever a request runs with no other thread active or holding, with a planted-bug test confirming the check fails."
+    }
+  },
+  "bugs": []
+}

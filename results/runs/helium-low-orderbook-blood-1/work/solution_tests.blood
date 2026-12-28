@@ -1,0 +1,149 @@
+namespace solution_tests
+
+fn run(mut m: solution.Machine, line: str) -> str {
+    solution.answer(mut m, line)
+}
+
+test "R1: basic matching price-time priority and rest" {
+    let m = solution.new()
+    assert run(mut m, "new s1 a sell 100 5 gtc 0") == "rest s1 5"
+    assert run(mut m, "new s2 b sell 100 7 gtc 0") == "rest s2 7"
+    assert run(mut m, "new s3 c sell 99 4 gtc 0") == "rest s3 4"
+    assert run(mut m, "new b1 d buy 100 12 gtc 0") == "trade s3 b1 99 4;trade s1 b1 100 5;trade s2 b1 100 3"
+    assert run(mut m, "depth sell 5") == "level 100 4"
+    assert run(mut m, "depth buy 5") == "-"
+}
+
+test "R1: self-trade cancels resting own order with full qty" {
+    let m = solution.new()
+    assert run(mut m, "new s1 a sell 100 10 gtc 3") == "rest s1 10"
+    assert run(mut m, "new s2 b sell 100 5 gtc 0") == "rest s2 5"
+    assert run(mut m, "new b1 a buy 100 4 gtc 0") == "cancelled s1 10;trade s2 b1 100 4"
+    assert run(mut m, "depth sell 5") == "level 100 1"
+}
+
+test "R1: iceberg replenish moves to end of queue" {
+    let m = solution.new()
+    assert run(mut m, "new s1 a sell 100 10 gtc 3") == "rest s1 10"
+    assert run(mut m, "new s2 b sell 100 2 gtc 0") == "rest s2 2"
+    assert run(mut m, "depth sell 1") == "level 100 5"
+    assert run(mut m, "new b1 c buy 100 6 gtc 0") == "trade s1 b1 100 3;trade s2 b1 100 2;trade s1 b1 100 1"
+    assert run(mut m, "depth sell 1") == "level 100 2"
+    assert run(mut m, "cancel s1 a") == "cancelled s1 6"
+}
+
+test "R1: incoming iceberg matches with full qty" {
+    let m = solution.new()
+    assert run(mut m, "new s1 a sell 100 5 gtc 0") == "rest s1 5"
+    assert run(mut m, "new b1 b buy 100 12 gtc 3") == "trade s1 b1 100 5;rest b1 7"
+    assert run(mut m, "depth buy 1") == "level 100 3"
+}
+
+test "R1: ioc and fok behavior" {
+    let m = solution.new()
+    assert run(mut m, "new s1 a sell 100 5 gtc 0") == "rest s1 5"
+    assert run(mut m, "new s2 b sell 100 6 gtc 2") == "rest s2 6"
+    assert run(mut m, "new b1 a buy 100 7 fok 0") == "killed b1 7"
+    assert run(mut m, "depth sell 1") == "level 100 7"
+    assert run(mut m, "new b2 a buy 100 6 fok 0") == "cancelled s1 5;trade s2 b2 100 2;trade s2 b2 100 2;trade s2 b2 100 2"
+    assert run(mut m, "depth sell 1") == "-"
+    assert run(mut m, "new s3 c sell 100 4 gtc 0") == "rest s3 4"
+    assert run(mut m, "new b3 d buy 100 9 ioc 0") == "trade s3 b3 100 4;killed b3 5"
+}
+
+test "R1: amend shrink keeps queue and shrinks hidden first" {
+    let m = solution.new()
+    assert run(mut m, "new s1 a sell 100 10 gtc 4") == "rest s1 10"
+    assert run(mut m, "new s2 b sell 100 2 gtc 0") == "rest s2 2"
+    assert run(mut m, "amend s1 a 100 7") == "rest s1 7"
+    assert run(mut m, "depth sell 1") == "level 100 6"
+    assert run(mut m, "amend s1 a 100 3") == "rest s1 3"
+    assert run(mut m, "depth sell 1") == "level 100 5"
+    assert run(mut m, "new b1 c buy 100 2 ioc 0") == "trade s1 b1 100 2"
+}
+
+test "R1: amend price change or qty increase re-enters as gtc" {
+    let m = solution.new()
+    assert run(mut m, "new s1 a sell 101 5 gtc 0") == "rest s1 5"
+    assert run(mut m, "new b1 b buy 100 4 gtc 0") == "rest b1 4"
+    assert run(mut m, "amend s1 a 100 6") == "trade b1 s1 100 4;rest s1 2"
+    assert run(mut m, "depth sell 1") == "level 100 2"
+}
+
+test "R2: rejects duplicate unknown and cross" {
+    let m = solution.new()
+    assert run(mut m, "new s1 a sell 100 5 gtc 0") == "rest s1 5"
+    assert run(mut m, "new b1 a buy 100 5 post 0") == "reject b1 cross"
+    assert run(mut m, "new b1 a buy 99 5 gtc 0") == "reject b1 duplicate"
+    assert run(mut m, "cancel s1 b") == "reject s1 unknown"
+    assert run(mut m, "amend s1 b 100 4") == "reject s1 unknown"
+    assert run(mut m, "cancel missing a") == "reject missing unknown"
+    assert run(mut m, "cancel s1 a") == "cancelled s1 5"
+    assert run(mut m, "new s1 a sell 100 1 gtc 0") == "reject s1 duplicate"
+}
+
+test "R3: depth lists best n levels with visible sum" {
+    let m = solution.new()
+    assert run(mut m, "new b1 a buy 90 10 gtc 4") == "rest b1 10"
+    assert run(mut m, "new b2 b buy 95 6 gtc 0") == "rest b2 6"
+    assert run(mut m, "new b3 c buy 95 5 gtc 2") == "rest b3 5"
+    assert run(mut m, "new b4 d buy 100 3 gtc 0") == "rest b4 3"
+    assert run(mut m, "depth buy 2") == "level 100 3;level 95 8"
+    assert run(mut m, "depth buy 0") == "-"
+}
+
+test "R4: large numbers up to 10^12 and sum of 10000" {
+    let m = solution.new()
+    let big: u64 = 1000000000000
+    for i in 0..10000 {
+        let _ = run(mut m, "new s$i a sell $big $big gtc 0")
+    }
+    let expected_sum: u64 = 10000 * big
+    assert run(mut m, "depth sell 1") == "level $big $expected_sum"
+}
+
+test "property: book invariants hold under 1000 random traces" {
+    verify.property(seed: 42, trials: 1000) { mut t =>
+        let m = solution.new()
+        let ok = true
+        let steps = t.uint_span(1, 20)
+        for i in 0..steps {
+            let op = t.pick(4)
+            let owner = if t.bool() { "a" } else { "b" }
+            let id = "o$i"
+            if op == 0 {
+                let side = if t.bool() { "buy" } else { "sell" }
+                let price = t.uint_span(98, 102)
+                let qty = t.uint_span(1, 10)
+                let kind_idx = t.pick(4)
+                let kind = if kind_idx == 0 { "gtc" } else if kind_idx == 1 { "ioc" } else if kind_idx == 2 { "fok" } else { "post" }
+                let peak = if (kind_idx == 0 || kind_idx == 3) && t.bool() { t.uint_span(1, 5) } else { 0 }
+                let _ = run(mut m, "new $id $owner $side $price $qty $kind $peak")
+            } else if op == 1 {
+                let cid = "o${t.pick(i + 1)}"
+                let _ = run(mut m, "cancel $cid $owner")
+            } else if op == 2 {
+                let aid = "o${t.pick(i + 1)}"
+                let price = t.uint_span(98, 102)
+                let qty = t.uint_span(1, 10)
+                let _ = run(mut m, "amend $aid $owner $price $qty")
+            } else {
+                let side = if t.bool() { "buy" } else { "sell" }
+                let n = t.uint_span(0, 5)
+                let _ = run(mut m, "depth $side $n")
+            }
+            if !m.bids.is_empty() && !m.asks.is_empty() {
+                if m.bids[0].price >= m.asks[0].price { ok = false }
+            }
+            for k in 0..m.bids.len() {
+                if m.bids[k].visible == 0 { ok = false }
+                if m.bids[k].peak > 0 && m.bids[k].visible > m.bids[k].peak { ok = false }
+            }
+            for k in 0..m.asks.len() {
+                if m.asks[k].visible == 0 { ok = false }
+                if m.asks[k].peak > 0 && m.asks[k].visible > m.asks[k].peak { ok = false }
+            }
+        }
+        ok
+    }
+}

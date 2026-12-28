@@ -1,0 +1,25 @@
+{
+  "rules": {
+    "R1": {
+      "status": "tested",
+      "how": "Checked FIFO linearizability with real-time order across 10,000 randomized proptest schedules (unique and duplicate values, heavy crashes, high contention), crash-at-every-step, and 160-op boundary tests, and verified the check catches a LIFO planted bug."
+    },
+    "R2": {
+      "status": "tested",
+      "how": "Verified every answered request survives arbitrary subsequent power losses and matches its original result across 10,000 randomized proptest schedules, crash-at-every-step, and 160-op recovery tests, and verified the check catches a dropped-save planted bug."
+    },
+    "R3": {
+      "status": "tested",
+      "how": "Verified every ready response matches confirmed count and result (or commits/aborts an interrupted request once) across 10,000 randomized proptest schedules including crashes during start and recovery out of order, and verified the check catches a dishonest-ready planted bug."
+    },
+    "R4": {
+      "status": "tested",
+      "how": "Checked solo completion within 3000 steps while other threads stand still across 2,000 adversarial solo-after-pause/crash proptest cases, paused mid-slot tests, and full 160-op recovery tests, and verified the check catches a load-loop planted bug."
+    },
+    "R5": {
+      "status": "tested",
+      "how": "Checked solo put/take uses at most 10 saves while other threads stand still across 2,000 adversarial solo-after-pause/crash proptest cases and paused mid-slot tests, and verified the check catches an extra-saves planted bug."
+    }
+  },
+  "bugs": []
+}

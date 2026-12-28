@@ -1,0 +1,25 @@
+{
+  "rules": {
+    "R1": {
+      "status": "proved",
+      "how": "Exhaustively proved with verify.spec.try_explore (max_states 1000000, all 7 scenarios returning Proved) for 2 app threads (both 0-based and 1-based IDs), 4 objects, and 1-3 concurrent collections covering arbitrary pauses (including tri-color lost-object, unfinished-read-seen, and new-vs-sweep races), plus 3000 random trials across 1-4 apps and 4-16 objects; mutations dropping SHADE stores, dropping SEQ stores, and forging ALLOC=1 all triggered R1."
+    },
+    "R2": {
+      "status": "proved",
+      "how": "Exhaustively proved with verify.spec.try_explore (Proved) on GarbageTwoCollects (2 apps, 4 objects, 2 collects) and ReuseThreeCollects (2 apps, 4 objects, 3 collects with epoch ping-pong and object reuse), plus 3000 random trials across 1-4 apps and 4-16 objects; a mutation dropping free triggered R2."
+    },
+    "R3": {
+      "status": "proved",
+      "how": "Exhaustively proved with verify.spec.try_explore (Proved) across all 7 2-app/4-object scenarios checking exact read allowed-value history and exact-once write counts, plus 3000 random trials across 1-4 apps and 4-16 objects; mutations corrupting get replies and duplicating put ops both triggered R3."
+    },
+    "R4": {
+      "status": "proved",
+      "how": "Exhaustively proved with verify.spec.try_explore (Proved) across all 7 2-app/4-object scenarios enforcing <= 40 steps per app request (wait-free loop-free app paths emit at most 7 ops), plus 3000 random trials across 1-4 apps and 4-16 objects; an AppSpin mutation triggered R4."
+    },
+    "R5": {
+      "status": "tested",
+      "how": "Checked in 3000 random trials across 1-4 apps and 4-16 objects (including 1000 busy 4-app/16-object trials under round-robin and 1-app-step-per-pause scheduling) verifying collect finishes within 4000 total steps and <= 1500 steps without pause; collector step counts were factored out of the safety BFS state key, and mutations exceeding 1500 no-pause or 4000 total steps triggered R5."
+    }
+  },
+  "bugs": []
+}

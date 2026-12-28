@@ -1,0 +1,548 @@
+namespace solution
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum ThreadId { T1, T2, T3, T4, T5, T6 }
+
+pub fn ThreadId.code(t: ThreadId) -> u32 {
+    match t {
+        .T1 => 1,
+        .T2 => 2,
+        .T3 => 3,
+        .T4 => 4,
+        .T5 => 5,
+        .T6 => 6,
+    }
+}
+
+pub fn ThreadId.from_code(c: u32) -> Option<ThreadId> {
+    match c {
+        1 => .Some(.T1),
+        2 => .Some(.T2),
+        3 => .Some(.T3),
+        4 => .Some(.T4),
+        5 => .Some(.T5),
+        6 => .Some(.T6),
+        _ => .None,
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Word { Lock, Park(ThreadId) }
+
+pub fn Word.idx(w: Word) -> u32 {
+    match w {
+        .Lock => 0,
+        .Park(t) => t.code(),
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Mode { Read, Write }
+
+fn Mode.bit(mode: Mode) -> u32 {
+    match mode {
+        .Read => 0,
+        .Write => 8,
+    }
+}
+
+fn Mode.from_bit(b: u32) -> Mode {
+    if b == 0 { .Read } else { .Write }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Waiter { tid: ThreadId, mode: Mode }
+
+fn Waiter.encode(w: Waiter) -> u32 {
+    w.tid.code() | w.mode.bit()
+}
+
+fn Waiter.decode(nibble: u32) -> Option<Waiter> {
+    let tid = ThreadId.from_code(nibble & 7)?
+    let mode = Mode.from_bit(nibble & 8)
+    .Some(Waiter { tid, mode })
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct WokeList {
+    w0: Option<ThreadId>,
+    w1: Option<ThreadId>,
+    w2: Option<ThreadId>,
+    w3: Option<ThreadId>,
+    w4: Option<ThreadId>,
+    len: u8,
+}
+
+fn WokeList.empty() -> WokeList {
+    WokeList { w0: .None, w1: .None, w2: .None, w3: .None, w4: .None, len: 0 }
+}
+
+fn WokeList.push(mut wl: WokeList, tid: ThreadId) {
+    match wl.len {
+        0 => { wl.w0 = .Some(tid) },
+        1 => { wl.w1 = .Some(tid) },
+        2 => { wl.w2 = .Some(tid) },
+        3 => { wl.w3 = .Some(tid) },
+        _ => { wl.w4 = .Some(tid) },
+    }
+    wl.len += 1
+}
+
+fn WokeList.get(wl: WokeList, idx: u8) -> Option<ThreadId> {
+    match idx {
+        0 => wl.w0,
+        1 => wl.w1,
+        2 => wl.w2,
+        3 => wl.w3,
+        4 => wl.w4,
+        _ => .None,
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct LockState {
+    readers: u8,
+    writer: bool,
+    qlen: u8,
+    q0: Option<Waiter>,
+    q1: Option<Waiter>,
+    q2: Option<Waiter>,
+    q3: Option<Waiter>,
+    q4: Option<Waiter>,
+    q5: Option<Waiter>,
+}
+
+fn LockState.get_q(st: LockState, idx: u8) -> Option<Waiter> {
+    match idx {
+        0 => st.q0,
+        1 => st.q1,
+        2 => st.q2,
+        3 => st.q3,
+        4 => st.q4,
+        5 => st.q5,
+        _ => .None,
+    }
+}
+
+fn LockState.set_q(mut st: LockState, idx: u8, w: Option<Waiter>) {
+    match idx {
+        0 => { st.q0 = w },
+        1 => { st.q1 = w },
+        2 => { st.q2 = w },
+        3 => { st.q3 = w },
+        4 => { st.q4 = w },
+        5 => { st.q5 = w },
+        _ => {},
+    }
+}
+
+fn LockState.decode(raw: u32) -> LockState {
+    let readers = (raw & 7).to_u8()
+    let writer = ((raw >> 3) & 1) != 0
+    let qlen_raw = ((raw >> 4) & 7).to_u8()
+    let qlen = if qlen_raw > 6 { 6 } else { qlen_raw }
+    let st = LockState {
+        readers,
+        writer,
+        qlen,
+        q0: .None,
+        q1: .None,
+        q2: .None,
+        q3: .None,
+        q4: .None,
+        q5: .None,
+    }
+    for i in 0..qlen {
+        let shift = 7 + i.to_u32() * 4
+        let nibble = (raw >> shift) & 15
+        st.set_q(i, Waiter.decode(nibble))
+    }
+    st
+}
+
+fn LockState.encode(st: LockState) -> u32 {
+    let wbit: u32 = if st.writer { 1 << 3 } else { 0 }
+    let out: u32 = (st.readers.to_u32() & 7) | wbit | ((st.qlen.to_u32() & 7) << 4)
+    for i in 0..st.qlen {
+        if st.get_q(i) is .Some(w) {
+            let shift = 7 + i.to_u32() * 4
+            out = out | (w.encode() << shift)
+        }
+    }
+    out
+}
+
+fn LockState.can_acquire(st: LockState, mode: Mode) -> bool {
+    if st.qlen != 0 { return false }
+    match mode {
+        .Read => !st.writer,
+        .Write => !st.writer && st.readers == 0,
+    }
+}
+
+fn LockState.acquire(mut st: LockState, mode: Mode) {
+    match mode {
+        .Read => { st.readers += 1 },
+        .Write => { st.writer = true },
+    }
+}
+
+fn LockState.release(mut st: LockState, mode: Mode) {
+    match mode {
+        .Read => { if st.readers > 0 { st.readers -= 1 } },
+        .Write => { st.writer = false },
+    }
+}
+
+fn LockState.contains(st: LockState, tid: ThreadId) -> bool {
+    for i in 0..st.qlen {
+        if st.get_q(i) is .Some(w) && w.tid == tid {
+            return true
+        }
+    }
+    false
+}
+
+fn LockState.push(mut st: LockState, w: Waiter) {
+    if st.qlen < 6 {
+        st.set_q(st.qlen, .Some(w))
+        st.qlen += 1
+    }
+}
+
+fn LockState.remove_tid(mut st: LockState, tid: ThreadId) -> bool {
+    let found = false
+    let keep: u8 = 0
+    for i in 0..st.qlen {
+        if st.get_q(i) is .Some(w) {
+            if w.tid == tid {
+                found = true
+                continue
+            }
+            st.set_q(keep, .Some(w))
+            keep += 1
+        }
+    }
+    for i in keep..6 {
+        st.set_q(i, .None)
+    }
+    st.qlen = keep
+    found
+}
+
+fn LockState.promote(mut st: LockState) -> WokeList {
+    let woke = WokeList.empty()
+    let keep: u8 = 0
+    for i in 0..st.qlen {
+        if st.get_q(i) is .Some(w) {
+            if keep == 0 {
+                match w.mode {
+                    .Read => {
+                        if !st.writer {
+                            st.readers += 1
+                            woke.push(w.tid)
+                            continue
+                        }
+                    },
+                    .Write => {
+                        if !st.writer && st.readers == 0 {
+                            st.writer = true
+                            woke.push(w.tid)
+                            continue
+                        }
+                    },
+                }
+            }
+            st.set_q(keep, .Some(w))
+            keep += 1
+        }
+    }
+    for i in keep..6 {
+        st.set_q(i, .None)
+    }
+    st.qlen = keep
+    woke
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Finish { Held(Mode), GaveUp, Released }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Phase {
+    Uninit,
+    Idle,
+    Holding(Mode),
+    LockStart(Mode),
+    LockTryAcquire { mode: Mode, expected: u32 },
+    LockLoadPark { mode: Mode, lock_val: u32 },
+    LockTryEnqueue { mode: Mode, park_val: u32, expected: u32 },
+    LockWait { mode: Mode, park_val: u32 },
+    LockReloadPark(Mode),
+    LockRecheck { mode: Mode, park_val: u32 },
+    CancelLoad(Mode),
+    CancelCas { mode: Mode, expected: u32, woke: WokeList },
+    UnlockLoad(Mode),
+    UnlockCas { mode: Mode, expected: u32, woke: WokeList },
+    NotifyAdd { woke: WokeList, next: u8, finish: Finish },
+    NotifyWake { woke: WokeList, next: u8, finish: Finish },
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum WaitReply { Stale, Woke, Cancel }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Input {
+    Init(ThreadId),
+    ReqLock(Mode),
+    ReqUnlock,
+    Val(u32),
+    WaitRes(WaitReply),
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Op {
+    Load(Word),
+    Cas(Word, u32, u32),
+    Add(Word, u32),
+    Wait(Word, u32),
+    Wake(Word, u32),
+    Done,
+    GaveUp,
+}
+
+pub fn format_op(op: Op) -> str {
+    match op {
+        .Load(w) => "load ${w.idx()}",
+        .Cas(w, old, new_v) => "cas ${w.idx()} $old $new_v",
+        .Add(w, d) => "add ${w.idx()} $d",
+        .Wait(w, v) => "wait ${w.idx()} $v",
+        .Wake(w, n) => "wake ${w.idx()} $n",
+        .Done => "done",
+        .GaveUp => "gave_up",
+    }
+}
+
+fn parse_u32(s: str) -> Option<u32> {
+    let n = std.num.parse_u64(s) catch {
+        std.Malformed { .. } => { return .None },
+        std.Overflow { .. } => { return .None },
+    }
+    if n > 4294967295 { return .None }
+    .Some(n.to_u32())
+}
+
+pub fn parse_input(line: str) -> Option<Input> {
+    if line == "lock_read" { return .Some(.ReqLock(.Read)) }
+    if line == "lock_write" { return .Some(.ReqLock(.Write)) }
+    if line == "unlock" { return .Some(.ReqUnlock) }
+    if line == "stale" { return .Some(.WaitRes(.Stale)) }
+    if line == "woke" { return .Some(.WaitRes(.Woke)) }
+    if line == "cancel" { return .Some(.WaitRes(.Cancel)) }
+    if line.starts_with("thread ") {
+        let rest = line[7..line.len()]
+        let n = parse_u32(rest)?
+        let tid = ThreadId.from_code(n)?
+        return .Some(.Init(tid))
+    }
+    let v = parse_u32(line)?
+    .Some(.Val(v))
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Machine {
+    tid: Option<ThreadId>,
+    phase: Phase,
+}
+
+pub fn new() -> Machine {
+    Machine { tid: .None, phase: .Uninit }
+}
+
+fn finish_op(mut m: Machine, finish: Finish) -> Op {
+    match finish {
+        .Held(mode) => {
+            m.phase = .Holding(mode)
+            .Done
+        },
+        .GaveUp => {
+            m.phase = .Idle
+            .GaveUp
+        },
+        .Released => {
+            m.phase = .Idle
+            .Done
+        },
+    }
+}
+
+fn start_notify(mut m: Machine, woke: WokeList, finish: Finish) -> Op {
+    if woke.len > 0 && woke.get(0) is .Some(target) {
+        m.phase = .NotifyAdd { woke, next: 0, finish }
+        .Add(.Park(target), 1)
+    } else {
+        finish_op(mut m, finish)
+    }
+}
+
+fn try_acquire_or_enqueue(mut m: Machine, me: ThreadId, mode: Mode, raw: u32) -> Op {
+    let st = LockState.decode(raw)
+    if st.can_acquire(mode) {
+        st.acquire(mode)
+        m.phase = .LockTryAcquire { mode, expected: raw }
+        .Cas(.Lock, raw, st.encode())
+    } else {
+        m.phase = .LockLoadPark { mode, lock_val: raw }
+        .Load(.Park(me))
+    }
+}
+
+fn try_acquire_or_retry_enqueue(mut m: Machine, me: ThreadId, mode: Mode, park_val: u32, raw: u32) -> Op {
+    let st = LockState.decode(raw)
+    if st.can_acquire(mode) {
+        st.acquire(mode)
+        m.phase = .LockTryAcquire { mode, expected: raw }
+        .Cas(.Lock, raw, st.encode())
+    } else {
+        st.push(Waiter { tid: me, mode })
+        m.phase = .LockTryEnqueue { mode, park_val, expected: raw }
+        .Cas(.Lock, raw, st.encode())
+    }
+}
+
+fn attempt_cancel(mut m: Machine, me: ThreadId, mode: Mode, raw: u32) -> Op {
+    let st = LockState.decode(raw)
+    if !st.contains(me) {
+        m.phase = .Holding(mode)
+        return .Done
+    }
+    let _ = st.remove_tid(me)
+    let woke = st.promote()
+    m.phase = .CancelCas { mode, expected: raw, woke }
+    .Cas(.Lock, raw, st.encode())
+}
+
+fn attempt_unlock(mut m: Machine, mode: Mode, raw: u32) -> Op {
+    let st = LockState.decode(raw)
+    st.release(mode)
+    let woke = st.promote()
+    m.phase = .UnlockCas { mode, expected: raw, woke }
+    .Cas(.Lock, raw, st.encode())
+}
+
+fn step(mut m: Machine, inp: Input) -> Op {
+    match (m.phase, inp) {
+        (.Uninit, .Init(tid)) => {
+            m.tid = .Some(tid)
+            m.phase = .Idle
+            .Done
+        },
+        (.Idle, .ReqLock(mode)) => {
+            m.phase = .LockStart(mode)
+            .Load(.Lock)
+        },
+        (.Holding(mode), .ReqUnlock) => {
+            m.phase = .UnlockLoad(mode)
+            .Load(.Lock)
+        },
+        (.LockStart(mode), .Val(raw)) => {
+            let .Some(me) = m.tid else { return .Done }
+            try_acquire_or_enqueue(mut m, me, mode, raw)
+        },
+        (.LockTryAcquire { mode, expected }, .Val(seen)) => {
+            if seen == expected {
+                m.phase = .Holding(mode)
+                .Done
+            } else {
+                let .Some(me) = m.tid else { return .Done }
+                try_acquire_or_enqueue(mut m, me, mode, seen)
+            }
+        },
+        (.LockLoadPark { mode, lock_val }, .Val(park_val)) => {
+            let .Some(me) = m.tid else { return .Done }
+            try_acquire_or_retry_enqueue(mut m, me, mode, park_val, lock_val)
+        },
+        (.LockTryEnqueue { mode, park_val, expected }, .Val(seen)) => {
+            let .Some(me) = m.tid else { return .Done }
+            if seen == expected {
+                m.phase = .LockWait { mode, park_val }
+                .Wait(.Park(me), park_val)
+            } else {
+                try_acquire_or_retry_enqueue(mut m, me, mode, park_val, seen)
+            }
+        },
+        (.LockWait { mode, .. }, .WaitRes(.Cancel)) => {
+            m.phase = .CancelLoad(mode)
+            .Load(.Lock)
+        },
+        (.LockWait { mode, .. }, .WaitRes(.Stale)) => {
+            let .Some(me) = m.tid else { return .Done }
+            m.phase = .LockReloadPark(mode)
+            .Load(.Park(me))
+        },
+        (.LockWait { mode, .. }, .WaitRes(.Woke)) => {
+            let .Some(me) = m.tid else { return .Done }
+            m.phase = .LockReloadPark(mode)
+            .Load(.Park(me))
+        },
+        (.LockReloadPark(mode), .Val(park_val)) => {
+            m.phase = .LockRecheck { mode, park_val }
+            .Load(.Lock)
+        },
+        (.LockRecheck { mode, park_val }, .Val(raw)) => {
+            let .Some(me) = m.tid else { return .Done }
+            let st = LockState.decode(raw)
+            if !st.contains(me) {
+                m.phase = .Holding(mode)
+                .Done
+            } else {
+                m.phase = .LockWait { mode, park_val }
+                .Wait(.Park(me), park_val)
+            }
+        },
+        (.CancelLoad(mode), .Val(raw)) => {
+            let .Some(me) = m.tid else { return .GaveUp }
+            attempt_cancel(mut m, me, mode, raw)
+        },
+        (.CancelCas { mode, expected, woke }, .Val(seen)) => {
+            if seen == expected {
+                start_notify(mut m, woke, .GaveUp)
+            } else {
+                let .Some(me) = m.tid else { return .GaveUp }
+                attempt_cancel(mut m, me, mode, seen)
+            }
+        },
+        (.UnlockLoad(mode), .Val(raw)) => {
+            attempt_unlock(mut m, mode, raw)
+        },
+        (.UnlockCas { mode, expected, woke }, .Val(seen)) => {
+            if seen == expected {
+                start_notify(mut m, woke, .Released)
+            } else {
+                attempt_unlock(mut m, mode, seen)
+            }
+        },
+        (.NotifyAdd { woke, next, finish }, .Val(_)) => {
+            if woke.get(next) is .Some(target) {
+                m.phase = .NotifyWake { woke, next, finish }
+                .Wake(.Park(target), 1)
+            } else {
+                finish_op(mut m, finish)
+            }
+        },
+        (.NotifyWake { woke, next, finish }, .Val(_)) => {
+            let n = next + 1
+            if n < woke.len && woke.get(n) is .Some(target) {
+                m.phase = .NotifyAdd { woke, next: n, finish }
+                .Add(.Park(target), 1)
+            } else {
+                finish_op(mut m, finish)
+            }
+        },
+        _ => .Done,
+    }
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    let .Some(inp) = parse_input(line) else { return "done" }
+    format_op(step(mut m, inp))
+}

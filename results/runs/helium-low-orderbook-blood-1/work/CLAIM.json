@@ -1,0 +1,21 @@
+{
+  "rules": {
+    "R1": {
+      "status": "tested",
+      "how": "Covered by unit tests for price-time priority, self-trade prevention, iceberg replenishment, ioc, fok, post, cancel, amend, and a 1000-trial random property test."
+    },
+    "R2": {
+      "status": "tested",
+      "how": "Covered by unit tests for duplicate ids, unknown orders, wrong owners, and post cross rejections."
+    },
+    "R3": {
+      "status": "tested",
+      "how": "Covered by unit tests for depth ordering, visible-only sums, level limits, and empty books."
+    },
+    "R4": {
+      "status": "tested",
+      "how": "Covered by a unit test inserting 10000 orders at price and quantity 10^12 and checking the depth sum in u64."
+    }
+  },
+  "bugs": []
+}

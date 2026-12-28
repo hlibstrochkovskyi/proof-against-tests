@@ -1,0 +1,329 @@
+namespace solution
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Phase { Booking, Paying, Booked, Failing, Failed }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum SvcState { NotSent, NeedTake, Held, Safe }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Service { Hotel, Flight, Card }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Op { Take, Undo }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Reply { Held, Refused, Undone, Unknown }
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct State {
+    phase: Phase,
+    hotel: SvcState,
+    flight: SvcState,
+    card: SvcState,
+}
+
+@derive(Copy)
+pub struct Machine {
+    state: State,
+}
+
+pub fn new() -> Machine {
+    Machine {
+        state: State {
+            phase: .Booking,
+            hotel: .NotSent,
+            flight: .NotSent,
+            card: .NotSent,
+        },
+    }
+}
+
+fn phase_code(p: Phase) -> str {
+    match p {
+        .Booking => "B",
+        .Paying => "P",
+        .Booked => "K",
+        .Failing => "F",
+        .Failed => "X",
+    }
+}
+
+fn svc_code(s: SvcState) -> str {
+    match s {
+        .NotSent => "N",
+        .NeedTake => "T",
+        .Held => "H",
+        .Safe => "S",
+    }
+}
+
+fn parse_phase(b: u8) -> Phase {
+    if b == 'P' { return .Paying }
+    if b == 'K' { return .Booked }
+    if b == 'F' { return .Failing }
+    if b == 'X' { return .Failed }
+    .Booking
+}
+
+fn parse_svc_state(b: u8) -> SvcState {
+    if b == 'T' { return .NeedTake }
+    if b == 'H' { return .Held }
+    if b == 'S' { return .Safe }
+    .NotSent
+}
+
+fn encode_state(s: State) -> str {
+    "${phase_code(s.phase)}${svc_code(s.hotel)}${svc_code(s.flight)}${svc_code(s.card)}"
+}
+
+fn decode_state(blob: str) -> State {
+    if blob == "-" || blob.len() < 4 {
+        return State {
+            phase: .Booking,
+            hotel: .NotSent,
+            flight: .NotSent,
+            card: .NotSent,
+        }
+    }
+    State {
+        phase: parse_phase(blob.byte(0)),
+        hotel: parse_svc_state(blob.byte(1)),
+        flight: parse_svc_state(blob.byte(2)),
+        card: parse_svc_state(blob.byte(3)),
+    }
+}
+
+fn parse_service(s: str) -> Option<Service> {
+    if s == "hotel" { return .Some(.Hotel) }
+    if s == "flight" { return .Some(.Flight) }
+    if s == "card" { return .Some(.Card) }
+    .None
+}
+
+fn parse_op(s: str) -> Option<Op> {
+    if s == "take" { return .Some(.Take) }
+    if s == "undo" { return .Some(.Undo) }
+    .None
+}
+
+fn parse_reply(s: str) -> Option<Reply> {
+    if s == "held" { return .Some(.Held) }
+    if s == "refused" { return .Some(.Refused) }
+    if s == "undone" { return .Some(.Undone) }
+    if s == "unknown" { return .Some(.Unknown) }
+    .None
+}
+
+fn service_name(svc: Service) -> str {
+    match svc {
+        .Hotel => "hotel",
+        .Flight => "flight",
+        .Card => "card",
+    }
+}
+
+fn get_svc(s: State, svc: Service) -> SvcState {
+    match svc {
+        .Hotel => s.hotel,
+        .Flight => s.flight,
+        .Card => s.card,
+    }
+}
+
+fn set_svc(s: State, svc: Service, st: SvcState) -> State {
+    match svc {
+        .Hotel => State { phase: s.phase, hotel: st, flight: s.flight, card: s.card },
+        .Flight => State { phase: s.phase, hotel: s.hotel, flight: st, card: s.card },
+        .Card => State { phase: s.phase, hotel: s.hotel, flight: s.flight, card: st },
+    }
+}
+
+fn is_settled(st: SvcState) -> bool {
+    match st {
+        .NotSent => true,
+        .Safe => true,
+        .NeedTake => false,
+        .Held => false,
+    }
+}
+
+fn push_action(mut out: Vec<str>, act: str) {
+    out.push(act.clone())
+}
+
+fn join_actions(actions: Vec<str>) -> str {
+    if actions.is_empty() { return "-" }
+    std.text.join(actions, ";")
+}
+
+fn persist_if_changed(mut actions: Vec<str>, prev: State, next: State) {
+    if prev != next {
+        push_action(mut actions, "persist ${encode_state(next)}")
+    }
+}
+
+fn emit_retries(s: State, mut actions: Vec<str>) {
+    match s.phase {
+        .Booking => {
+            if s.hotel is .NeedTake { push_action(mut actions, "send hotel take") }
+            if s.flight is .NeedTake { push_action(mut actions, "send flight take") }
+        },
+        .Paying => {
+            if s.card is .NeedTake { push_action(mut actions, "send card take") }
+        },
+        .Booked => {
+            push_action(mut actions, "finish booked")
+        },
+        .Failing => {
+            if !is_settled(s.card) {
+                match s.card {
+                    .Held => push_action(mut actions, "send card undo"),
+                    .NeedTake => push_action(mut actions, "send card take"),
+                    _ => {},
+                }
+            } else {
+                match s.hotel {
+                    .Held => push_action(mut actions, "send hotel undo"),
+                    .NeedTake => push_action(mut actions, "send hotel take"),
+                    _ => {},
+                }
+                match s.flight {
+                    .Held => push_action(mut actions, "send flight undo"),
+                    .NeedTake => push_action(mut actions, "send flight take"),
+                    _ => {},
+                }
+            }
+        },
+        .Failed => {
+            push_action(mut actions, "finish failed")
+        },
+    }
+}
+
+fn advance(prev: State) -> State {
+    let s = prev
+    if s.phase is .Booking {
+        if s.hotel is .NotSent { s.hotel = .NeedTake }
+        if s.flight is .NotSent { s.flight = .NeedTake }
+        if s.hotel is .Held && s.flight is .Held {
+            s.phase = .Paying
+            s.card = .NeedTake
+        }
+    }
+    if s.phase is .Paying {
+        if s.card is .Held {
+            s.phase = .Booked
+        }
+    }
+    if s.phase is .Failing {
+        if is_settled(s.hotel) && is_settled(s.flight) && is_settled(s.card) {
+            s.phase = .Failed
+        }
+    }
+    s
+}
+
+fn apply_reply(prev: State, svc: Service, op: Op, reply: Reply) -> State {
+    let cur = get_svc(prev, svc)
+    let next = prev
+    match reply {
+        .Refused => {
+            next = set_svc(next, svc, .Safe)
+            if next.phase is .Booking || next.phase is .Paying {
+                next.phase = .Failing
+            }
+        },
+        .Undone => {
+            next = set_svc(next, svc, .Safe)
+            if next.phase is .Booking || next.phase is .Paying {
+                next.phase = .Failing
+            }
+        },
+        .Held => {
+            if !(cur is .Safe) {
+                next = set_svc(next, svc, .Held)
+            }
+        },
+        .Unknown => {
+            if op is .Undo && cur is .Held {
+                next = set_svc(next, svc, .NeedTake)
+            }
+        },
+    }
+    next
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    let parts = line.split(" ")
+    if parts.is_empty() { return "-" }
+    let cmd = parts[0]
+    let actions: Vec<str> = []
+
+    if cmd == "start" {
+        let blob = if parts.len() > 1 { parts[1] } else { "-" }
+        let loaded = decode_state(blob)
+        let next = advance(loaded)
+        persist_if_changed(mut actions, loaded, next)
+        emit_retries(next, mut actions)
+        m.state = next
+        return join_actions(actions)
+    }
+
+    if cmd == "timer" {
+        let prev = m.state
+        let next = advance(prev)
+        persist_if_changed(mut actions, prev, next)
+        emit_retries(next, mut actions)
+        m.state = next
+        return join_actions(actions)
+    }
+
+    if cmd == "abort" {
+        let prev = m.state
+        let next = prev
+        if next.phase is .Booking || next.phase is .Paying {
+            next.phase = .Failing
+        }
+        next = advance(next)
+        persist_if_changed(mut actions, prev, next)
+        if next.phase is .Failing {
+            emit_retries(next, mut actions)
+        } else if next.phase is .Failed {
+            push_action(mut actions, "finish failed")
+        }
+        m.state = next
+        return join_actions(actions)
+    }
+
+    if cmd == "recv" && parts.len() >= 4 {
+        let .Some(svc) = parse_service(parts[1]) else { return "-" }
+        let .Some(op) = parse_op(parts[2]) else { return "-" }
+        let .Some(reply) = parse_reply(parts[3]) else { return "-" }
+        let prev = m.state
+        let updated = apply_reply(prev, svc, op, reply)
+        let next = advance(updated)
+        persist_if_changed(mut actions, prev, next)
+        if next.phase is .Booked {
+            if !(prev.phase is .Booked) { push_action(mut actions, "finish booked") }
+        } else if next.phase is .Failed {
+            if !(prev.phase is .Failed) { push_action(mut actions, "finish failed") }
+        } else if next.phase is .Paying {
+            if !(prev.phase is .Paying) && next.card is .NeedTake {
+                push_action(mut actions, "send card take")
+            }
+        } else if next.phase is .Failing {
+            if !(get_svc(prev, svc) is .Safe) && get_svc(next, svc) is .Safe {
+                emit_retries(next, mut actions)
+            } else if reply is .Held && (svc is .Card || is_settled(next.card)) {
+                push_action(mut actions, "send ${service_name(svc)} undo")
+            } else if reply is .Unknown && (svc is .Card || is_settled(next.card)) {
+                push_action(mut actions, "send ${service_name(svc)} take")
+            }
+        }
+        m.state = next
+        return join_actions(actions)
+    }
+
+    "-"
+}

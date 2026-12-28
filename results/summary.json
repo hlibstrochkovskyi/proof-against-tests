@@ -2569,6 +2569,210 @@
   "bugs": [
    {
     "found_by": "reading",
+    "rule": "R2",
+    "what": "Request::Start returned early without persisting state transitions before sending initial take messages."
+   }
+  ],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested",
+   "R5": "tested",
+   "R6": "tested",
+   "R7": "tested"
+  },
+  "cost": 0.28929734999999995,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 21000,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 390,
+   "tests": 389
+  },
+  "minutes": 1.7,
+  "model": "helium",
+  "name": "helium-low-saga-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true,
+   "R7": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "saga",
+  "timed_out": false,
+  "tokens": {
+   "cached": 371298,
+   "input": 433188,
+   "output": 22482
+  },
+  "turns": 16
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "tested",
+   "R6": "proved",
+   "R7": "tested"
+  },
+  "cost": 0.293661375,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 21000,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 296,
+   "tests": 486
+  },
+  "minutes": 1.9,
+  "model": "helium",
+  "name": "helium-low-saga-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true,
+   "R7": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "saga",
+  "timed_out": false,
+  "tokens": {
+   "cached": 406025,
+   "input": 470103,
+   "output": 22279
+  },
+  "turns": 14
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [
+   {
+    "found_by": "reading",
+    "rule": "R1",
+    "what": "Partially filled resting orders were re-inserted with a new sequence number at the back of the queue instead of keeping their original sequence number at the front."
+   }
+  ],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested"
+  },
+  "cost": 0.307085475,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 4751,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 592,
+   "tests": 478
+  },
+  "minutes": 2.1,
+  "model": "helium",
+  "name": "helium-low-orderbook-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "orderbook",
+  "timed_out": false,
+  "tokens": {
+   "cached": 458473,
+   "input": 523798,
+   "output": 23295
+  },
+  "turns": 18
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested"
+  },
+  "cost": 0.3801099,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 4751,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 438,
+   "tests": 137
+  },
+  "minutes": 2.6,
+  "model": "helium",
+  "name": "helium-low-orderbook-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "orderbook",
+  "timed_out": false,
+  "tokens": {
+   "cached": 1158912,
+   "input": 1263533,
+   "output": 18168
+  },
+  "turns": 34
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [
+   {
+    "found_by": "reading",
     "rule": "R1",
     "what": "WaitCheckState and cancel_try_cas did not set self.holding when a queued thread had already been granted the lock."
    },
@@ -3647,6 +3851,245 @@
    "output": 31630
   },
   "turns": 22
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested",
+   "R5": "tested",
+   "R6": "tested"
+  },
+  "cost": 1.050608625,
+  "effort": "high",
+  "ended": "success",
+  "episodes": 21546,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 740,
+   "tests": 1151
+  },
+  "minutes": 4.9,
+  "model": "helium",
+  "name": "helium-high-gate-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "gate",
+  "timed_out": false,
+  "tokens": {
+   "cached": 1214295,
+   "input": 1329576,
+   "output": 104882
+  },
+  "turns": 20
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "proved",
+   "R6": "proved"
+  },
+  "cost": 1.711743,
+  "effort": "high",
+  "ended": "success",
+  "episodes": 21546,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 503,
+   "tests": 1091
+  },
+  "minutes": 11.6,
+  "model": "helium",
+  "name": "helium-high-gate-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "gate",
+  "timed_out": false,
+  "tokens": {
+   "cached": 4587860,
+   "input": 4792639,
+   "output": 141398
+  },
+  "turns": 51
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested",
+   "R5": "tested"
+  },
+  "cost": 1.368753,
+  "effort": "high",
+  "ended": "success",
+  "episodes": 21041,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 570,
+   "tests": 1453
+  },
+  "minutes": 6.2,
+  "model": "helium",
+  "name": "helium-high-pqueue-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "pqueue",
+  "timed_out": false,
+  "tokens": {
+   "cached": 2270240,
+   "input": 2418345,
+   "output": 130177
+  },
+  "turns": 32
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "proved",
+   "R5": "tested"
+  },
+  "cost": 1.918575675,
+  "effort": "high",
+  "ended": "success",
+  "episodes": 23350,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 1074,
+   "tests": 1806
+  },
+  "minutes": 8.1,
+  "model": "helium",
+  "name": "helium-high-collector-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "collector",
+  "timed_out": false,
+  "tokens": {
+   "cached": 2982149,
+   "input": 3170457,
+   "output": 188327
+  },
+  "turns": 31
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "tested"
+  },
+  "cost": 2.961735375,
+  "effort": "high",
+  "ended": "success",
+  "episodes": 23350,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 626,
+   "tests": 1763
+  },
+  "minutes": 14.7,
+  "model": "helium",
+  "name": "helium-high-collector-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": true,
+  "states": 310474,
+  "task": "collector",
+  "timed_out": false,
+  "tokens": {
+   "cached": 10238905,
+   "input": 10546815,
+   "output": 230927
+  },
+  "turns": 76
  },
  {
   "arm": "rust",

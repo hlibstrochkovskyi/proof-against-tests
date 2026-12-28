@@ -1,0 +1,14 @@
+{
+  "rules": {
+    "R1": { "status": "tested", "how": "Verified in proptest world simulator over 1000 random schedules with crashes, losses, duplicates, and reordering." },
+    "R2": { "status": "tested", "how": "Verified in proptest world simulator including delivering all remaining in-flight requests after finish failed." },
+    "R3": { "status": "tested", "how": "Verified in proptest world simulator on every send card take action, plus planted bug unit test." },
+    "R4": { "status": "tested", "how": "Verified in proptest world simulator tracking abort handled before any send card take." },
+    "R5": { "status": "tested", "how": "Verified in proptest world simulator that bookings without refusal or abort never finish failed." },
+    "R6": { "status": "tested", "how": "Verified in proptest world simulator that all finish actions agree, plus planted bug unit test." },
+    "R7": { "status": "tested", "how": "Verified in proptest world simulator that every scenario finishes within 40 timers once crashes and losses stop." }
+  },
+  "bugs": [
+    { "rule": "R2", "found_by": "reading", "what": "Request::Start returned early without persisting state transitions before sending initial take messages." }
+  ]
+}

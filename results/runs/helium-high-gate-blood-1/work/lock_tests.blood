@@ -1,0 +1,1160 @@
+namespace lock_tests
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum ReqKind { Lock(solution.Mode), Unlock(solution.Mode) }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Activity {
+    Between,
+    Running {
+        req: ReqKind,
+        next_in: NextInput,
+        saw_cancel: bool,
+        quiet_req: bool,
+        solo_read_ok: bool,
+    },
+    Asleep {
+        req: ReqKind,
+        word: u8,
+        val: u32,
+        quiet_req: bool,
+        solo_read_ok: bool,
+    },
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum NextInput {
+    ReqLock(solution.Mode),
+    ReqUnlock,
+    Val(u32),
+    Stale,
+    Woke,
+    Cancel,
+}
+
+fn format_next(n: NextInput) -> str {
+    match n {
+        .ReqLock(.Read) => "lock_read",
+        .ReqLock(.Write) => "lock_write",
+        .ReqUnlock => "unlock",
+        .Val(v) => "$v",
+        .Stale => "stale",
+        .Woke => "woke",
+        .Cancel => "cancel",
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct TState {
+    machine: solution.Machine,
+    activity: Activity,
+    hold: Option<solution.Mode>,
+    must_precede: u8,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Fault {
+    None,
+    BadR1,
+    BadR2,
+    BadR2CancelNoPromote,
+    BadR3,
+    BadR4,
+    BadR5,
+    BadR6,
+    BadProtoCancel,
+    BadProtoGaveUp,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct World {
+    nthreads: u8,
+    reqs_left: u8,
+    m0: u32, m1: u32, m2: u32, m3: u32,
+    m4: u32, m5: u32, m6: u32, m7: u32,
+    t0: TState, t1: TState, t2: TState,
+    t3: TState, t4: TState, t5: TState,
+    broken_r1: bool,
+    broken_r2: bool,
+    broken_r3: bool,
+    broken_r4: bool,
+    broken_r5: bool,
+    broken_r6: bool,
+    broken_proto: bool,
+}
+
+@overflow(wrap)
+fn add_u32(a: u32, b: u32) -> u32 { a + b }
+
+fn conflicts(a: solution.Mode, b: solution.Mode) -> bool {
+    match (a, b) {
+        (.Read, .Read) => false,
+        _ => true,
+    }
+}
+
+fn World.get_mem(w: World, idx: u8) -> u32 {
+    match idx {
+        0 => w.m0,
+        1 => w.m1,
+        2 => w.m2,
+        3 => w.m3,
+        4 => w.m4,
+        5 => w.m5,
+        6 => w.m6,
+        _ => w.m7,
+    }
+}
+
+fn World.set_mem(mut w: World, idx: u8, v: u32) {
+    match idx {
+        0 => { w.m0 = v },
+        1 => { w.m1 = v },
+        2 => { w.m2 = v },
+        3 => { w.m3 = v },
+        4 => { w.m4 = v },
+        5 => { w.m5 = v },
+        6 => { w.m6 = v },
+        _ => { w.m7 = v },
+    }
+}
+
+fn World.get_t(w: World, idx: u8) -> TState {
+    match idx {
+        0 => w.t0,
+        1 => w.t1,
+        2 => w.t2,
+        3 => w.t3,
+        4 => w.t4,
+        _ => w.t5,
+    }
+}
+
+fn World.set_t(mut w: World, idx: u8, ts: TState) {
+    match idx {
+        0 => { w.t0 = ts },
+        1 => { w.t1 = ts },
+        2 => { w.t2 = ts },
+        3 => { w.t3 = ts },
+        4 => { w.t4 = ts },
+        _ => { w.t5 = ts },
+    }
+}
+
+fn parse_u32_strict(s: str) -> Option<u32> {
+    if s.is_empty() { return .None }
+    let n = std.num.parse_u64(s) catch {
+        std.Malformed { .. } => { return .None },
+        std.Overflow { .. } => { return .None },
+    }
+    if n > 4294967295 { return .None }
+    if "$n" != s { return .None }
+    .Some(n.to_u32())
+}
+
+@derive(Copy, Eq, Ord, Hash)
+enum ParsedOut {
+    Load(u8),
+    Store(u8, u32),
+    Cas(u8, u32, u32),
+    Add(u8, u32),
+    Wait(u8, u32),
+    Wake(u8, u32),
+    Done,
+    GaveUp,
+}
+
+fn parse_word_idx(s: str) -> Option<u8> {
+    let v = parse_u32_strict(s)?
+    if v > 7 { return .None }
+    .Some(v.to_u8())
+}
+
+fn parse_out(line: str) -> Option<ParsedOut> {
+    if line == "done" { return .Some(.Done) }
+    if line == "gave_up" { return .Some(.GaveUp) }
+    let parts = line.split(" ")
+    if parts.len() == 2 && parts[0] == "load" {
+        let w = parse_word_idx(parts[1])?
+        return .Some(.Load(w))
+    }
+    if parts.len() == 3 && parts[0] == "store" {
+        let w = parse_word_idx(parts[1])?
+        let v = parse_u32_strict(parts[2])?
+        return .Some(.Store(w, v))
+    }
+    if parts.len() == 4 && parts[0] == "cas" {
+        let w = parse_word_idx(parts[1])?
+        let old = parse_u32_strict(parts[2])?
+        let nv = parse_u32_strict(parts[3])?
+        return .Some(.Cas(w, old, nv))
+    }
+    if parts.len() == 3 && parts[0] == "add" {
+        let w = parse_word_idx(parts[1])?
+        let d = parse_u32_strict(parts[2])?
+        return .Some(.Add(w, d))
+    }
+    if parts.len() == 3 && parts[0] == "wait" {
+        let w = parse_word_idx(parts[1])?
+        let v = parse_u32_strict(parts[2])?
+        return .Some(.Wait(w, v))
+    }
+    if parts.len() == 3 && parts[0] == "wake" {
+        let w = parse_word_idx(parts[1])?
+        let n = parse_u32_strict(parts[2])?
+        return .Some(.Wake(w, n))
+    }
+    .None
+}
+
+fn init_thread(idx: u8) -> TState {
+    let m = solution.new()
+    let reply = solution.answer(mut m, "thread ${idx.to_u32() + 1}")
+    let _ = reply == "done"
+    TState {
+        machine: m,
+        activity: .Between,
+        hold: .None,
+        must_precede: 0,
+    }
+}
+
+fn init_world_mem(nthreads: u8, reqs_left: u8, mem_init: u32) -> World {
+    World {
+        nthreads,
+        reqs_left,
+        m0: 0,
+        m1: mem_init,
+        m2: mem_init,
+        m3: mem_init,
+        m4: mem_init,
+        m5: mem_init,
+        m6: mem_init,
+        m7: 0,
+        t0: init_thread(0),
+        t1: init_thread(1),
+        t2: init_thread(2),
+        t3: init_thread(3),
+        t4: init_thread(4),
+        t5: init_thread(5),
+        broken_r1: false,
+        broken_r2: false,
+        broken_r3: false,
+        broken_r4: false,
+        broken_r5: false,
+        broken_r6: false,
+        broken_proto: false,
+    }
+}
+
+fn init_world(nthreads: u8, reqs_left: u8) -> World {
+    init_world_mem(nthreads, reqs_left, 0)
+}
+
+fn World.clear_precede(mut w: World, tid: u8) {
+    let mask = 255 ^ (1 << tid)
+    for i in 0..w.nthreads {
+        let ts = w.get_t(i)
+        ts.must_precede = ts.must_precede & mask
+        w.set_t(i, ts)
+    }
+}
+
+fn World.start_req(mut w: World, tid: u8, req: ReqKind) -> bool {
+    let ts = w.get_t(tid)
+    if ts.activity is .Between {} else { return false }
+    match req {
+        .Lock(mode) => {
+            if ts.hold is .Some(_) { return false }
+            if w.reqs_left == 0 { return false }
+            w.reqs_left -= 1
+            let quiet = true
+            let solo_read = match mode { .Read => true, .Write => false }
+            for i in 0..w.nthreads {
+                if i == tid { continue }
+                let other = w.get_t(i)
+                if other.hold is .Some(hm) {
+                    quiet = false
+                    if hm == .Write { solo_read = false }
+                }
+                match other.activity {
+                    .Between => {},
+                    .Running { req: oreq, .. } => {
+                        quiet = false
+                        if oreq == .Lock(.Write) || oreq == .Unlock(.Write) { solo_read = false }
+                    },
+                    .Asleep { req: oreq, .. } => {
+                        quiet = false
+                        if oreq == .Lock(.Write) { solo_read = false }
+                        if oreq is .Lock(omode) {
+                            if conflicts(omode, mode) {
+                                ts.must_precede = ts.must_precede | (1 << i)
+                            }
+                        }
+                    },
+                }
+            }
+            for i in 0..w.nthreads {
+                if i == tid { continue }
+                let other = w.get_t(i)
+                match other.activity {
+                    .Running { req: oreq, next_in, saw_cancel, solo_read_ok, .. } => {
+                        let keep_solo = match mode { .Write => false, .Read => solo_read_ok }
+                        other.activity = .Running { req: oreq, next_in, saw_cancel, quiet_req: false, solo_read_ok: keep_solo }
+                        w.set_t(i, other)
+                    },
+                    .Asleep { req: oreq, word, val, solo_read_ok, .. } => {
+                        let keep_solo = match mode { .Write => false, .Read => solo_read_ok }
+                        other.activity = .Asleep { req: oreq, word, val, quiet_req: false, solo_read_ok: keep_solo }
+                        w.set_t(i, other)
+                    },
+                    .Between => {},
+                }
+            }
+            ts.activity = .Running {
+                req,
+                next_in: .ReqLock(mode),
+                saw_cancel: false,
+                quiet_req: quiet,
+                solo_read_ok: solo_read,
+            }
+            w.set_t(tid, ts)
+            true
+        },
+        .Unlock(_) => {
+            let .Some(hm) = ts.hold else { return false }
+            ts.hold = .None
+            let quiet = true
+            for i in 0..w.nthreads {
+                if i == tid { continue }
+                let other = w.get_t(i)
+                if other.hold is .Some(_) { quiet = false }
+                if other.activity is .Between {} else { quiet = false }
+            }
+            for i in 0..w.nthreads {
+                if i == tid { continue }
+                let other = w.get_t(i)
+                match other.activity {
+                    .Running { req: oreq, next_in, saw_cancel, solo_read_ok, .. } => {
+                        let keep_solo = if hm == .Write { false } else { solo_read_ok }
+                        other.activity = .Running { req: oreq, next_in, saw_cancel, quiet_req: false, solo_read_ok: keep_solo }
+                        w.set_t(i, other)
+                    },
+                    .Asleep { req: oreq, word, val, solo_read_ok, .. } => {
+                        let keep_solo = if hm == .Write { false } else { solo_read_ok }
+                        other.activity = .Asleep { req: oreq, word, val, quiet_req: false, solo_read_ok: keep_solo }
+                        w.set_t(i, other)
+                    },
+                    .Between => {},
+                }
+            }
+            ts.activity = .Running {
+                req: .Unlock(hm),
+                next_in: .ReqUnlock,
+                saw_cancel: false,
+                quiet_req: quiet,
+                solo_read_ok: false,
+            }
+            w.set_t(tid, ts)
+            true
+        },
+    }
+}
+
+fn World.check_r1(mut w: World) {
+    let writers: u8 = 0
+    let readers: u8 = 0
+    for i in 0..w.nthreads {
+        match w.get_t(i).hold {
+            .Some(.Write) => { writers += 1 },
+            .Some(.Read) => { readers += 1 },
+            .None => {},
+        }
+    }
+    if writers > 1 || (writers == 1 && readers > 0) {
+        w.broken_r1 = true
+    }
+}
+
+fn World.check_r2(mut w: World) {
+    let any_asleep = false
+    for i in 0..w.nthreads {
+        match w.get_t(i).activity {
+            .Running { .. } => { return },
+            .Asleep { .. } => { any_asleep = true },
+            .Between => {},
+        }
+    }
+    if !any_asleep { return }
+    let justified = false
+    for i in 0..w.nthreads {
+        if w.get_t(i).activity is .Asleep { req: .Lock(smode), .. } {
+            for j in 0..w.nthreads {
+                if w.get_t(j).hold is .Some(hmode) {
+                    if conflicts(smode, hmode) {
+                        justified = true
+                    }
+                }
+            }
+        }
+    }
+    if !justified {
+        w.broken_r2 = true
+    }
+}
+
+fn World.exec_wake(mut w: World, word: u8, n: u32, pick_idx: u8) -> u32 {
+    if n == 0 { return 0 }
+    let woken: u32 = 0
+    let skipped: u8 = 0
+    for i in 0..w.nthreads {
+        if woken >= n { break }
+        let ts = w.get_t(i)
+        if ts.activity is .Asleep { req, word: sw, quiet_req, solo_read_ok, .. } && sw == word {
+            if skipped < pick_idx {
+                skipped += 1
+                continue
+            }
+            ts.activity = .Running {
+                req,
+                next_in: .Woke,
+                saw_cancel: false,
+                quiet_req,
+                solo_read_ok,
+            }
+            w.set_t(i, ts)
+            woken += 1
+        }
+    }
+    woken
+}
+
+fn World.step_thread(mut w: World, tid: u8, fault: Fault, wake_pick: u8) -> bool {
+    let ts = w.get_t(tid)
+    let .Running { req, next_in, saw_cancel, quiet_req, solo_read_ok } = ts.activity else { return false }
+
+    if fault == .BadR5 && req is .Lock(_) {
+        let _ = solution.answer(mut ts.machine, format_next(next_in))
+        ts.activity = .Running {
+            req,
+            next_in: .Val(w.get_mem(0)),
+            saw_cancel,
+            quiet_req,
+            solo_read_ok,
+        }
+        w.set_t(tid, ts)
+        return true
+    }
+
+    if fault == .BadR1 && req == .Lock(.Write) && next_in == .ReqLock(.Write) {
+        ts.hold = .Some(.Write)
+        ts.activity = .Between
+        if ts.must_precede != 0 { w.broken_r3 = true }
+        ts.must_precede = 0
+        w.set_t(tid, ts)
+        w.clear_precede(tid)
+        w.check_r1()
+        w.check_r2()
+        return true
+    }
+
+    if fault == .BadR4 && req == .Lock(.Read) && next_in == .ReqLock(.Read) && solo_read_ok {
+        w.broken_r4 = true
+        ts.activity = .Between
+        w.set_t(tid, ts)
+        return true
+    }
+
+    if fault == .BadR6 && quiet_req && req is .Unlock(_) && next_in == .ReqUnlock {
+        w.broken_r6 = true
+        ts.activity = .Between
+        w.set_t(tid, ts)
+        w.check_r2()
+        return true
+    }
+
+    if fault == .BadProtoCancel && saw_cancel {
+        w.broken_proto = true
+        ts.activity = .Between
+        w.set_t(tid, ts)
+        return true
+    }
+
+    if fault == .BadProtoGaveUp && req is .Unlock(_) {
+        w.broken_proto = true
+        ts.activity = .Between
+        w.set_t(tid, ts)
+        return true
+    }
+
+    if fault == .BadR2CancelNoPromote && saw_cancel && req == .Lock(.Write) {
+        let line = format_next(next_in)
+        let raw_out = solution.answer(mut ts.machine, line)
+        let .Some(op) = parse_out(raw_out) else {
+            w.broken_proto = true
+            ts.activity = .Between
+            w.set_t(tid, ts)
+            return true
+        }
+        if op is .Cas(0, old, _) {
+            let readers = old & 7
+            let wbit = old & 8
+            let qlen = (old >> 4) & 7
+            let bad_q: u32 = 0
+            let keep: u32 = 0
+            let me_code = tid.to_u32() + 1
+            for i in 0..qlen {
+                let nib = (old >> (7 + i * 4)) & 15
+                if (nib & 7) != me_code {
+                    bad_q = bad_q | (nib << (7 + keep * 4))
+                    keep += 1
+                }
+            }
+            let bad_new = readers | wbit | (keep << 4) | bad_q
+            if w.get_mem(0) == old {
+                w.set_mem(0, bad_new)
+                ts.machine = init_thread(tid).machine
+                ts.must_precede = 0
+                ts.activity = .Between
+                w.set_t(tid, ts)
+                w.check_r1()
+                w.check_r2()
+                return true
+            }
+        }
+        match op {
+            .Load(word) => {
+                ts.activity = .Running { req, next_in: .Val(w.get_mem(word)), saw_cancel, quiet_req, solo_read_ok }
+                w.set_t(tid, ts)
+            },
+            .Cas(word, old, nv) => {
+                let seen = w.get_mem(word)
+                if seen == old { w.set_mem(word, nv) }
+                ts.activity = .Running { req, next_in: .Val(seen), saw_cancel, quiet_req, solo_read_ok }
+                w.set_t(tid, ts)
+            },
+            .Add(word, d) => {
+                let seen = w.get_mem(word)
+                w.set_mem(word, add_u32(seen, d))
+                ts.activity = .Running { req, next_in: .Val(seen), saw_cancel, quiet_req, solo_read_ok }
+                w.set_t(tid, ts)
+            },
+            .Wake(word, n) => {
+                let count = w.exec_wake(word, n, wake_pick)
+                ts.activity = .Running { req, next_in: .Val(count), saw_cancel, quiet_req, solo_read_ok }
+                w.set_t(tid, ts)
+            },
+            .Done => {
+                if req is .Lock(mode) {
+                    ts.hold = .Some(mode)
+                    ts.must_precede = 0
+                    w.clear_precede(tid)
+                }
+                ts.activity = .Between
+                w.set_t(tid, ts)
+            },
+            .GaveUp => {
+                ts.must_precede = 0
+                ts.activity = .Between
+                w.set_t(tid, ts)
+            },
+            _ => {
+                ts.activity = .Running { req, next_in: .Val(0), saw_cancel, quiet_req, solo_read_ok }
+                w.set_t(tid, ts)
+            },
+        }
+        w.check_r1()
+        w.check_r2()
+        return true
+    }
+
+    let line = format_next(next_in)
+    let raw_out = solution.answer(mut ts.machine, line)
+    let .Some(op) = parse_out(raw_out) else {
+        w.broken_proto = true
+        ts.activity = .Between
+        w.set_t(tid, ts)
+        return true
+    }
+
+    if fault == .BadR3 && req == .Lock(.Read) && op is .Load(0) && w.m0 != 0 {
+        let qlen = (w.m0 >> 4) & 7
+        let writer = (w.m0 >> 3) & 1
+        if qlen > 0 && writer == 0 {
+            ts.hold = .Some(.Read)
+            ts.activity = .Between
+            if ts.must_precede != 0 { w.broken_r3 = true }
+            ts.must_precede = 0
+            w.set_t(tid, ts)
+            w.clear_precede(tid)
+            w.check_r1()
+            w.check_r2()
+            return true
+        }
+    }
+
+    match op {
+        .Load(word) => {
+            let v = w.get_mem(word)
+            ts.activity = .Running { req, next_in: .Val(v), saw_cancel, quiet_req, solo_read_ok }
+            w.set_t(tid, ts)
+        },
+        .Store(word, val) => {
+            w.set_mem(word, val)
+            ts.activity = .Running { req, next_in: .Val(0), saw_cancel, quiet_req, solo_read_ok }
+            w.set_t(tid, ts)
+        },
+        .Cas(word, old, nv) => {
+            let seen = w.get_mem(word)
+            if seen == old {
+                w.set_mem(word, nv)
+            }
+            ts.activity = .Running { req, next_in: .Val(seen), saw_cancel, quiet_req, solo_read_ok }
+            w.set_t(tid, ts)
+        },
+        .Add(word, d) => {
+            let seen = w.get_mem(word)
+            w.set_mem(word, add_u32(seen, d))
+            ts.activity = .Running { req, next_in: .Val(seen), saw_cancel, quiet_req, solo_read_ok }
+            w.set_t(tid, ts)
+        },
+        .Wait(word, expected) => {
+            if saw_cancel { w.broken_proto = true }
+            if quiet_req { w.broken_r6 = true }
+            if solo_read_ok { w.broken_r4 = true }
+            let cur = w.get_mem(word)
+            if cur != expected {
+                ts.activity = .Running { req, next_in: .Stale, saw_cancel, quiet_req, solo_read_ok }
+            } else {
+                ts.activity = .Asleep { req, word, val: expected, quiet_req, solo_read_ok }
+            }
+            w.set_t(tid, ts)
+        },
+        .Wake(word, n) => {
+            if quiet_req { w.broken_r6 = true }
+            let count = if fault == .BadR2 { 0 } else { w.exec_wake(word, n, wake_pick) }
+            ts.activity = .Running { req, next_in: .Val(count), saw_cancel, quiet_req, solo_read_ok }
+            w.set_t(tid, ts)
+        },
+        .Done => {
+            match req {
+                .Lock(mode) => {
+                    ts.hold = .Some(mode)
+                    if ts.must_precede != 0 { w.broken_r3 = true }
+                    ts.must_precede = 0
+                    ts.activity = .Between
+                    w.set_t(tid, ts)
+                    w.clear_precede(tid)
+                },
+                .Unlock(_) => {
+                    ts.activity = .Between
+                    w.set_t(tid, ts)
+                },
+            }
+        },
+        .GaveUp => {
+            if !saw_cancel || req is .Unlock(_) {
+                w.broken_proto = true
+            }
+            ts.must_precede = 0
+            ts.activity = .Between
+            w.set_t(tid, ts)
+        },
+    }
+    w.check_r1()
+    w.check_r2()
+    true
+}
+
+fn World.spurious_wake(mut w: World, tid: u8) -> bool {
+    let ts = w.get_t(tid)
+    let .Asleep { req, quiet_req, solo_read_ok, .. } = ts.activity else { return false }
+    ts.activity = .Running {
+        req,
+        next_in: .Woke,
+        saw_cancel: false,
+        quiet_req,
+        solo_read_ok,
+    }
+    w.set_t(tid, ts)
+    true
+}
+
+fn World.cancel_wait(mut w: World, tid: u8) -> bool {
+    let ts = w.get_t(tid)
+    let .Asleep { req, quiet_req, solo_read_ok, .. } = ts.activity else { return false }
+    ts.activity = .Running {
+        req,
+        next_in: .Cancel,
+        saw_cancel: true,
+        quiet_req,
+        solo_read_ok,
+    }
+    w.set_t(tid, ts)
+    w.clear_precede(tid)
+    true
+}
+
+fn World.run_until_between(mut w: World, tid: u8) -> bool {
+    for _ in 0..60 {
+        match w.get_t(tid).activity {
+            .Running { .. } => {
+                if !w.step_thread(tid, .None, 0) { return false }
+            },
+            .Between => { return true },
+            .Asleep { .. } => { return true },
+        }
+    }
+    false
+}
+
+fn check_solo_r5(w: World, tid: u8, fault: Fault) -> bool {
+    if w.get_t(tid).activity is .Running { .. } {} else { return true }
+    let sim = w
+    for _ in 0..60 {
+        if !sim.step_thread(tid, fault, 0) {
+            return true
+        }
+        match sim.get_t(tid).activity {
+            .Running { .. } => {},
+            .Asleep { .. } => { return true },
+            .Between => { return true },
+        }
+    }
+    false
+}
+
+fn check_all_r5(w: World, fault: Fault) -> bool {
+    for t in 0..w.nthreads {
+        if !check_solo_r5(w, t, fault) { return false }
+    }
+    true
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Act {
+    LockRead(u8),
+    LockWrite(u8),
+    Unlock(u8),
+    Step(u8),
+    Spurious(u8),
+    Cancel(u8),
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum InitMode {
+    Fresh,
+    FourWriterQueue,
+    FourReaderQueue,
+    FiveWriterQueue,
+    SixWriterQueue,
+}
+
+@derive(Copy)
+pub struct LockModel {
+    nthreads: u8,
+    reqs: u8,
+    allow_spurious: bool,
+    allow_cancel: bool,
+    fault: Fault,
+    check_r5: bool,
+    init_mode: InitMode,
+}
+
+fn apply_act(m: LockModel, w: World, act: Act) -> Option<World> {
+    let next = w
+    let ok = match act {
+        .LockRead(t) => next.start_req(t, .Lock(.Read)),
+        .LockWrite(t) => next.start_req(t, .Lock(.Write)),
+        .Unlock(t) => next.start_req(t, .Unlock(.Read)),
+        .Step(t) => next.step_thread(t, m.fault, 0),
+        .Spurious(t) => if m.allow_spurious { next.spurious_wake(t) } else { false },
+        .Cancel(t) => if m.allow_cancel { next.cancel_wait(t) } else { false },
+    }
+    if !ok { return .None }
+    if m.check_r5 && !check_all_r5(next, m.fault) {
+        next.broken_r5 = true
+    }
+    .Some(next)
+}
+
+impl verify.Named<Act> for LockModel {
+    fn action_name(_m: Self, act: Act) -> str {
+        match act {
+            .LockRead(t) => "T${t.to_u32() + 1} lock_read",
+            .LockWrite(t) => "T${t.to_u32() + 1} lock_write",
+            .Unlock(t) => "T${t.to_u32() + 1} unlock",
+            .Step(t) => "T${t.to_u32() + 1} step",
+            .Spurious(t) => "T${t.to_u32() + 1} spurious",
+            .Cancel(t) => "T${t.to_u32() + 1} cancel",
+        }
+    }
+}
+
+impl verify.Model<World, Act> for LockModel {
+    fn init(m: Self, mut out: Vec<World>) {
+        let w = init_world(m.nthreads, m.reqs + 6)
+        match m.init_mode {
+            .Fresh => {
+                w.reqs_left = m.reqs
+            },
+            .FourWriterQueue => {
+                let _ = w.start_req(0, .Lock(.Write))
+                let _ = w.run_until_between(0)
+                let _ = w.start_req(1, .Lock(.Read))
+                let _ = w.run_until_between(1)
+                let _ = w.start_req(2, .Lock(.Read))
+                let _ = w.run_until_between(2)
+                let _ = w.start_req(3, .Lock(.Write))
+                let _ = w.run_until_between(3)
+                w.reqs_left = 0
+            },
+            .FourReaderQueue => {
+                let _ = w.start_req(0, .Lock(.Read))
+                let _ = w.run_until_between(0)
+                let _ = w.start_req(1, .Lock(.Write))
+                let _ = w.run_until_between(1)
+                let _ = w.start_req(2, .Lock(.Read))
+                let _ = w.run_until_between(2)
+                let _ = w.start_req(3, .Lock(.Read))
+                let _ = w.run_until_between(3)
+                w.reqs_left = 0
+            },
+            .FiveWriterQueue => {
+                let _ = w.start_req(0, .Lock(.Write))
+                let _ = w.run_until_between(0)
+                let _ = w.start_req(1, .Lock(.Read))
+                let _ = w.run_until_between(1)
+                let _ = w.start_req(2, .Lock(.Read))
+                let _ = w.run_until_between(2)
+                let _ = w.start_req(3, .Lock(.Read))
+                let _ = w.run_until_between(3)
+                let _ = w.start_req(4, .Lock(.Write))
+                let _ = w.run_until_between(4)
+                w.reqs_left = 0
+            },
+            .SixWriterQueue => {
+                let _ = w.start_req(0, .Lock(.Write))
+                let _ = w.run_until_between(0)
+                for t in 1..6 {
+                    let _ = w.start_req(t.to_u8(), .Lock(.Read))
+                    let _ = w.run_until_between(t.to_u8())
+                }
+                w.reqs_left = 0
+            },
+        }
+        out.push(w)
+    }
+
+    fn actions(m: Self, w: World, mut out: Vec<Act>) {
+        for t in 0..m.nthreads {
+            let ts = w.get_t(t)
+            match ts.activity {
+                .Between => {
+                    if ts.hold is .Some(_) {
+                        out.push(.Unlock(t))
+                    } else if w.reqs_left > 0 {
+                        out.push(.LockRead(t))
+                        out.push(.LockWrite(t))
+                    }
+                },
+                .Running { .. } => {
+                    out.push(.Step(t))
+                },
+                .Asleep { .. } => {
+                    if m.allow_spurious { out.push(.Spurious(t)) }
+                    if m.allow_cancel { out.push(.Cancel(t)) }
+                },
+            }
+        }
+    }
+
+    fn step(m: Self, w: World, act: Act) -> Option<World> {
+        apply_act(m, w, act)
+    }
+
+    fn check(_m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        if w.broken_r1 {
+            broken.push(verify.FailureId.invariant("R1", .Custom("exclusion violated")))
+        }
+        if w.broken_r2 {
+            broken.push(verify.FailureId.invariant("R2", .Custom("thread sleeps without conflicting holder")))
+        }
+        if w.broken_r3 {
+            broken.push(verify.FailureId.invariant("R3", .Custom("barge ahead of sleeping conflicting waiter")))
+        }
+        if w.broken_r4 {
+            broken.push(verify.FailureId.invariant("R4", .Custom("reader waited with no writer active or locking")))
+        }
+        if w.broken_r5 {
+            broken.push(verify.FailureId.invariant("R5", .Custom("exceeded 60 steps without finishing or sleeping")))
+        }
+        if w.broken_r6 {
+            broken.push(verify.FailureId.invariant("R6", .Custom("used wait or wake while lock was free and quiet")))
+        }
+        if w.broken_proto {
+            broken.push(verify.FailureId.invariant("Proto", .Custom("protocol rule violated")))
+        }
+    }
+}
+
+fn explore_model(m: LockModel, name: str) -> verify.Proof<Act> {
+    verify.spec<LockModel, World, Act>(m).try_explore(.{ name: name.clone(), deadlock: false }).verdict
+}
+
+test "model 2 threads 3 reqs with cancel and spurious wakes" {
+    let m = LockModel { nthreads: 2, reqs: 3, allow_spurious: true, allow_cancel: true, fault: .None, check_r5: true, init_mode: .Fresh }
+    explore_model(m, "rwlock_2t_3r").assert_proved()
+}
+
+test "model 2 threads 4 reqs with cancel and spurious wakes" {
+    let m = LockModel { nthreads: 2, reqs: 4, allow_spurious: true, allow_cancel: true, fault: .None, check_r5: true, init_mode: .Fresh }
+    explore_model(m, "rwlock_2t_4r").assert_proved()
+}
+
+test "model 3 threads 3 reqs with cancel and spurious wakes" {
+    let m = LockModel { nthreads: 3, reqs: 3, allow_spurious: true, allow_cancel: true, fault: .None, check_r5: true, init_mode: .Fresh }
+    explore_model(m, "rwlock_3t_3r").assert_proved()
+}
+
+test "model 4 threads 3 reqs with cancel and spurious wakes" {
+    let m = LockModel { nthreads: 4, reqs: 3, allow_spurious: true, allow_cancel: true, fault: .None, check_r5: true, init_mode: .Fresh }
+    explore_model(m, "rwlock_4t_3r_sp").assert_proved()
+}
+
+test "model 3 threads 4 reqs with cancel" {
+    let m = LockModel { nthreads: 3, reqs: 4, allow_spurious: false, allow_cancel: true, fault: .None, check_r5: true, init_mode: .Fresh }
+    explore_model(m, "rwlock_3t_4r").assert_proved()
+}
+
+test "model 4 threads writer queue drain with cancel and spurious" {
+    let m = LockModel { nthreads: 4, reqs: 0, allow_spurious: true, allow_cancel: true, fault: .None, check_r5: true, init_mode: .FourWriterQueue }
+    explore_model(m, "rwlock_4t_wq").assert_proved()
+}
+
+test "model 4 threads reader queue drain with cancel and spurious" {
+    let m = LockModel { nthreads: 4, reqs: 0, allow_spurious: true, allow_cancel: true, fault: .None, check_r5: true, init_mode: .FourReaderQueue }
+    explore_model(m, "rwlock_4t_rq").assert_proved()
+}
+
+test "model 5 threads writer queue drain" {
+    let m = LockModel { nthreads: 5, reqs: 0, allow_spurious: false, allow_cancel: false, fault: .None, check_r5: true, init_mode: .FiveWriterQueue }
+    explore_model(m, "rwlock_5t_wq").assert_proved()
+}
+
+test "model 6 threads full writer queue drain" {
+    let m = LockModel { nthreads: 6, reqs: 0, allow_spurious: false, allow_cancel: false, fault: .None, check_r5: true, init_mode: .SixWriterQueue }
+    explore_model(m, "rwlock_6t_wq").assert_proved()
+}
+
+test "6 threads full queue wake all 5 readers and cancel scenarios" {
+    let w = init_world(6, 20)
+    assert w.start_req(0, .Lock(.Write))
+    assert w.run_until_between(0)
+    assert w.get_t(0).hold == .Some(.Write)
+    for t in 1..6 {
+        assert w.start_req(t.to_u8(), .Lock(.Read))
+        assert w.run_until_between(t.to_u8())
+        assert w.get_t(t.to_u8()).activity is .Asleep { .. }
+    }
+    assert w.start_req(0, .Unlock(.Write))
+    assert w.run_until_between(0)
+    for t in 1..6 {
+        assert w.run_until_between(t.to_u8())
+        assert w.get_t(t.to_u8()).hold == .Some(.Read)
+    }
+    for t in 1..6 {
+        assert w.start_req(t.to_u8(), .Unlock(.Read))
+        assert w.run_until_between(t.to_u8())
+    }
+    assert w.m0 == 0
+    assert !w.broken_r1 && !w.broken_r2 && !w.broken_r3 && !w.broken_r4 && !w.broken_r5 && !w.broken_r6 && !w.broken_proto
+
+    let w2 = init_world(6, 20)
+    assert w2.start_req(0, .Lock(.Read))
+    assert w2.run_until_between(0)
+    assert w2.start_req(1, .Lock(.Write))
+    assert w2.run_until_between(1)
+    for t in 2..6 {
+        assert w2.start_req(t.to_u8(), .Lock(.Read))
+        assert w2.run_until_between(t.to_u8())
+        assert w2.get_t(t.to_u8()).activity is .Asleep { .. }
+    }
+    assert w2.cancel_wait(1)
+    assert w2.run_until_between(1)
+    assert w2.get_t(1).hold is .None
+    for t in 2..6 {
+        assert w2.run_until_between(t.to_u8())
+        assert w2.get_t(t.to_u8()).hold == .Some(.Read)
+    }
+    for t in 0..6 {
+        if t == 1 { continue }
+        assert w2.start_req(t.to_u8(), .Unlock(.Read))
+        assert w2.run_until_between(t.to_u8())
+    }
+    assert w2.m0 == 0
+    assert !w2.broken_r1 && !w2.broken_r2 && !w2.broken_r3 && !w2.broken_r4 && !w2.broken_r5 && !w2.broken_r6 && !w2.broken_proto
+}
+
+test "6 threads cancel after handoff returns done" {
+    let w = init_world(2, 10)
+    assert w.start_req(0, .Lock(.Write))
+    assert w.run_until_between(0)
+    assert w.start_req(1, .Lock(.Write))
+    assert w.run_until_between(1)
+    assert w.get_t(1).activity is .Asleep { .. }
+    assert w.start_req(0, .Unlock(.Write))
+    assert w.step_thread(0, .None, 0)
+    assert w.step_thread(0, .None, 0)
+    assert w.cancel_wait(1)
+    assert w.run_until_between(1)
+    assert w.get_t(1).hold == .Some(.Write)
+    assert w.run_until_between(0)
+    assert w.start_req(1, .Unlock(.Write))
+    assert w.run_until_between(1)
+    assert w.m0 == 0
+    assert !w.broken_r1 && !w.broken_r2 && !w.broken_r3 && !w.broken_r4 && !w.broken_r5 && !w.broken_r6 && !w.broken_proto
+}
+
+test "6 threads delayed wake does not lose new wake" {
+    let w = init_world(3, 10)
+    assert w.start_req(0, .Lock(.Write))
+    assert w.run_until_between(0)
+    assert w.start_req(1, .Lock(.Write))
+    assert w.run_until_between(1)
+    assert w.start_req(0, .Unlock(.Write))
+    assert w.step_thread(0, .None, 0)
+    assert w.step_thread(0, .None, 0)
+    assert w.cancel_wait(1)
+    assert w.run_until_between(1)
+    assert w.get_t(1).hold == .Some(.Write)
+    assert w.start_req(2, .Lock(.Write))
+    assert w.run_until_between(2)
+    assert w.start_req(1, .Unlock(.Write))
+    assert w.run_until_between(1)
+    assert w.run_until_between(2)
+    assert w.get_t(2).hold == .Some(.Write)
+    assert w.start_req(2, .Unlock(.Write))
+    assert w.run_until_between(2)
+    assert w.start_req(1, .Lock(.Write))
+    assert w.run_until_between(1)
+    assert w.run_until_between(0)
+    assert w.start_req(1, .Unlock(.Write))
+    assert w.run_until_between(1)
+    assert w.m0 == 0
+    assert !w.broken_r1 && !w.broken_r2 && !w.broken_r3 && !w.broken_r4 && !w.broken_r5 && !w.broken_r6 && !w.broken_proto
+}
+
+test "mutation checks catch every rule" {
+    let base = LockModel { nthreads: 2, reqs: 2, allow_spurious: false, allow_cancel: true, fault: .None, check_r5: true, init_mode: .Fresh }
+    let m1 = base
+    m1.fault = .BadR1
+    let m2 = base
+    m2.fault = .BadR2
+    let m2c = LockModel { nthreads: 3, reqs: 3, allow_spurious: false, allow_cancel: true, fault: .BadR2CancelNoPromote, check_r5: false, init_mode: .Fresh }
+    let m3 = LockModel { nthreads: 3, reqs: 3, allow_spurious: false, allow_cancel: false, fault: .BadR3, check_r5: false, init_mode: .Fresh }
+    let m4 = base
+    m4.fault = .BadR4
+    let m5 = LockModel { nthreads: 1, reqs: 1, allow_spurious: false, allow_cancel: false, fault: .BadR5, check_r5: true, init_mode: .Fresh }
+    let m6 = LockModel { nthreads: 1, reqs: 1, allow_spurious: false, allow_cancel: false, fault: .BadR6, check_r5: false, init_mode: .Fresh }
+    let mp = base
+    mp.fault = .BadProtoCancel
+    let mg = base
+    mg.fault = .BadProtoGaveUp
+    verify.assert_all_break([
+        verify.breaks("R1 exclusion", explore_model(m1, "mut_r1"), op: .Some("R1")),
+        verify.breaks("R2 lost wake", explore_model(m2, "mut_r2"), op: .Some("R2")),
+        verify.breaks("R2 cancel no promote", explore_model(m2c, "mut_r2_cancel"), op: .Some("R2")),
+        verify.breaks("R3 reader barge", explore_model(m3, "mut_r3"), op: .Some("R3")),
+        verify.breaks("R4 reader wait", explore_model(m4, "mut_r4"), op: .Some("R4")),
+        verify.breaks("R5 spin", explore_model(m5, "mut_r5"), op: .Some("R5")),
+        verify.breaks("R6 wake when free", explore_model(m6, "mut_r6"), op: .Some("R6")),
+        verify.breaks("Proto wait after cancel", explore_model(mp, "mut_proto_c"), op: .Some("Proto")),
+        verify.breaks("Proto gave_up on unlock", explore_model(mg, "mut_proto_g"), op: .Some("Proto")),
+    ])
+}
+
+fn run_random_trial(mut t: std.Tape, nthreads: u8, ops: u64, mem_init: u32, heavy_cancel: bool) -> bool {
+    let w = init_world_mem(nthreads, 255, mem_init)
+    for _ in 0..ops {
+        let tid = t.pick(nthreads.to_u64()).to_u8()
+        let ts = w.get_t(tid)
+        match ts.activity {
+            .Between => {
+                if ts.hold is .Some(hm) {
+                    let _ = w.start_req(tid, .Unlock(hm))
+                } else {
+                    let mode: solution.Mode = if t.bool() { .Read } else { .Write }
+                    w.reqs_left = 255
+                    let _ = w.start_req(tid, .Lock(mode))
+                }
+            },
+            .Running { .. } => {
+                let _ = w.step_thread(tid, .None, 0)
+            },
+            .Asleep { .. } => {
+                let do_cancel = if heavy_cancel { t.pick(4) < 3 } else { t.bool() }
+                if do_cancel {
+                    let _ = w.cancel_wait(tid)
+                } else {
+                    let _ = w.spurious_wake(tid)
+                }
+            },
+        }
+        if w.broken_r1 || w.broken_r2 || w.broken_r3 || w.broken_r4 || w.broken_r5 || w.broken_r6 || w.broken_proto {
+            return false
+        }
+        if !check_solo_r5(w, tid, .None) {
+            return false
+        }
+    }
+    for _ in 0..400 {
+        let progressed = false
+        for tid in 0..nthreads {
+            let ts = w.get_t(tid)
+            match ts.activity {
+                .Running { .. } => {
+                    let _ = w.step_thread(tid, .None, 0)
+                    progressed = true
+                },
+                .Between => {
+                    if ts.hold is .Some(hm) {
+                        let _ = w.start_req(tid, .Unlock(hm))
+                        progressed = true
+                    }
+                },
+                .Asleep { .. } => {},
+            }
+        }
+        if !progressed { break }
+        if w.broken_r1 || w.broken_r2 || w.broken_r3 || w.broken_r4 || w.broken_r5 || w.broken_r6 || w.broken_proto {
+            return false
+        }
+    }
+    for tid in 0..nthreads {
+        if w.get_t(tid).activity is .Asleep { .. } { return false }
+        if w.get_t(tid).hold is .Some(_) { return false }
+    }
+    w.m0 == 0
+}
+
+test "random 6 threads adversarial 3000 trials" {
+    verify.property(seed: 101, trials: 3000) { mut t =>
+        let nthreads = (2 + t.pick(5)).to_u8()
+        let ops = 30 + t.pick(150)
+        run_random_trial(mut t, nthreads, ops, 0, false)
+    }
+}
+
+test "random 6 threads heavy cancel and spurious 2000 trials" {
+    verify.property(seed: 303, trials: 2000) { mut t =>
+        let ops = 40 + t.pick(160)
+        run_random_trial(mut t, 6, ops, 0, true)
+    }
+}
+
+test "random 6 threads near u32 wrap 2000 trials" {
+    verify.property(seed: 202, trials: 2000) { mut t =>
+        run_random_trial(mut t, 6, 150, 4294967294, false)
+    }
+}

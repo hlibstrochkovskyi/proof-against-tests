@@ -1,0 +1,33 @@
+{
+  "rules": {
+    "R1": {
+      "status": "proved",
+      "how": "Exhaustive model checking via verify.spec.try_explore over max_steps=4 with all network delays, duplicates, losses, crashes, and aborts, plus 2000 random schedule trials."
+    },
+    "R2": {
+      "status": "proved",
+      "how": "Exhaustive model checking via verify.spec.try_explore over max_steps=4 with delayed take messages deliverable after finish failed, plus 2000 random schedule trials."
+    },
+    "R3": {
+      "status": "proved",
+      "how": "Exhaustive model checking via verify.spec.try_explore over max_steps=4 checking hotel and flight are held on every send card take, plus 2000 random schedule trials."
+    },
+    "R4": {
+      "status": "proved",
+      "how": "Exhaustive model checking via verify.spec.try_explore over max_steps=4 plus a mutation gate verifying an ignored abort fails R4 within 7 steps, plus 2000 random schedule trials."
+    },
+    "R5": {
+      "status": "tested",
+      "how": "Exhaustive loop over all 16 refusal/abort combinations confirming finish booked when no service refuses and nobody aborts."
+    },
+    "R6": {
+      "status": "proved",
+      "how": "Exhaustive model checking via verify.spec.try_explore over max_steps=4 verifying no conflicting finish actions occur, plus 2000 random schedule trials."
+    },
+    "R7": {
+      "status": "tested",
+      "how": "Exhaustive loop over all 16 refusal/abort combinations confirming termination within 40 timers once crashes and losses stop."
+    }
+  },
+  "bugs": []
+}

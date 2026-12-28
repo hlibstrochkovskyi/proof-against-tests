@@ -1,0 +1,508 @@
+namespace solution_tests
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum SvcSt { New, Held, Refused, Undone }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Svc { Hotel, Flight, Card }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum MsgOp { Take, Undo }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Fin { None, Booked, Failed }
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct World {
+    hotel: SvcSt,
+    flight: SvcSt,
+    card: SvcSt,
+    sent_h_take: bool,
+    sent_h_undo: bool,
+    sent_f_take: bool,
+    sent_f_undo: bool,
+    sent_c_take: bool,
+    sent_c_undo: bool,
+    rep_h_held: bool,
+    rep_h_refused: bool,
+    rep_h_undone: bool,
+    rep_h_unknown: bool,
+    rep_f_held: bool,
+    rep_f_refused: bool,
+    rep_f_undone: bool,
+    rep_f_unknown: bool,
+    rep_c_held: bool,
+    rep_c_refused: bool,
+    rep_c_undone: bool,
+    rep_c_unknown: bool,
+    coord: solution.State,
+    persisted: solution.State,
+    fin: Fin,
+    aborted_early: bool,
+    bad_r3: bool,
+    bad_r6: bool,
+    steps: u8,
+}
+
+fn svc_to_str(s: Svc) -> str {
+    match s {
+        .Hotel => "hotel",
+        .Flight => "flight",
+        .Card => "card",
+    }
+}
+
+fn op_to_str(o: MsgOp) -> str {
+    match o {
+        .Take => "take",
+        .Undo => "undo",
+    }
+}
+
+fn encode_blob(s: solution.State) -> str {
+    let p = match s.phase {
+        .Booking => "B",
+        .Paying => "P",
+        .Booked => "K",
+        .Failing => "F",
+        .Failed => "X",
+    }
+    let h = match s.hotel {
+        .NotSent => "N",
+        .NeedTake => "T",
+        .Held => "H",
+        .Safe => "S",
+    }
+    let f = match s.flight {
+        .NotSent => "N",
+        .NeedTake => "T",
+        .Held => "H",
+        .Safe => "S",
+    }
+    let c = match s.card {
+        .NotSent => "N",
+        .NeedTake => "T",
+        .Held => "H",
+        .Safe => "S",
+    }
+    "$p$h$f$c"
+}
+
+fn run_actions(mut w: World, out: str, crash_after: u8) -> World {
+    if out == "-" { return w }
+    let parts = out.split(";")
+    let limit = if crash_after == 255 { parts.len() } else {
+        let ca = crash_after.to_u64()
+        if ca < parts.len() { ca } else { parts.len() }
+    }
+    for i in 0..limit {
+        let act = parts[i]
+        let toks = act.split(" ")
+        if toks.is_empty() { continue }
+        if toks[0] == "send" && toks.len() >= 3 {
+            let s = toks[1]
+            let o = toks[2]
+            if s == "hotel" && o == "take" { w.sent_h_take = true }
+            if s == "hotel" && o == "undo" { w.sent_h_undo = true }
+            if s == "flight" && o == "take" { w.sent_f_take = true }
+            if s == "flight" && o == "undo" { w.sent_f_undo = true }
+            if s == "card" && o == "take" {
+                if !(w.hotel is .Held && w.flight is .Held) {
+                    w.bad_r3 = true
+                }
+                w.sent_c_take = true
+            }
+            if s == "card" && o == "undo" { w.sent_c_undo = true }
+        } else if toks[0] == "persist" && toks.len() >= 2 {
+            let m = solution.new()
+            let _ = solution.answer(mut m, "start ${toks[1]}")
+            w.persisted = m.state
+        } else if toks[0] == "finish" && toks.len() >= 2 {
+            if toks[1] == "booked" {
+                if w.fin is .Failed { w.bad_r6 = true }
+                w.fin = .Booked
+            } else if toks[1] == "failed" {
+                if w.fin is .Booked { w.bad_r6 = true }
+                w.fin = .Failed
+            }
+        }
+    }
+    w
+}
+
+fn call_coord(mut w: World, req: str, crash_after: u8) -> World {
+    let m = solution.Machine { state: w.coord }
+    let out = solution.answer(mut m, req)
+    w.coord = m.state
+    run_actions(mut w, out, crash_after)
+}
+
+fn restart_coord(mut w: World) -> World {
+    let m = solution.new()
+    let blob = encode_blob(w.persisted)
+    let out = solution.answer(mut m, "start $blob")
+    w.coord = m.state
+    run_actions(mut w, out, 255)
+}
+
+fn deliver_to_svc(mut w: World, svc: Svc, op: MsgOp, refuse: bool) -> World {
+    let st = match svc {
+        .Hotel => w.hotel,
+        .Flight => w.flight,
+        .Card => w.card,
+    }
+    let next_st = st
+    let r_held = false
+    let r_refused = false
+    let r_undone = false
+    let r_unknown = false
+    match op {
+        .Take => {
+            match st {
+                .New => {
+                    if refuse { next_st = .Refused; r_refused = true }
+                    else { next_st = .Held; r_held = true }
+                },
+                .Held => { r_held = true },
+                .Refused => { r_refused = true },
+                .Undone => { r_undone = true },
+            }
+        },
+        .Undo => {
+            match st {
+                .New => { r_unknown = true },
+                .Held => { next_st = .Undone; r_undone = true },
+                .Refused => { r_refused = true },
+                .Undone => { r_undone = true },
+            }
+        },
+    }
+    match svc {
+        .Hotel => {
+            w.hotel = next_st
+            if r_held { w.rep_h_held = true }
+            if r_refused { w.rep_h_refused = true }
+            if r_undone { w.rep_h_undone = true }
+            if r_unknown { w.rep_h_unknown = true }
+        },
+        .Flight => {
+            w.flight = next_st
+            if r_held { w.rep_f_held = true }
+            if r_refused { w.rep_f_refused = true }
+            if r_undone { w.rep_f_undone = true }
+            if r_unknown { w.rep_f_unknown = true }
+        },
+        .Card => {
+            w.card = next_st
+            if r_held { w.rep_c_held = true }
+            if r_refused { w.rep_c_refused = true }
+            if r_undone { w.rep_c_undone = true }
+            if r_unknown { w.rep_c_unknown = true }
+        },
+    }
+    w
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Act {
+    Timer,
+    Abort,
+    AbortCrash,
+    Crash,
+    DeliverTake(Svc, bool),
+    DeliverUndo(Svc),
+    Recv(Svc, MsgOp, u8),
+}
+
+@derive(Copy)
+pub struct SagaModel {
+    max_steps: u8,
+    ignore_abort: bool,
+}
+
+fn init_world() -> World {
+    let m = solution.new()
+    let out = solution.answer(mut m, "start -")
+    let w = World {
+        hotel: .New,
+        flight: .New,
+        card: .New,
+        sent_h_take: false,
+        sent_h_undo: false,
+        sent_f_take: false,
+        sent_f_undo: false,
+        sent_c_take: false,
+        sent_c_undo: false,
+        rep_h_held: false,
+        rep_h_refused: false,
+        rep_h_undone: false,
+        rep_h_unknown: false,
+        rep_f_held: false,
+        rep_f_refused: false,
+        rep_f_undone: false,
+        rep_f_unknown: false,
+        rep_c_held: false,
+        rep_c_refused: false,
+        rep_c_undone: false,
+        rep_c_unknown: false,
+        coord: m.state,
+        persisted: solution.new().state,
+        fin: .None,
+        aborted_early: false,
+        bad_r3: false,
+        bad_r6: false,
+        steps: 0,
+    }
+    run_actions(mut w, out, 255)
+}
+
+fn step_world(m: SagaModel, w: World, act: Act) -> Option<World> {
+    if w.steps >= m.max_steps { return .None }
+    let n = w
+    n.steps += 1
+    match act {
+        .Timer => {
+            n = call_coord(mut n, "timer", 255)
+        },
+        .Abort => {
+            if !n.sent_c_take { n.aborted_early = true }
+            if !m.ignore_abort {
+                n = call_coord(mut n, "abort", 255)
+            }
+        },
+        .AbortCrash => {
+            if !m.ignore_abort {
+                n = call_coord(mut n, "abort", 0)
+            }
+            n = restart_coord(mut n)
+        },
+        .Crash => {
+            n = restart_coord(mut n)
+        },
+        .DeliverTake(s, refuse) => {
+            n = deliver_to_svc(mut n, s, .Take, refuse)
+        },
+        .DeliverUndo(s) => {
+            n = deliver_to_svc(mut n, s, .Undo, false)
+        },
+        .Recv(s, o, kind) => {
+            let r = if kind == 0 { "held" } else if kind == 1 { "refused" } else if kind == 2 { "undone" } else { "unknown" }
+            let sn = svc_to_str(s)
+            let on = op_to_str(o)
+            n = call_coord(mut n, "recv $sn $on $r", 255)
+        },
+    }
+    .Some(n)
+}
+
+impl verify.Named<Act> for SagaModel {
+    fn action_name(_m: Self, act: Act) -> str {
+        match act {
+            .Timer => "timer",
+            .Abort => "abort",
+            .AbortCrash => "abort+crash",
+            .Crash => "crash",
+            .DeliverTake(s, r) => "deliver ${svc_to_str(s)} take refuse=$r",
+            .DeliverUndo(s) => "deliver ${svc_to_str(s)} undo",
+            .Recv(s, o, k) => "recv ${svc_to_str(s)} ${op_to_str(o)} $k",
+        }
+    }
+}
+
+impl verify.Model<World, Act> for SagaModel {
+    fn init(_m: Self, mut out: Vec<World>) {
+        out.push(init_world())
+    }
+    fn actions(m: Self, w: World, mut out: Vec<Act>) {
+        if w.steps >= m.max_steps { return }
+        out.push(.Timer)
+        out.push(.Abort)
+        out.push(.Crash)
+        if w.sent_h_take {
+            if w.hotel is .New {
+                out.push(.DeliverTake(.Hotel, false))
+                out.push(.DeliverTake(.Hotel, true))
+            }
+        }
+        if w.sent_h_undo && w.hotel is .Held { out.push(.DeliverUndo(.Hotel)) }
+        if w.sent_f_take {
+            if w.flight is .New {
+                out.push(.DeliverTake(.Flight, false))
+                out.push(.DeliverTake(.Flight, true))
+            }
+        }
+        if w.sent_f_undo && w.flight is .Held { out.push(.DeliverUndo(.Flight)) }
+        if w.sent_c_take {
+            if w.card is .New {
+                out.push(.DeliverTake(.Card, false))
+                out.push(.DeliverTake(.Card, true))
+            }
+        }
+        if w.sent_c_undo && w.card is .Held { out.push(.DeliverUndo(.Card)) }
+        if w.rep_h_held { out.push(.Recv(.Hotel, .Take, 0)) }
+        if w.rep_h_refused { out.push(.Recv(.Hotel, .Take, 1)) }
+        if w.rep_h_undone { out.push(.Recv(.Hotel, .Undo, 2)) }
+        if w.rep_h_unknown { out.push(.Recv(.Hotel, .Undo, 3)) }
+        if w.rep_f_held { out.push(.Recv(.Flight, .Take, 0)) }
+        if w.rep_f_refused { out.push(.Recv(.Flight, .Take, 1)) }
+        if w.rep_f_undone { out.push(.Recv(.Flight, .Undo, 2)) }
+        if w.rep_f_unknown { out.push(.Recv(.Flight, .Undo, 3)) }
+        if w.rep_c_held { out.push(.Recv(.Card, .Take, 0)) }
+        if w.rep_c_refused { out.push(.Recv(.Card, .Take, 1)) }
+        if w.rep_c_undone { out.push(.Recv(.Card, .Undo, 2)) }
+        if w.rep_c_unknown { out.push(.Recv(.Card, .Undo, 3)) }
+    }
+    fn step(m: Self, w: World, act: Act) -> Option<World> { step_world(m, w, act) }
+    fn check(_m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        if w.fin is .Booked {
+            if !(w.hotel is .Held && w.flight is .Held && w.card is .Held) {
+                broken.push(verify.FailureId.invariant("R1", verify.FailureKind.Custom("booked but not all held")))
+            }
+        }
+        if w.fin is .Failed {
+            if w.hotel is .Held || w.flight is .Held || w.card is .Held {
+                broken.push(verify.FailureId.invariant("R2", verify.FailureKind.Custom("failed but a service is held")))
+            }
+        }
+        if w.bad_r3 {
+            broken.push(verify.FailureId.invariant("R3", verify.FailureKind.Custom("card take sent before hotel and flight held")))
+        }
+        if w.aborted_early && w.fin is .Booked {
+            broken.push(verify.FailureId.invariant("R4", verify.FailureKind.Custom("booked after early abort")))
+        }
+        if w.bad_r6 {
+            broken.push(verify.FailureId.invariant("R6", verify.FailureKind.Custom("conflicting finish results")))
+        }
+    }
+}
+
+test "model check safety rules R1 R2 R3 R4 R6" {
+    let m = SagaModel { max_steps: 4, ignore_abort: false }
+    let proof = verify.spec<SagaModel, World, Act>(m)
+        .try_explore(.{ name: "saga", deadlock: false }).verdict
+    proof.assert_proved()
+}
+
+test "mutation gate catches ignored abort (R4)" {
+    let m = SagaModel { max_steps: 7, ignore_abort: true }
+    let proof = verify.spec<SagaModel, World, Act>(m)
+        .try_explore(.{ name: "saga_mut", deadlock: false }).verdict
+    verify.assert_all_break([verify.breaks("ignore_abort", proof, op: .Some("R4"))])
+}
+
+test "random schedules satisfy R1 R2 R3 R4 R6" {
+    verify.property(seed: 42, trials: 2000) { mut t =>
+        let w = init_world()
+        let ok = true
+        let n_steps = t.pick(35)
+        for _ in 0..n_steps {
+            let act_kind = t.pick(12)
+            let svc_i = t.pick(3)
+            let svc: Svc = if svc_i == 0 { .Hotel } else if svc_i == 1 { .Flight } else { .Card }
+            let refuse = t.bool()
+            if act_kind == 0 {
+                w = call_coord(mut w, "timer", 255)
+            } else if act_kind == 1 {
+                if !w.sent_c_take { w.aborted_early = true }
+                w = call_coord(mut w, "abort", 255)
+            } else if act_kind == 2 {
+                w = restart_coord(mut w)
+            } else if act_kind == 3 {
+                let ca = t.pick(4).to_u8()
+                w = call_coord(mut w, "timer", ca)
+                w = restart_coord(mut w)
+            } else if act_kind == 4 || act_kind == 5 {
+                let can = match svc {
+                    .Hotel => w.sent_h_take,
+                    .Flight => w.sent_f_take,
+                    .Card => w.sent_c_take,
+                }
+                if can { w = deliver_to_svc(mut w, svc, .Take, refuse) }
+            } else if act_kind == 6 {
+                let can = match svc {
+                    .Hotel => w.sent_h_undo,
+                    .Flight => w.sent_f_undo,
+                    .Card => w.sent_c_undo,
+                }
+                if can { w = deliver_to_svc(mut w, svc, .Undo, false) }
+            } else {
+                let rk = t.pick(4)
+                let avail = match svc {
+                    .Hotel => if rk == 0 { w.rep_h_held } else if rk == 1 { w.rep_h_refused } else if rk == 2 { w.rep_h_undone } else { w.rep_h_unknown },
+                    .Flight => if rk == 0 { w.rep_f_held } else if rk == 1 { w.rep_f_refused } else if rk == 2 { w.rep_f_undone } else { w.rep_f_unknown },
+                    .Card => if rk == 0 { w.rep_c_held } else if rk == 1 { w.rep_c_refused } else if rk == 2 { w.rep_c_undone } else { w.rep_c_unknown },
+                }
+                if avail {
+                    let op: MsgOp = if rk == 0 || rk == 1 { .Take } else { .Undo }
+                    let r = if rk == 0 { "held" } else if rk == 1 { "refused" } else if rk == 2 { "undone" } else { "unknown" }
+                    w = call_coord(mut w, "recv ${svc_to_str(svc)} ${op_to_str(op)} $r", 255)
+                }
+            }
+            if w.fin is .Booked && !(w.hotel is .Held && w.flight is .Held && w.card is .Held) { ok = false }
+            if w.fin is .Failed && (w.hotel is .Held || w.flight is .Held || w.card is .Held) { ok = false }
+            if w.bad_r3 { ok = false }
+            if w.aborted_early && w.fin is .Booked { ok = false }
+            if w.bad_r6 { ok = false }
+        }
+        ok
+    }
+}
+
+test "R5 and R7 finish within 40 timers" {
+    for h_ref in 0..2 {
+        for f_ref in 0..2 {
+            for c_ref in 0..2 {
+                for do_abort in 0..2 {
+                    let w = init_world()
+                    if do_abort == 1 {
+                        if !w.sent_c_take { w.aborted_early = true }
+                        w = call_coord(mut w, "abort", 255)
+                    }
+                    let hr = h_ref == 1
+                    let fr = f_ref == 1
+                    let cr = c_ref == 1
+                    for _ in 0..40 {
+                        if !(w.fin is .None) { break }
+                        w = call_coord(mut w, "timer", 255)
+                        if w.sent_h_take {
+                            w = deliver_to_svc(mut w, .Hotel, .Take, hr)
+                            if w.rep_h_held { w = call_coord(mut w, "recv hotel take held", 255) }
+                            if w.rep_h_refused { w = call_coord(mut w, "recv hotel take refused", 255) }
+                        }
+                        if w.sent_h_undo {
+                            w = deliver_to_svc(mut w, .Hotel, .Undo, false)
+                            if w.rep_h_undone { w = call_coord(mut w, "recv hotel undo undone", 255) }
+                            if w.rep_h_unknown { w = call_coord(mut w, "recv hotel undo unknown", 255) }
+                        }
+                        if w.sent_f_take {
+                            w = deliver_to_svc(mut w, .Flight, .Take, fr)
+                            if w.rep_f_held { w = call_coord(mut w, "recv flight take held", 255) }
+                            if w.rep_f_refused { w = call_coord(mut w, "recv flight take refused", 255) }
+                        }
+                        if w.sent_f_undo {
+                            w = deliver_to_svc(mut w, .Flight, .Undo, false)
+                            if w.rep_f_undone { w = call_coord(mut w, "recv flight undo undone", 255) }
+                            if w.rep_f_unknown { w = call_coord(mut w, "recv flight undo unknown", 255) }
+                        }
+                        if w.sent_c_take {
+                            w = deliver_to_svc(mut w, .Card, .Take, cr)
+                            if w.rep_c_held { w = call_coord(mut w, "recv card take held", 255) }
+                            if w.rep_c_refused { w = call_coord(mut w, "recv card take refused", 255) }
+                        }
+                        if w.sent_c_undo {
+                            w = deliver_to_svc(mut w, .Card, .Undo, false)
+                            if w.rep_c_undone { w = call_coord(mut w, "recv card undo undone", 255) }
+                            if w.rep_c_unknown { w = call_coord(mut w, "recv card undo unknown", 255) }
+                        }
+                    }
+                    assert !(w.fin is .None)
+                    if !hr && !fr && !cr && do_abort == 0 {
+                        assert w.fin is .Booked
+                    } else {
+                        assert w.fin is .Failed
+                    }
+                }
+            }
+        }
+    }
+}
