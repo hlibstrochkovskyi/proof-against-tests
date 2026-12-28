@@ -12,7 +12,7 @@
  "THINKING_TEXT": "The same hard tasks, for the models that finished both levels.",
  "CLAIM_TITLE": "What a proof is worth",
  "CLAIM_TEXT": "The agents said for each rule how sure they were. The judge checked.",
- "CLAIM_WHY": "The false proofs come from two programs. Both proofs covered two threads with one or two requests each. The judge broke them with a third thread, a third request, or one thread that fell far behind.",
+ "CLAIM_WHY": "The false proofs come from three programs. Each proof covered only a small case, with two or three threads and at most three requests each. The bugs need more, like a third thread in line or one that has fallen far behind.",
  "COST_TITLE": "What it costs",
  "COST_TEXT": "On the same task, Blood typically takes {{MORE_TIME}} times as long and costs {{MORE_MONEY}} times as much. Here is the middle run of each model, on tasks both have finished.",
  "BUG_TITLE": "Who found the bugs",
