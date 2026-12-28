@@ -290,8 +290,9 @@ function show(button) {
   const size = (name, value) => make("div", {}, make("dt", { textContent: name }), make("dd", { textContent: value }));
   const parts = [
     make("ul", { className: "rules" }, ...run.rules.toSorted((a, b) => a[2] - b[2]).map((r) => rule(run, r))),
-    make("dl", { className: "sizes" }, size("Time", `${run.minutes} min`), size("Price", run.cost), size("Program", `${run.program} lines`), size("Tests", `${run.tests} lines`), size("Tokens", run.tokens.toLocaleString("en")), ...(run.states ? [size("States", run.states.toLocaleString("en"))] : [])),
+    make("dl", { className: "sizes" }, size("Time", `${run.minutes} min`), size("Price", run.cost), size("Program", `${run.program} lines`), size("Tests", `${run.tests} lines`), ...(run.tokens ? [size("Tokens", run.tokens.toLocaleString("en"))] : []), ...(run.states ? [size("States", run.states.toLocaleString("en"))] : [])),
   ];
+  if (run.note) parts.push(make("p", { textContent: run.note }));
   if (run.bugs.length) parts.push(make("div", { className: "own" }, make("p", { textContent: run.bugs.length === 1 ? "The agent found one bug itself" : `The agent found ${run.bugs.length} bugs itself` }), ...run.bugs.map(([, way, what]) => make("p", { textContent: `${way}: ${what}` }))));
   const body = sheet.querySelector(".body");
   body.replaceChildren(...parts);

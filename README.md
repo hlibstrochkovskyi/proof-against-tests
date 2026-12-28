@@ -59,11 +59,11 @@ This kind of proof is called model checking.
 ## Results so far
 
 <!-- numbers -->
-59 of 108 runs are done, and the rest are still running. On the hard tasks, 15 pairs are complete. A pair is the same model on the same task, once in each language.
+62 of 108 runs are done, and the rest are still running. On the hard tasks, 16 pairs are complete. A pair is the same model on the same task, once in each language.
 
 | Both hold | Only Rust holds | Only Blood holds | Both break |
 |:---:|:---:|:---:|:---:|
-| 9 | 3 | 1 | 2 |
+| 10 | 3 | 1 | 2 |
 <!-- end -->
 
 That's too few to call a winner. The [results page](https://hlibstrochkovskyi.github.io/proof-against-tests/) shows every run, with the steps that broke it.

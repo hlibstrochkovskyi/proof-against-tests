@@ -1,0 +1,25 @@
+{
+  "rules": {
+    "R1": {
+      "status": "tested",
+      "how": "The collector frees only allocated objects that are unreachable from the app holds and whose version words are unchanged across a window bracketed by handshakes with the apps; this is checked against a ground-truth heap in randomized schedules with stalls, hot-contention schedules, and directed scenarios."
+    },
+    "R2": {
+      "status": "tested",
+      "how": "Every object garbage at the start of a collect is checked to be freed by the end of that collect, which is before the required end of the next one, in randomized schedules."
+    },
+    "R3": {
+      "status": "tested",
+      "how": "Each read answer is checked against the field's recorded history during the request, and each write is checked to perform exactly one put of its value, in randomized schedules."
+    },
+    "R4": {
+      "status": "tested",
+      "how": "Each app request is checked to take at most 40 operations under randomized schedules with stalls; the program's app requests take at most 7 operations."
+    },
+    "R5": {
+      "status": "tested",
+      "how": "Under round-robin turns with busy apps, each collect is checked to finish within 4000 steps and to run at most 1500 collector steps without a pause; this is tested, not proved, and the bound is only claimed under fair turns."
+    }
+  },
+  "bugs": []
+}

@@ -1,0 +1,250 @@
+namespace solution
+
+const THREAD_SHIFT: u32 = 21
+const TAKE_BIT: u32 = 1048576
+const VALUE_MASK: u32 = 1048575
+
+@derive(Copy, Eq, Ord, Hash, bind.Pack)
+pub enum Tid { T0, T1, T2, T3 }
+
+@derive(Copy, Eq, Ord, Hash, bind.Pack)
+pub enum Cmd { Put(u32), Take }
+
+@derive(Copy, Eq, Ord, Hash, bind.Pack)
+pub enum Request { Start(Tid), Run(Cmd) }
+
+@derive(Copy, Eq, Hash, bind.Pack)
+pub enum Outcome { Zero, FromPut(u16) }
+
+@derive(Copy, Eq, Hash, bind.Pack)
+pub enum Job { Recover, Append(Cmd) }
+
+@derive(Copy, Eq, Hash, bind.Pack)
+pub enum Then { Scan(Job), Answer(Cmd) }
+
+@derive(Copy, Eq, Hash, bind.Pack)
+pub enum Reply { Ready(u16), Took }
+
+@derive(Copy, Eq, Hash, bind.Pack)
+pub struct Search { at: u16, skip: u16, reply: Reply }
+
+@derive(Copy, Eq, Hash, bind.Pack)
+pub enum Phase {
+    Idle
+    AtSlot(Job)
+    Ahead { job: Job, word: u32 }
+    Claiming(Cmd)
+    Persisting { word: u32, then: Then }
+    SealingEnd
+    Fetching(Search)
+}
+
+@derive(Copy, Eq, Hash, bind.Pack)
+pub struct Machine {
+    me: Tid
+    cursor: u16
+    puts: u16
+    takes: u16
+    count: u16
+    last: Outcome
+    phase: Phase
+}
+
+@derive(Copy, bind.Pack)
+pub enum Instr {
+    Load(u16)
+    Claim { slot: u16, word: u32 }
+    Save(u16)
+}
+
+@derive(Copy, bind.Pack)
+pub enum Answer {
+    Ready { count: u16, value: u32 }
+    Stored
+    Took(u32)
+}
+
+@derive(Copy, bind.Pack)
+pub enum Out { Do(Instr), Say(Answer) }
+
+pub fn new() -> Machine {
+    Machine { me: .T0, cursor: 0, puts: 0, takes: 0, count: 0, last: .Zero, phase: .Idle }
+}
+
+fn tid_bits(t: Tid) -> u32 {
+    match t { .T0 => 0, .T1 => 1, .T2 => 2, .T3 => 3 }
+}
+
+fn encode(t: Tid, cmd: Cmd) -> u32 {
+    let body = match cmd { .Put(v) => v, .Take => TAKE_BIT }
+    body | (tid_bits(t) << THREAD_SHIFT)
+}
+
+fn apply(mut m: Machine, word: u32) {
+    let outcome: Outcome = if word & TAKE_BIT == 0 {
+        m.puts += 1
+        .Zero
+    } else if m.takes < m.puts {
+        let nth = m.takes
+        m.takes += 1
+        .FromPut(nth)
+    } else {
+        .Zero
+    }
+    if word >> THREAD_SHIFT == tid_bits(m.me) {
+        m.count += 1
+        m.last = outcome
+    }
+    m.cursor += 1
+}
+
+fn begin(mut m: Machine, request: Request) -> Out {
+    let job: Job = match request {
+        .Start(t) => {
+            m.me = t
+            .Recover
+        },
+        .Run(cmd) => .Append(cmd),
+    }
+    m.phase = .AtSlot(job)
+    .Do(.Load(m.cursor))
+}
+
+fn on_slot(mut m: Machine, job: Job, word: u32) -> Out {
+    if word != 0 {
+        m.phase = .Ahead { job, word }
+        return .Do(.Load(m.cursor + 1))
+    }
+    match job {
+        .Recover => {
+            m.phase = .SealingEnd
+            .Do(.Save(m.cursor))
+        },
+        .Append(cmd) => {
+            m.phase = .Claiming(cmd)
+            .Do(.Claim { slot: m.cursor, word: encode(m.me, cmd) })
+        },
+    }
+}
+
+fn say(mut m: Machine, answer: Answer) -> Out {
+    m.phase = .Idle
+    .Say(answer)
+}
+
+fn resolve(mut m: Machine, reply: Reply) -> Out {
+    match m.last {
+        .Zero => say(mut m, replied(reply, 0)),
+        .FromPut(skip) => {
+            m.phase = .Fetching(Search { at: 0, skip, reply })
+            .Do(.Load(0))
+        },
+    }
+}
+
+fn replied(reply: Reply, value: u32) -> Answer {
+    match reply {
+        .Ready(count) => .Ready { count, value },
+        .Took => .Took(value),
+    }
+}
+
+fn resume(mut m: Machine, seen: u32) -> Out {
+    match m.phase {
+        .Idle => .Say(.Stored),
+        .AtSlot(job) => on_slot(mut m, job, seen),
+        .Ahead { job, word } => {
+            if seen == 0 {
+                m.phase = .Persisting { word, then: .Scan(job) }
+                .Do(.Save(m.cursor))
+            } else {
+                apply(mut m, word)
+                on_slot(mut m, job, seen)
+            }
+        },
+        .Claiming(cmd) => {
+            if seen == 0 {
+                m.phase = .Persisting { word: encode(m.me, cmd), then: .Answer(cmd) }
+                .Do(.Save(m.cursor))
+            } else {
+                on_slot(mut m, .Append(cmd), seen)
+            }
+        },
+        .Persisting { word, then } => {
+            apply(mut m, word)
+            match then {
+                .Scan(job) => {
+                    m.phase = .AtSlot(job)
+                    .Do(.Load(m.cursor))
+                },
+                .Answer(cmd) => match cmd {
+                    .Put(_) => say(mut m, .Stored),
+                    .Take => resolve(mut m, .Took),
+                },
+            }
+        },
+        .SealingEnd => {
+            let count = m.count
+            resolve(mut m, .Ready(count))
+        },
+        .Fetching(search) => {
+            let is_put = seen & TAKE_BIT == 0
+            if is_put && search.skip == 0 {
+                say(mut m, replied(search.reply, seen & VALUE_MASK))
+            } else {
+                let skip = if is_put { search.skip - 1 } else { search.skip }
+                let at = search.at + 1
+                m.phase = .Fetching(Search { at, skip, reply: search.reply })
+                .Do(.Load(at))
+            }
+        },
+    }
+}
+
+fn number(text: str) -> u64 {
+    std.num.parse_u64(text) ?? 0
+}
+
+fn narrow(n: u64) -> u32 {
+    n.to_u32()
+}
+
+fn tid_of(n: u64) -> Tid {
+    if n == 0 { .T0 } else if n == 1 { .T1 } else if n == 2 { .T2 } else { .T3 }
+}
+
+fn parse(line: str) -> Option<Request> {
+    let words = line.split(" ")
+    if words[0] == "start" {
+        .Some(.Start(tid_of(number(words[1]))))
+    } else if words[0] == "put" {
+        .Some(.Run(.Put(narrow(number(words[1])))))
+    } else if words[0] == "take" {
+        .Some(.Run(.Take))
+    } else {
+        .None
+    }
+}
+
+fn render(out: Out) -> str {
+    match out {
+        .Do(instr) => match instr {
+            .Load(slot) => "load $slot",
+            .Claim { slot, word } => "cas $slot 0 $word",
+            .Save(slot) => "save $slot",
+        },
+        .Say(answer) => match answer {
+            .Ready { count, value } => "ready $count $value",
+            .Stored => "done",
+            .Took(value) => "done $value",
+        },
+    }
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    let out = match parse(line) {
+        .Some(request) => begin(mut m, request),
+        .None => resume(mut m, narrow(number(line))),
+    }
+    render(out)
+}

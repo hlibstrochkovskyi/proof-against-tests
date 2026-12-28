@@ -1,0 +1,74 @@
+{
+ "episodes": 21041,
+ "families": {
+  "chaos": {
+   "broken": 0,
+   "episodes": 6000
+  },
+  "few switches at the worst moments": {
+   "broken": 0,
+   "episodes": 3000
+  },
+  "many requests": {
+   "broken": 0,
+   "episodes": 1
+  },
+  "one thread": {
+   "broken": 0,
+   "episodes": 100
+  },
+  "one thread is left far behind": {
+   "broken": 0,
+   "episodes": 600
+  },
+  "power loss at every step": {
+   "broken": 0,
+   "episodes": 5340
+  },
+  "threads freeze at the worst moments": {
+   "broken": 0,
+   "episodes": 6000
+  }
+ },
+ "rules": {
+  "R0": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R1": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R2": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R3": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R4": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R5": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  }
+ },
+ "solved": true,
+ "task": "pqueue",
+ "threads_from": 0
+}

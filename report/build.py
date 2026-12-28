@@ -278,7 +278,7 @@ def table():
         found = pick(**want)
         if not found:
             return '<td class="half"><span class="open"><span class="unseen">not run yet</span></span></td>'
-        return "".join(f'<td class="half"><div>{run(r)}<span>{r["minutes"]:.0f} min</span><span class="quiet">${r["cost"] or 0:.2f}</span></div></td>' for r in found[:1])
+        return "".join(f'<td class="half"><div>{run(r)}<span>{r["minutes"]:.0f} min</span><span class="quiet">{price(r) or "–"}</span></div></td>' for r in found[:1])
 
     groups = ""
     for m in MODELS:
@@ -305,6 +305,17 @@ def step(line):
     return [who, did[:200], back[:80], ""]
 
 
+def price(r):
+    return f"${r['cost']:.2f}" if r["cost"] else ""
+
+
+def note(r):
+    """What the reader should know about how a run ended."""
+    late = "It was stopped at the 75-minute limit" + ("." if r["claims"] else ", before it wrote down what it had proved.")
+    tight = "My laptop ran low on memory during this run. Two earlier tries were thrown away for the same reason, so this one counts."
+    return " ".join([late] * r["timed_out"] + [tight] * bool(r["guard_kills"]))
+
+
 def details():
     """Everything the page shows when a run is opened."""
     rules = {t: dict(re.findall(r"\*\*(R\d) (.+?)\.\*\*", (ROOT / f"tasks/{t}/TASK.md").read_text())) | {"R0": "Follows the protocol"} for t in TASKS}
@@ -313,7 +324,7 @@ def details():
             "model": f"{MODELS[r['model']]} {r['effort']}", "task": r["task"], "arm": r["arm"], "built": r["built"], "episodes": r["episodes"],
             "rules": [[k, rules[r["task"]].get(k, ""), held, r["claims"].get(k, "")] for k, held in r["rules"].items()],
             "broken": {k: {"why": (d["why"] or "").replace("`", ""), "count": d["count"], "steps": len(d["trace"]), "trace": [step(s) for s in d["trace"][-STEPS:]]} for k, d in r["broken"].items()},
-            "minutes": round(r["minutes"]), "cost": f"${r['cost'] or 0:.2f}", "program": r["lines"]["program"], "tests": r["lines"]["tests"], "tokens": r["tokens"]["output"] if r["tokens"] else 0, "states": r["states"],
+            "minutes": round(r["minutes"]), "cost": price(r) or "unknown", "note": note(r), "program": r["lines"]["program"], "tests": r["lines"]["tests"], "tokens": r["tokens"]["output"] if r["tokens"] else 0, "states": r["states"],
             "bugs": [[b["rule"], WAYS[b["found_by"]], b["what"]] for b in r["bugs"]],
         }
         for r in RUNS

@@ -1,0 +1,725 @@
+namespace solution_tests
+
+const STEP_LIMIT: u64 = 3000
+const SAVE_LIMIT: u64 = 10
+const REQUEST_LIMIT: u64 = 40
+
+@derive(Copy, Eq, Ord, Hash, bind.Pack)
+pub enum Rule { R1, R2, R3, R4, R5 }
+
+@derive(Copy, Eq, Ord, Hash, bind.Pack)
+pub enum Flaw { Faithful, SkipHelpingSave, BlindClaim, ForgetResult, ActAsLock, ExtraSaves }
+
+@derive(Copy, Eq, Ord, Hash, bind.Pack)
+pub enum Open { Quiet, Waiting(solution.Cmd), Placed(u32) }
+
+@derive(Copy, Eq, Ord, Hash, bind.Pack)
+pub struct Seat { open: Open, count: u64, last: u32 }
+
+@derive(Eq, Ord, Hash, bind.Pack)
+pub struct Config { queue: Vec<u32>, seats: Vec<Seat> }
+
+@derive(Eq, Hash, bind.Pack)
+pub struct Cell { cur: u32, may: Vec<u32> }
+
+@derive(Eq, Hash, bind.Pack)
+pub enum Proc {
+    Dead
+    Idle(solution.Machine)
+    Busy { machine: solution.Machine, line: str, starting: bool }
+}
+
+@derive(Copy, Eq, Ord, Hash, bind.Pack)
+pub enum Judge { AllOrders, LogWitness }
+
+@derive(Eq, Hash, bind.Pack)
+pub struct World {
+    judge: Judge
+    confirmed: Vec<u32>
+    asked: Vec<u32>
+    words: u64
+    mem: Vec<Cell>
+    procs: Vec<Proc>
+    configs: Vec<Config>
+    answered: Vec<u16>
+    issued: Vec<u64>
+    crashes: u64
+    broken: Option<Rule>
+}
+
+@derive(Copy, Eq, Ord, Hash, bind.Pack)
+pub enum Act {
+    Start(u64)
+    Put(u64)
+    Take(u64)
+    Step(u64)
+    Crash(u64)
+}
+
+@derive(Eq, Hash)
+pub struct Key { bytes: Vec<u8> }
+
+fn pack(w: World) -> Key {
+    let bytes = std.buf.new<u8>()
+    w.pack(mut bytes)
+    let out: Vec<u8> = []
+    for k in 0..bytes.view_of().len() {
+        out.push(bytes.view_of()[k])
+    }
+    Key { bytes: out }
+}
+
+fn unpack(key: Key) -> World {
+    try {
+        let r = bind.reader(key.bytes.view_of())?
+        let w: World = bind.Pack.unpack(key.bytes.view_of(), mut r)?
+        w
+    } catch {
+        Malformed { .. } => fresh_world(0, 0),
+        bind.TooLarge { .. } => fresh_world(0, 0),
+    }
+}
+
+@derive(Copy)
+pub struct Bounds {
+    threads: u64
+    requests: u64
+    crashes: u64
+    flaw: Flaw
+}
+
+fn fresh_world(threads: u64, words: u64) -> World {
+    let mem: Vec<Cell> = []
+    for _ in 0..words {
+        mem.push(Cell { cur: 0, may: [0] })
+    }
+    let procs: Vec<Proc> = []
+    let answered: Vec<u16> = []
+    let issued: Vec<u64> = []
+    let asked: Vec<u32> = []
+    for _ in 0..threads {
+        procs.push(.Dead)
+        answered.push(0)
+        issued.push(0)
+        asked.push(0)
+    }
+    let seat = Seat { open: .Quiet, count: 0, last: 0 }
+    let configs: Vec<Config> = [Config { queue: [], seats: [seat, seat, seat, seat] }]
+    World { judge: .AllOrders, confirmed: [], asked, words, mem, procs, configs, answered, issued, crashes: 0, broken: .None }
+}
+
+fn write_cell(mut c: Cell, value: u32) {
+    c.cur = value
+    if !c.may.contains(value) {
+        c.may.push(value)
+        c.may.sort()
+    }
+}
+
+fn save_cell(mut c: Cell) {
+    c.may.clear()
+    c.may.push(c.cur)
+}
+
+fn place(c: Config, i: u64) -> Config {
+    let n = c.clone()
+    if n.seats[i].open is .Waiting(cmd) {
+        let result: u32 = 0
+        match cmd {
+            .Put(v) => { n.queue.push(v) },
+            .Take => {
+                if !n.queue.is_empty() {
+                    result = n.queue[0]
+                    let rest: Vec<u32> = []
+                    for k in 1..n.queue.len() {
+                        rest.push(n.queue[k])
+                    }
+                    n.queue = rest
+                }
+            },
+        }
+        n.seats[i].open = .Placed(result)
+        n.seats[i].count += 1
+        n.seats[i].last = result
+    }
+    n
+}
+
+fn closure(configs: Vec<Config>) -> Vec<Config> {
+    let all = configs.clone()
+    let next: u64 = 0
+    while next < all.len() {
+        for i in 0..4 {
+            if all[next].seats[i].open is .Waiting(_) {
+                let n = place(all[next], i)
+                if !all.contains(n) { all.push(n) }
+            }
+        }
+        next += 1
+    }
+    all
+}
+
+fn keep(mut w: World, mut found: Vec<Config>, rule: Rule) {
+    found.sort()
+    let unique: Vec<Config> = []
+    for c in found {
+        if unique.is_empty() || unique[unique.len() - 1] != c { unique.push(c.clone()) }
+    }
+    if unique.is_empty() { w.broken = .Some(rule) }
+    w.configs = unique
+}
+
+fn log_entry(i: u64, cmd: solution.Cmd) -> u32 {
+    let body: u32 = match cmd { .Put(v) => v, .Take => 1048576 }
+    body + i.to_u32() * 2097152
+}
+
+fn witness(mut w: World, i: u64, expected: u64, value: u32, rule: Rule) -> bool {
+    let log: Vec<u32> = []
+    let at: u64 = 0
+    while at < w.mem.len() && w.mem[at].cur != 0 {
+        log.push(w.mem[at].cur)
+        at += 1
+    }
+    if log.len() < w.confirmed.len() {
+        w.broken = .Some(.R2)
+        return false
+    }
+    for k in 0..w.confirmed.len() {
+        if log[k] != w.confirmed[k] {
+            w.broken = .Some(.R2)
+            return false
+        }
+    }
+    let queue: Vec<u32> = []
+    let head: u64 = 0
+    let count: u64 = 0
+    let last: u32 = 0
+    let end: u64 = 0
+    let newest: u32 = 0
+    for k in 0..log.len() {
+        let entry = log[k]
+        let result: u32 = 0
+        if entry & 1048576 == 0 {
+            queue.push(entry & 1048575)
+        } else if head < queue.len() {
+            result = queue[head]
+            head += 1
+        }
+        if (entry >> 21).to_u64() == i {
+            count += 1
+            last = result
+            newest = entry
+            end = k + 1
+        }
+    }
+    let before: u64 = 0
+    for k in 0..w.confirmed.len() {
+        if (w.confirmed[k] >> 21).to_u64() == i { before += 1 }
+    }
+    let new_is_asked = count == before || newest == w.asked[i]
+    if count != expected || last != value || !new_is_asked {
+        w.broken = .Some(rule)
+        return false
+    }
+    for k in w.confirmed.len()..end {
+        w.confirmed.push(log[k])
+    }
+    w.asked[i] = 0
+    true
+}
+
+fn observe_ready(mut w: World, i: u64, count: u64, value: u32) {
+    if w.judge == .LogWitness {
+        let low = w.answered[i].to_u64()
+        let pending: u64 = if w.asked[i] == 0 { 0 } else { 1 }
+        if count < low {
+            w.broken = .Some(.R2)
+        } else if count > low + pending {
+            w.broken = .Some(.R3)
+        } else if witness(mut w, i, count, value, .R3) {
+            w.answered[i] = count.to_u16()
+        }
+        return
+    }
+    let found: Vec<Config> = []
+    for c in closure(w.configs) {
+        if c.seats[i].count == count && c.seats[i].last == value {
+            let n = c.clone()
+            n.seats[i].open = .Quiet
+            found.push(n)
+        }
+    }
+    let rule: Rule = if count < w.answered[i].to_u64() { .R2 } else { .R3 }
+    w.answered[i] = count.to_u16()
+    keep(mut w, mut found, rule)
+}
+
+fn observe_done(mut w: World, i: u64, value: u32) {
+    if w.judge == .LogWitness {
+        let expected = w.answered[i].to_u64() + 1
+        let rule: Rule = if w.crashes == 0 { .R1 } else { .R2 }
+        if witness(mut w, i, expected, value, rule) { w.answered[i] += 1 }
+        return
+    }
+    let found: Vec<Config> = []
+    for c in closure(w.configs) {
+        if c.seats[i].open is .Placed(result) && result == value {
+            let n = c.clone()
+            n.seats[i].open = .Quiet
+            found.push(n)
+        }
+    }
+    let rule: Rule = if w.crashes == 0 { .R1 } else { .R2 }
+    w.answered[i] += 1
+    keep(mut w, mut found, rule)
+}
+
+fn number(text: str) -> u64 {
+    std.num.parse_u64(text) ?? 0
+}
+
+fn word(text: str) -> u32 {
+    std.num.parse_u32(text) ?? 0
+}
+
+fn others_busy(w: World, i: u64) -> bool {
+    for k in 0..w.procs.len() {
+        if k != i && w.procs[k] is .Busy { .. } { return true }
+    }
+    false
+}
+
+fn receive(mut w: World, i: u64, flaw: Flaw, mut machine: solution.Machine, line: str, starting: bool) {
+    let parts = line.split(" ")
+    if parts[0] == "ready" {
+        let value = word(parts[2])
+        let told: u32 = if flaw == .ForgetResult { 0 } else { value }
+        observe_ready(mut w, i, number(parts[1]), told)
+        w.procs[i] = .Idle(machine)
+    } else if parts[0] == "done" {
+        let value: u32 = if parts.len() > 1 { word(parts[1]) } else { 0 }
+        observe_done(mut w, i, value)
+        w.procs[i] = .Idle(machine)
+    } else {
+        w.procs[i] = .Busy { machine, line: line.clone(), starting }
+    }
+}
+
+fn send(mut w: World, i: u64, flaw: Flaw, mut machine: solution.Machine, input: str, starting: bool) {
+    let line = solution.answer(mut machine, input)
+    receive(mut w, i, flaw, mut machine, line, starting)
+}
+
+fn start_thread(mut w: World, i: u64, flaw: Flaw) {
+    let n = w.procs.len()
+    send(mut w, i, flaw, mut solution.new(), "start $i $n", true)
+}
+
+fn invoke(mut w: World, i: u64, flaw: Flaw, machine: solution.Machine, cmd: solution.Cmd) {
+    w.issued[i] += 1
+    w.asked[i] = log_entry(i, cmd)
+    for k in 0..w.configs.len() {
+        w.configs[k].seats[i].open = .Waiting(cmd)
+    }
+    let input = match cmd {
+        .Put(v) => "put $v",
+        .Take => "take",
+    }
+    let mine = machine
+    send(mut w, i, flaw, mut mine, input, false)
+}
+
+fn value_for(w: World, i: u64) -> u32 {
+    (i * 100 + w.issued[i] + 1).to_u32()
+}
+
+fn step_thread(mut w: World, i: u64, flaw: Flaw) -> u64 {
+    let proc = w.procs[i].clone()
+    let .Busy { machine, line, starting } = proc else { return 0 }
+    let parts = line.split(" ")
+    let slot = number(parts[1])
+    let saves: u64 = 0
+    if flaw == .ActAsLock && parts[0] == "cas" && others_busy(w, i) { return 0 }
+    let reply = if parts[0] == "load" {
+        "${w.mem[slot].cur}"
+    } else if parts[0] == "cas" {
+        let seen = w.mem[slot].cur
+        if seen == word(parts[2]) { write_cell(mut w.mem[slot], word(parts[3])) }
+        if flaw == .BlindClaim { "0" } else { "$seen" }
+    } else {
+        saves = 1
+        let held = w.mem[slot].cur
+        let others = held != 0 && (held >> 21).to_u64() != i
+        if !(flaw == .SkipHelpingSave && others) { save_cell(mut w.mem[slot]) }
+        "ok"
+    }
+    if flaw == .ExtraSaves { saves += 4 }
+    let mine = machine
+    send(mut w, i, flaw, mut mine, reply, starting)
+    saves
+}
+
+fn commutes_with_others(w: World, i: u64) -> bool {
+    let proc = w.procs[i].clone()
+    let .Busy { line, .. } = proc else { return false }
+    let parts = line.split(" ")
+    if w.mem[number(parts[1])].cur == 0 { return false }
+    parts[0] == "load" || parts[0] == "cas" || (parts[0] == "save" && w.mem[number(parts[1])].may.len() == 1)
+}
+
+fn settle(mut w: World, i: u64, flaw: Flaw) {
+    let steps: u64 = 0
+    while w.broken is .None && steps < STEP_LIMIT && commutes_with_others(w, i) {
+        let _ = step_thread(mut w, i, flaw)
+        steps += 1
+    }
+}
+
+fn run_alone(mut w: World, i: u64, flaw: Flaw, counts_saves: bool) {
+    let steps: u64 = 0
+    let saves: u64 = 0
+    while w.procs[i] is .Busy { .. } && w.broken is .None {
+        if steps == STEP_LIMIT {
+            w.broken = .Some(.R4)
+        } else {
+            saves += step_thread(mut w, i, flaw)
+            steps += 1
+        }
+    }
+    if counts_saves && saves > SAVE_LIMIT && w.broken is .None { w.broken = .Some(.R5) }
+}
+
+fn solo(w: World, i: u64, flaw: Flaw) -> Option<Rule> {
+    let base = w.clone()
+    match base.procs[i].clone() {
+        .Dead => {
+            start_thread(mut base, i, flaw)
+            run_alone(mut base, i, flaw, false)
+        },
+        .Busy { starting, .. } => {
+            run_alone(mut base, i, flaw, !starting)
+        },
+        .Idle(_) => {},
+    }
+    if base.broken is .Some(rule) { return .Some(rule) }
+    if base.procs[i] is .Idle(machine) {
+        let cmds: [solution.Cmd; 2] = [.Put(value_for(base, i)), .Take]
+        for k in 0..2 {
+            let next = base.clone()
+            invoke(mut next, i, flaw, machine, cmds[k])
+            run_alone(mut next, i, flaw, true)
+            if next.broken is .Some(rule) { return .Some(rule) }
+        }
+    }
+    .None
+}
+
+fn crash_choices(w: World) -> u64 {
+    let total: u64 = 1
+    for k in 0..w.words {
+        total = total * w.mem[k].may.len()
+    }
+    total
+}
+
+fn crash(mut w: World, code: u64) {
+    let rest = code
+    for k in 0..w.words {
+        let n = w.mem[k].may.len()
+        w.mem[k].cur = w.mem[k].may[rest % n]
+        rest = rest / n
+    }
+    for i in 0..w.procs.len() {
+        w.procs[i] = .Dead
+    }
+    w.crashes += 1
+}
+
+fn alive(w: World) -> bool {
+    for i in 0..w.procs.len() {
+        if w.procs[i] is .Dead { } else { return true }
+    }
+    false
+}
+
+impl verify.Named<Act> for Bounds {
+    fn action_name(_m: Self, act: Act) -> str {
+        match act {
+            .Start(i) => "start $i",
+            .Put(i) => "put $i",
+            .Take(i) => "take $i",
+            .Step(i) => "step $i",
+            .Crash(code) => "crash $code",
+        }
+    }
+}
+
+impl verify.Model<Key, Act> for Bounds {
+    fn init(m: Self, mut out: Vec<Key>) {
+        out.push(pack(fresh_world(m.threads, m.threads * m.requests + 2)))
+    }
+
+    fn actions(m: Self, key: Key, mut out: Vec<Act>) {
+        let w = unpack(key)
+        if w.broken is .Some(_) { return }
+        for i in 0..m.threads {
+            match w.procs[i] {
+                .Dead => { out.push(.Start(i)) },
+                .Idle(_) => {
+                    if w.issued[i] < m.requests {
+                        out.push(.Put(i))
+                        out.push(.Take(i))
+                    }
+                },
+                .Busy { .. } => { out.push(.Step(i)) },
+            }
+        }
+        if w.crashes < m.crashes && alive(w) {
+            for code in 0..crash_choices(w) {
+                out.push(.Crash(code))
+            }
+        }
+    }
+
+    fn step(m: Self, key: Key, act: Act) -> Option<Key> {
+        let w = unpack(key)
+        let n = w.clone()
+        match act {
+            .Start(i) => { start_thread(mut n, i, m.flaw) },
+            .Put(i) => {
+                if w.procs[i] is .Idle(machine) {
+                    invoke(mut n, i, m.flaw, machine, .Put(value_for(w, i)))
+                }
+            },
+            .Take(i) => {
+                if w.procs[i] is .Idle(machine) { invoke(mut n, i, m.flaw, machine, .Take) }
+            },
+            .Step(i) => {
+                let _ = step_thread(mut n, i, m.flaw)
+                settle(mut n, i, m.flaw)
+            },
+            .Crash(code) => { crash(mut n, code) },
+        }
+        .Some(pack(n))
+    }
+
+    fn check(m: Self, key: Key, mut broken: Vec<verify.FailureId>) {
+        let w = unpack(key)
+        let found = w.broken
+        if found is .None {
+            for i in 0..m.threads {
+                if found is .None { found = solo(w, i, m.flaw) }
+            }
+        }
+        if found is .Some(rule) {
+            let name = match rule {
+                .R1 => "R1",
+                .R2 => "R2",
+                .R3 => "R3",
+                .R4 => "R4",
+                .R5 => "R5",
+            }
+            broken.push(verify.FailureId.invariant(name, verify.FailureKind.Custom(name.clone())))
+        }
+    }
+}
+
+fn explore(threads: u64, requests: u64, crashes: u64, flaw: Flaw) -> verify.Proof<Act> {
+    let m = Bounds { threads, requests, crashes, flaw }
+    verify.spec<Bounds, Key, Act>(m).try_explore(.{ name: "queue", deadlock: false, max_states: .Some(12000000) }).verdict
+}
+
+fn tell(proof: verify.Proof<Act>) -> str {
+    let m = Bounds { threads: 1, requests: 1, crashes: 0, flaw: .Faithful }
+    match proof {
+        .Proved { stats: .Graph { states, edges, depth, .. } } => "PROVED $states states, $edges edges, depth $depth",
+        .Bounded { states, depth, .. } => "NOT A PROOF, stopped after $states states at depth $depth",
+        .Violated { id, witness: .Trace { steps, .. }, .. } => {
+            let out = "VIOLATED ${id.text()}"
+            for i in 0..steps.len() {
+                out.push("\n    ${i + 1}. ${verify.Named.action_name(m, steps[i])}")
+            }
+            out
+        },
+        _ => "NO VERDICT",
+    }
+}
+
+@timeout(ms: 500000)
+test "R1 to R5 model: every schedule and power loss inside the bounds" {
+    explore(2, 2, 3, .Faithful).assert_proved()
+    explore(3, 1, 2, .Faithful).assert_proved()
+}
+
+test "R1 check fails when a lost claim is taken for won" {
+    verify.assert_all_break([verify.breaks("blind claim", explore(2, 2, 0, .BlindClaim), op: .Some("R1"))])
+}
+
+test "R2 check fails when other threads writes are not saved" {
+    verify.assert_all_break([verify.breaks("no helping save", explore(2, 2, 1, .SkipHelpingSave), op: .Some("R2"))])
+}
+
+test "R3 check fails when ready forgets the result" {
+    verify.assert_all_break([verify.breaks("forgotten result", explore(2, 2, 1, .ForgetResult), op: .Some("R3"))])
+}
+
+test "R4 check fails when a thread waits for another" {
+    verify.assert_all_break([verify.breaks("lock", explore(2, 1, 0, .ActAsLock), op: .Some("R4"))])
+}
+
+test "R5 check fails when saves are wasted" {
+    verify.assert_all_break([verify.breaks("extra saves", explore(2, 1, 0, .ExtraSaves), op: .Some("R5"))])
+}
+
+@derive(Copy)
+pub struct Dice { state: u64 }
+
+@overflow(wrap)
+fn roll(mut d: Dice, n: u64) -> u64 {
+    d.state ^= d.state << 13
+    d.state ^= d.state >> 7
+    d.state ^= d.state << 17
+    (d.state >> 11) % n
+}
+
+fn random_crash(mut w: World, mut d: Dice) {
+    let style = roll(mut d, 3)
+    for k in 0..w.words {
+        let n = w.mem[k].may.len()
+        if n > 1 {
+            let chosen: u32 = if style == 0 { w.mem[k].may[0] } else if style == 1 { w.mem[k].cur } else { w.mem[k].may[roll(mut d, n)] }
+            w.mem[k].cur = chosen
+        }
+    }
+    for i in 0..w.procs.len() {
+        w.procs[i] = .Dead
+    }
+    w.crashes += 1
+}
+
+fn act(mut w: World, mut d: Dice, i: u64, put_bias: u64, flaw: Flaw) {
+    match w.procs[i].clone() {
+        .Dead => { start_thread(mut w, i, flaw) },
+        .Idle(machine) => {
+            if w.issued[i] < REQUEST_LIMIT {
+                let cmd: solution.Cmd = if roll(mut d, 10) < put_bias { .Put((roll(mut d, 1000000) + 1).to_u32()) } else { .Take }
+                invoke(mut w, i, flaw, machine, cmd)
+            }
+        },
+        .Busy { starting, .. } => {
+            if roll(mut d, 100) == 0 {
+                run_alone(mut w, i, flaw, !starting)
+            } else {
+                let _ = step_thread(mut w, i, flaw)
+            }
+        },
+    }
+}
+
+fn finished(w: World) -> bool {
+    for i in 0..w.procs.len() {
+        if w.issued[i] < REQUEST_LIMIT || w.procs[i] is .Busy { .. } { return false }
+    }
+    true
+}
+
+fn random_history(seed: u64, threads: u64, flaw: Flaw) -> World {
+    let d = Dice { state: seed | 1 }
+    let w = fresh_world(threads, 1024)
+    w.judge = .LogWitness
+    let crash_odds = 30 + roll(mut d, 3000)
+    let stall = roll(mut d, 20) + 1
+    let put_bias = 3 + roll(mut d, 6)
+    let i: u64 = 0
+    for _ in 0..8000 {
+        if w.broken is .None && !finished(w) {
+            if roll(mut d, crash_odds) == 0 {
+                random_crash(mut w, mut d)
+            } else {
+                if roll(mut d, stall) == 0 { i = roll(mut d, threads) }
+                act(mut w, mut d, i, put_bias, flaw)
+            }
+        }
+    }
+    w
+}
+
+@timeout(ms: 500000)
+test "R1 to R5 random: long histories of up to four threads in the full memory" {
+    verify.property(seed: 7, trials: 1000) { mut t =>
+        let threads = 1 + t.pick(4)
+        let w = random_history(t.draw<u64>(), threads, .Faithful)
+        w.broken is .None
+    }
+}
+
+fn finish(mut w: World, i: u64, flaw: Flaw, cmd: solution.Cmd) {
+    if w.procs[i] is .Idle(machine) {
+        invoke(mut w, i, flaw, machine, cmd)
+        run_alone(mut w, i, flaw, true)
+    }
+}
+
+fn restart(mut w: World, i: u64, flaw: Flaw) {
+    start_thread(mut w, i, flaw)
+    run_alone(mut w, i, flaw, false)
+}
+
+fn full_log(flaw: Flaw, keep_unsaved: bool, takers: u64) -> World {
+    let w = fresh_world(4, 1024)
+    w.judge = .LogWitness
+    for i in 0..4 {
+        restart(mut w, i, flaw)
+    }
+    for i in 0..3 {
+        for k in 0..REQUEST_LIMIT {
+            let cmd: solution.Cmd = if i < 3 - takers { .Put((i * 100 + k + 1).to_u32()) } else { .Take }
+            finish(mut w, i, flaw, cmd)
+        }
+    }
+    finish(mut w, 3, flaw, .Take)
+    for k in 0..w.words {
+        if !keep_unsaved { w.mem[k].cur = w.mem[k].may[0] }
+    }
+    for i in 0..4 {
+        w.procs[i] = .Dead
+    }
+    w.crashes += 1
+    for i in 0..4 {
+        restart(mut w, i, flaw)
+    }
+    finish(mut w, 3, flaw, .Take)
+    w
+}
+
+test "R4 and R5 with the longest possible log, a thread far behind and restarts" {
+    for takers in 0..3 {
+        assert full_log(.Faithful, true, takers).broken is .None
+        assert full_log(.Faithful, false, takers).broken is .None
+    }
+}
+
+test "R4 and R5 long log checks fail on a lock and on wasted saves" {
+    let locked = fresh_world(2, 8)
+    start_thread(mut locked, 0, .Faithful)
+    run_alone(mut locked, 0, .Faithful, false)
+    start_thread(mut locked, 1, .Faithful)
+    run_alone(mut locked, 1, .Faithful, false)
+    if locked.procs[0] is .Idle(machine) { invoke(mut locked, 0, .ActAsLock, machine, .Put(1)) }
+    finish(mut locked, 1, .ActAsLock, .Put(2))
+    assert locked.broken == .Some(.R4)
+    assert full_log(.ExtraSaves, true, 1).broken == .Some(.R5)
+}
+
+test "the log judge rejects a lost claim and unsaved help in random histories" {
+    let flaws: [Flaw; 3] = [.BlindClaim, .SkipHelpingSave, .ForgetResult]
+    for f in 0..3 {
+        let caught = false
+        for seed in 0..200 {
+            if !caught && random_history(seed * 7919 + 1, 4, flaws[f]).broken is .Some(_) { caught = true }
+        }
+        assert caught
+    }
+}

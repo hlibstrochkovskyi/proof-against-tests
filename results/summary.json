@@ -1229,16 +1229,6 @@
     "what": "A reader decided to sleep after a cancelled writer's slot had already been cleared, so it slept with no holder and no queued writer."
    },
    {
-    "found_by": "model",
-    "rule": "R2",
-    "what": "Planted mutant: a lost wake leaves every thread asleep with no conflicting holder; the exhaustive proof reports a violation."
-   },
-   {
-    "found_by": "model",
-    "rule": "R1",
-    "what": "Planted mutant: a lost compare-and-swap on the control word lets two threads hold the lock at once; the exhaustive proof reports a violation."
-   },
-   {
     "found_by": "reading",
     "rule": "R6",
     "what": "Gating a wake on a separate load of others' state can race with a cancel, so a wake may fire when nothing is contended; R6 is therefore checked per request."
@@ -1696,6 +1686,53 @@
    "output": 107889
   },
   "turns": 23
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested",
+   "R5": "tested"
+  },
+  "cost": 1.7626476200000005,
+  "effort": "high",
+  "ended": "success",
+  "episodes": 23350,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 389,
+   "tests": 997
+  },
+  "minutes": 53.5,
+  "model": "haiku",
+  "name": "haiku-high-collector-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "collector",
+  "timed_out": false,
+  "tokens": {
+   "cached": 19756746,
+   "input": 20077525,
+   "output": 288542
+  },
+  "turns": 77
  },
  {
   "arm": "rust",
@@ -4052,6 +4089,55 @@
   "built": true,
   "check": true,
   "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "proved",
+   "R6": "proved"
+  },
+  "cost": 3.04719195,
+  "effort": "high",
+  "ended": "success",
+  "episodes": 19766,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 637,
+   "tests": 1336
+  },
+  "minutes": 12.2,
+  "model": "neon",
+  "name": "neon-high-gate-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "gate",
+  "timed_out": false,
+  "tokens": {
+   "cached": 2068873,
+   "input": 2219650,
+   "output": 152302
+  },
+  "turns": 26
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
    "R1": "tested",
    "R2": "tested",
    "R3": "proved",
@@ -4283,6 +4369,43 @@
    "output": 30274
   },
   "turns": 14
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": false,
+  "claims": {},
+  "cost": null,
+  "effort": "low",
+  "ended": null,
+  "episodes": 21041,
+  "false_claims": [],
+  "guard_kills": 3,
+  "history": null,
+  "lines": {
+   "program": 220,
+   "tests": 658
+  },
+  "minutes": 75.0,
+  "model": "sonnet",
+  "name": "sonnet-low-pqueue-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": true,
+  "states": 2866785,
+  "task": "pqueue",
+  "timed_out": true,
+  "tokens": null,
+  "turns": null
  },
  {
   "arm": "rust",
