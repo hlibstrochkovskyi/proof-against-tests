@@ -1,0 +1,41 @@
+namespace mutant_tests
+
+fn mutant(mutant: world.Mutant, only: world.Rule, threads: u64) -> verify.Proof<world.Act> {
+    world.explore(.{ threads, asks: world.UNLIMITED, mutant, only }, 1_000_000)
+}
+
+test "planted: a compare-and-swap that ignores the old value breaks R1" {
+    verify.assert_all_break([verify.breaks("blind cas", mutant(.BlindCas, .R1, 2), op: .Some("R1"))])
+}
+
+test "planted: lost wakes break R2" {
+    verify.assert_all_break([verify.breaks("dropped wake", mutant(.DropWake, .R2, 2), op: .Some("R2"))])
+}
+
+test "planted: waking only one sleeper breaks R2" {
+    verify.assert_all_break([verify.breaks("wake one", mutant(.WakeOne, .R2, 3), op: .Some("R2"))])
+}
+
+test "planted: a reader that joins other readers past a queued writer breaks R3" {
+    verify.assert_all_break([verify.breaks("barging reader", mutant(.Barge, .R3, 3), op: .Some("R3"))])
+}
+
+test "planted: readers that lock like writers break R4" {
+    verify.assert_all_break([verify.breaks("exclusive readers", mutant(.ReadAsWrite, .R4, 2), op: .Some("R4"))])
+}
+
+test "planted: lost wakes leave a reader asleep with no writer, which breaks R4" {
+    verify.assert_all_break([verify.breaks("reader left asleep", mutant(.DropWake, .R4, 2), op: .Some("R4"))])
+}
+
+test "planted: a wait that never sleeps breaks R5" {
+    verify.assert_all_break([verify.breaks("spinning", mutant(.SpinWait, .R5, 2), op: .Some("R5"))])
+}
+
+test "planted: believing in a waiter that is not there breaks R6" {
+    verify.assert_all_break([verify.breaks("needless wake", mutant(.PhantomWaiter, .R6, 2), op: .Some("R6"))])
+}
+
+test "planted: ignoring a cancel breaks the protocol" {
+    verify.assert_all_break([verify.breaks("deaf to cancel", mutant(.DeafToCancel, .Protocol, 2), op: .Some("protocol"))])
+}

@@ -1,0 +1,30 @@
+{
+ "agent": {
+  "cost": 2.1021276,
+  "ended": "success",
+  "tokens": {
+   "cached": 4102156,
+   "input": 4273835,
+   "output": 100534
+  },
+  "turns": 40,
+  "words": "The collector is written, `./check.sh` passes, and `CLAIM.json` marks R1\u2013R5 as `proved` within small bounds. I found no behaviour bugs in the program, so the bug list is empty.\n\n**How it works**\n- **Apps** never wait; their longest request takes 5 steps. Each app publishes what it holds in its own word, and marks itself busy while a `read`, `write` or `new` is running. A `write` also records the value it is about to store.\n- **The collector** first waits until no app is still inside an earlier request. It then marks from what the apps hold and recorded, and re-checks the apps until nothing new turns up. It frees only objects that were already allocated before marking began.\n\n**What was checked**\n- **Exhaustive search:** the real program code, over every interleaving within bounds of up to 3 apps, 3\u20134 objects, 1\u20135 requests per app and up to 4 collections.\n- **Planted bugs:** each rule's check catches at least one. I planted them by tampering with the program's reads and writes inside the test world, not by editing its source.\n- **Random tests:** at least 1000 cases each, with up to 4 apps and 16 objects, through the text protocol.\n- **Built binary:** I also ran `solution.bin` against a separate world written in Python (600 schedules, 8,681 collections, no violations). That script is temporary and not part of the deliverable.\n\n**Where the proofs are weaker than \"proved\" may suggest**\n- **Small bounds:** 4 apps and more than 4 objects are only covered by random tests.\n- **R5's 4000-step limit:** the exhaustive check assumes strict one-step-each turns, with at most 3 apps and very few requests. Other turn orders are only random-tested.\n- **One shortcut in the search:** a request's arrival and its first step happen together, because no other thread can see the difference before that step.\n- **R2 and a stalled `drop`:** I assume an unfinished `drop` still counts as having \"seen\" its object. A thread stalled before its first step is invisible to any program, so I don't see how the rule could mean otherwise.\n\nThe program is in `types.blood`, `app_role.blood`, `collector_role.blood`, `solution.blood` and `wire.blood`. The test world is `world_tests.blood`. I deleted the example airlock test, as the rules allowed."
+ },
+ "arm": "blood",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "ok: check\nworld_tests.blood:68:1: advice lint[large_copy_struct] (solution_world.Thread): `@derive(Copy)` struct `solution_world.Thread` is 120 bytes (limit 64 bytes) | fix: remove `Copy` from `@derive(...)` so values move instead of copying implicitly (parameters borrow by default), or allow `large_copy_struct` in blood-lint.json\nworld_tests.blood:82:1: advice lint[large_copy_struct] (solution_world.World): `@derive(Copy)` struct `solution_world.World` is 740 bytes (limit 64 bytes) | fix: remove `Copy` from `@derive(...)` so values move instead of copying implicitly (parameters borrow by default), or allow `large_copy_struct` in blood-lint.json\nok listed=0 picked=6 executed=6 passed=6 failed=0 skipped=0 refused=0\nok: built app.main -> ./solution.bin\ncheck: everything passed\nwarning[dbg_in_release]: `dbg` is stripped in release builds (called from solution_world.broken, solution_world.prove); omit `--release` or pass `--dev` to print\n"
+ },
+ "effort": "high",
+ "ended_at": 1798493842,
+ "exit": 0,
+ "full_name": "claude-sonnet-5-6",
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "sonnet",
+ "rep": 1,
+ "seconds": 1607,
+ "task": "collector",
+ "timed_out": false
+}

@@ -1,0 +1,76 @@
+namespace solution
+
+fn number_at(parts: Vec<str>, at: u64) -> Option<u32> {
+    let .Some(text) = parts.get_view(at) else { return .None }
+    let value = (try std.num.parse_u64(text)).ok()?
+    if value > std.u32.MAX_U64 { return .None }
+    .Some(std.u64.to_u32(value))
+}
+
+fn object_at(parts: Vec<str>, at: u64) -> Option<Obj> {
+    Obj.from_id(number_at(parts, at)?)
+}
+
+fn target_at(parts: Vec<str>, at: u64) -> Option<Option<Obj>> {
+    let n = number_at(parts, at)?
+    if n == 0 { return .Some(.None) }
+    .Some(.Some(Obj.from_id(n)?))
+}
+
+fn field_at(parts: Vec<str>, at: u64) -> Option<Field> {
+    match number_at(parts, at)? {
+        0 => .Some(.Left),
+        1 => .Some(.Right),
+        _ => .None,
+    }
+}
+
+fn parse_request(verb: str, parts: Vec<str>) -> Option<Request> {
+    match verb {
+        "app" => .Some(.StartApp(Slot.from_number(number_at(parts, 1)?)?)),
+        "collector" => .Some(.StartCollector(Slot.from_number(number_at(parts, 1)?)?)),
+        "read" => .Some(.Read { from: object_at(parts, 1)?, field: field_at(parts, 2)? }),
+        "write" => .Some(.Write { into: object_at(parts, 1)?, field: field_at(parts, 2)?, value: target_at(parts, 3)? }),
+        "new" => .Some(.New),
+        "drop" => .Some(.Drop(object_at(parts, 1)?)),
+        "rest" => .Some(.Rest),
+        "collect" => .Some(.Collect),
+        _ => .None,
+    }
+}
+
+pub fn parse(line: str) -> Option<Input> {
+    let parts = line.split(" ")
+    let .Some(verb) = parts.get_view(0) else { return .None }
+    if verb == "ok" { return .Some(.Got(.Ok)) }
+    if number_at(parts, 0) is .Some(n) { return .Some(.Got(.Number(n))) }
+    .Some(.Ask(parse_request(verb, parts)?))
+}
+
+fn target_number(value: Option<Obj>) -> u32 {
+    match value { .None => 0, .Some(o) => o.number() }
+}
+
+fn render_op(op: Op) -> str {
+    match op {
+        .Load(word) => "load ${word.number()}",
+        .Store { word, value } => "store ${word.number()} $value",
+        .Add { word, delta } => "add ${word.number()} $delta",
+        .Get { from, field } => "get ${from.number()} ${field.number()}",
+        .Put { into, field, value } => "put ${into.number()} ${field.number()} ${target_number(value)}",
+        .Take => "take",
+        .Free(o) => "free ${o.number()}",
+        .Pause => "pause",
+    }
+}
+
+pub fn render(action: Action) -> str {
+    match action {
+        .Issue(op) => render_op(op),
+        .Finish(answer) => match answer {
+            .Done => "done",
+            .Value(value) => "done ${target_number(value)}",
+            .Object(o) => "done ${o.number()}",
+        },
+    }
+}

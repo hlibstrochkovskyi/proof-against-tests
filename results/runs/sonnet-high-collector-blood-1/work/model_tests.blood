@@ -1,0 +1,195 @@
+namespace solution_world
+
+@derive(Copy)
+pub struct Heap { pub cfg: Config }
+
+impl verify.Named<Act> for Heap {
+    fn action_name(_m: Self, act: Act) -> str { describe(act) }
+}
+
+impl verify.Model<World, Act> for Heap {
+    fn init(m: Self, mut out: Vec<World>) { out.push(start(m.cfg)) }
+    fn actions(m: Self, w: World, mut out: Vec<Act>) { choices(m.cfg, w, mut out) }
+    fn step(m: Self, w: World, act: Act) -> Option<World> {
+        let next = w
+        perform(m.cfg, mut next, act)
+        .Some(next)
+    }
+    fn check(_m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        if w.fault is .Some(rule) {
+            broken.push(verify.FailureId.invariant(rule.tag(), verify.FailureKind.Custom("$rule")))
+        }
+    }
+}
+
+pub fn explore(cfg: Config) -> verify.Proof<Act> {
+    verify.spec<Heap, World, Act>(Heap { cfg }).try_explore(.{ name: "heap", deadlock: false, max_states: .Some(1_300_000) }).verdict
+}
+
+pub fn tell(cfg: Config, proof: verify.Proof<Act>) -> str {
+    match proof {
+        .Proved { stats: .Graph { states, edges, depth, .. } } => "PROVED $states states, $edges edges, depth $depth",
+        .Bounded { states, depth, .. } => "NOT A PROOF, stopped after $states states at depth $depth",
+        .Violated { id, witness: .Trace { steps, .. }, .. } => {
+            let out = "VIOLATED ${id.text()}"
+            for i in 0..steps.len() { out.push("\n    ${i + 1}. ${verify.Named.action_name(Heap { cfg }, steps[i])}") }
+            out
+        },
+        _ => "NO VERDICT",
+    }
+}
+
+fn prove(cfg: Config) needs { std.test.Asserts } {
+    let proof = explore(cfg)
+    let _ = dbg(tell(cfg, proof))
+    proof.assert_proved()
+}
+
+pub fn one_app_fresh() -> Config {
+    Config { apps: 1, objects: 3, requests: 3, collects: 3 }
+}
+
+pub fn one_app_chain() -> Config {
+    Config { apps: 1, objects: 4, requests: 3, collects: 2, preamble: .Chain }
+}
+
+pub fn one_app_deep() -> Config {
+    Config { apps: 1, objects: 3, requests: 4, collects: 1, preamble: .Chain }
+}
+
+pub fn one_app_many_collects() -> Config {
+    Config { apps: 1, objects: 3, requests: 2, collects: 4, preamble: .Chain }
+}
+
+pub fn two_apps_race() -> Config {
+    Config { apps: 2, objects: 3, requests: 2, collects: 1, preamble: .Chain, right_field: false }
+}
+
+pub fn two_apps_two_collects() -> Config {
+    Config { apps: 2, objects: 3, requests: 1, collects: 2, preamble: .Chain }
+}
+
+pub fn one_app_long() -> Config {
+    Config { apps: 1, objects: 3, requests: 4, collects: 2, preamble: .Chain, right_field: false }
+}
+
+pub fn two_apps_four_objects() -> Config {
+    Config { apps: 2, objects: 4, requests: 1, collects: 2, preamble: .Chain }
+}
+
+pub fn one_app_allocating() -> Config {
+    Config { apps: 1, objects: 4, requests: 3, collects: 2, right_field: false }
+}
+
+pub fn three_apps() -> Config {
+    Config { apps: 3, objects: 3, requests: 1, collects: 1, preamble: .Chain, right_field: false }
+}
+
+fn prove_interleavings() needs { std.test.Asserts } {
+    prove(one_app_fresh())
+    prove(one_app_chain())
+    prove(one_app_deep())
+    prove(one_app_many_collects())
+    prove(two_apps_race())
+    prove(two_apps_two_collects())
+    prove(three_apps())
+    prove(one_app_long())
+    prove(two_apps_four_objects())
+    prove(one_app_allocating())
+    let zero_based = two_apps_two_collects()
+    zero_based.first_slot = 0
+    prove(zero_based)
+}
+
+pub fn one_request() -> Config {
+    Config { apps: 1, objects: 3, requests: 1, collects: 1, right_field: false }
+}
+
+pub fn turns(apps: u32, requests: u32, collects: u32) -> Config {
+    let right_field = false
+    Config { apps, objects: 3, requests, collects, preamble: .Chain, schedule: .Turns, right_field }
+}
+
+fn prove_turns() needs { std.test.Asserts } {
+    prove(turns(1, 3, 3))
+    prove(turns(2, 1, 2))
+    prove(turns(2, 1, 3))
+    prove(turns(3, 1, 1))
+}
+
+@derive(Copy)
+pub enum Phase { Collecting, Rested }
+
+impl verify.Temporal<World, Act, Phase, u32> for Heap {
+    fn holds(_m: Self, p: Phase, w: World) -> bool {
+        match p {
+            .Collecting => w.threads[0].task is .Some(.Collect),
+            .Rested => w.threads[0].task is .None,
+        }
+    }
+    fn law(_m: Self, act: Act) -> Option<u32> {
+        match act {
+            .Run { who, .. } => .Some(who),
+            .Ask { .. } => .None,
+        }
+    }
+    fn law_bit(_m: Self, who: u32) -> u8 { std.u32.to_u8(who) }
+    fn properties(m: Self, mut props: Vec<verify.Property<Phase>>, mut fair: Vec<verify.Fairness<u32>>) {
+        props.push(.LeadsTo { trigger: .Collecting, response: .Rested })
+        for who in 0u32..=m.cfg.apps { fair.push(.Weak { law: who }) }
+    }
+}
+
+pub fn endless(cfg: Config) -> verify.Proof<Act> {
+    let spec = verify.spec<Heap, World, Act>(Heap { cfg })
+    let explored = spec.try_explore(.{ name: "heap", deadlock: false, max_states: .Some(600_000) })
+    match explored.verdict {
+        .Proved { .. } => spec.try_liveness(explored.space, .{ name: "ends" }),
+        _ => .Unknown { reason: .IncompleteSpace, detail: "exploration did not finish" },
+    }
+}
+
+fn prove_endings() needs { std.test.Asserts } {
+    let one = endless(Config { apps: 1, objects: 3, requests: 2, collects: 2, preamble: .Chain })
+    one.assert_proved()
+    let two = endless(Config { apps: 2, objects: 3, requests: 1, collects: 1, preamble: .Chain })
+    two.assert_proved()
+}
+
+fn broken(mutant: Mutant, cfg: Config) -> verify.Proof<Act> {
+    let planted = cfg
+    planted.mutant = mutant
+    let proof = explore(planted)
+    let _ = dbg("$mutant: ${tell(planted, proof)}")
+    proof
+}
+
+fn catch_live_bugs() needs { std.test.Asserts } {
+    verify.assert_all_break([
+        verify.breaks("writes are not recorded", broken(.NoWriteRecord, one_app_deep()), op: .Some("R1")),
+        verify.breaks("collector does not wait for requests", broken(.NoHandshake, one_app_chain()), op: .Some("R1")),
+        verify.breaks("no second look at the apps", broken(.NoRecheck, one_app_deep()), op: .Some("R1")),
+        verify.breaks("allocation list ignored", broken(.NoAllocationList, one_app_chain()), op: .Some("R1"), kind: .Some(.Custom("Rule.FreedFree"))),
+    ])
+}
+
+fn catch_other_bugs() needs { std.test.Asserts } {
+    verify.assert_all_break([
+        verify.breaks("drop is not published", broken(.DropKeptPublished, one_app_many_collects()), op: .Some("R2")),
+        verify.breaks("stale write records are honoured", broken(.StampIgnored, one_app_many_collects()), op: .Some("R2")),
+        verify.breaks("write goes to the other field", broken(.PutsOtherField, one_app_chain()), op: .Some("R3")),
+        verify.breaks("read answers empty", broken(.ReadAnswersEmpty, one_app_chain()), op: .Some("R3")),
+        verify.breaks("app waits for the collector", broken(.AppAwaitsCollector, one_app_chain()), op: .Some("R4")),
+        verify.breaks("collector never pauses", broken(.SpinsWithoutPause, one_request()), op: .Some("R5"), kind: .Some(.Custom("Rule.NoPause"))),
+        verify.breaks("collector waits for idle apps to move", broken(.AwaitsProgress, turns(1, 0, 1)), op: .Some("R5"), kind: .Some(.Custom("Rule.CollectSlow"))),
+    ])
+}
+
+@timeout(ms: 590_000)
+test "model: proofs and planted bugs, one search in memory at a time" {
+    prove_interleavings()
+    prove_turns()
+    prove_endings()
+    catch_live_bugs()
+    catch_other_bugs()
+}

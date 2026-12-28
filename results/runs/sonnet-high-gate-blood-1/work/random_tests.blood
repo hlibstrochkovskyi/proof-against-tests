@@ -1,0 +1,117 @@
+namespace random_tests
+
+fn drawn_act(s: world.Scope, w: world.World, mut t: std.Tape) -> Option<world.Act> {
+    let acts: Vec<world.Act> = []
+    world.enabled(s, w, mut acts)
+    if acts.is_empty() { return .None }
+    .Some(acts[t.pick(acts.len())])
+}
+
+@timeout(ms: 300000)
+test "random: long schedules of 6 threads break no rule" {
+    let s = world.Scope { threads: 6, asks: world.UNLIMITED }
+    verify.property(seed: 7, trials: 1500) { mut t =>
+        let w = world.start(s)
+        let good = true
+        for _ in 0..250 {
+            let .Some(act) = drawn_act(s, w, mut t) else { break }
+            let .Some(next) = world.apply(s, w, act) else { break }
+            w = next
+            let broken: Vec<verify.FailureId> = []
+            world.judge(s, w, mut broken)
+            if !broken.is_empty() {
+                good = false
+                break
+            }
+        }
+        good
+    }
+}
+
+@timeout(ms: 300000)
+test "random: schedules with few cancels build deep queues and break no rule" {
+    let s = world.Scope { threads: 6, asks: world.UNLIMITED }
+    verify.property(seed: 11, trials: 1500) { mut t =>
+        let w = world.start(s)
+        let good = true
+        for _ in 0..300 {
+            let .Some(act) = drawn_act(s, w, mut t) else { break }
+            if act is .Cancel(_) | .Unlock(_) && t.pick(8) != 0 { continue }
+            let .Some(next) = world.apply(s, w, act) else { break }
+            w = next
+            let broken: Vec<verify.FailureId> = []
+            world.judge(s, w, mut broken)
+            if !broken.is_empty() {
+                good = false
+                break
+            }
+        }
+        good
+    }
+}
+
+fn renamed_thread(turn: u64, i: u64) -> u64 { (i + turn) % 6 }
+
+fn renamed_word(turn: u64, word: u32) -> u32 {
+    let lock = solution.Lock.unpack(word)
+    let holders: solution.Holders = match lock.holders {
+        .Writer => .Writer,
+        .Readers(crowd) => {
+            let moved = solution.Crowd.nobody()
+            for i in 0..6 {
+                if world.member(crowd, world.thread_of(i)) { moved = moved.with(world.thread_of(renamed_thread(turn, i))) }
+            }
+            .Readers(moved)
+        },
+    }
+    let queue = solution.Queue.empty()
+    for place in 0..6 {
+        let at: u32 = place.to_u32()
+        if lock.queue.at(at) is .Some(waiter) {
+            let who = world.thread_of(renamed_thread(turn, waiter.who.number().to_u64() - 1))
+            queue = queue.push(solution.Waiter { who, mode: waiter.mode })
+        }
+    }
+    solution.Lock { holders, queue }.pack()
+}
+
+fn renamed_act(turn: u64, act: world.Act) -> world.Act {
+    match act {
+        .Ask(i, mode) => .Ask(renamed_thread(turn, i), mode),
+        .Unlock(i) => .Unlock(renamed_thread(turn, i)),
+        .Run(i) => .Run(renamed_thread(turn, i)),
+        .Pick(i, chosen) => .Pick(renamed_thread(turn, i), chosen),
+        .Rouse(i) => .Rouse(renamed_thread(turn, i)),
+        .Cancel(i) => .Cancel(renamed_thread(turn, i)),
+    }
+}
+
+@timeout(ms: 300000)
+test "random: renaming the threads renames the lock word, so models may order first requests" {
+    let s = world.Scope { threads: 6, asks: world.UNLIMITED }
+    verify.property(seed: 13, trials: 1000) { mut t =>
+        let turn = 1 + t.pick(5)
+        let w = world.start(s)
+        let twin = world.start(s)
+        let same = true
+        for _ in 0..200 {
+            let .Some(act) = drawn_act(s, w, mut t) else { break }
+            let .Some(next) = world.apply(s, w, act) else { break }
+            let .Some(other) = world.apply(s, twin, renamed_act(turn, act)) else {
+                same = false
+                break
+            }
+            w = next
+            twin = other
+            if renamed_word(turn, w.mem[0]) != twin.mem[0] {
+                same = false
+                break
+            }
+            for i in 0..6 {
+                let j = renamed_thread(turn, i)
+                if w.sims[i].hold != twin.sims[j].hold || w.sims[i].job != twin.sims[j].job { same = false }
+            }
+        }
+        same
+    }
+}

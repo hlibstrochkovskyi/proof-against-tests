@@ -1,0 +1,135 @@
+namespace solution
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Doing {
+    Idle
+    AnnouncingRead { from: Obj, field: Field }
+    Reading
+    ClosingRead(Option<Obj>)
+    Clearing
+    AnnouncingWrite { into: Obj, field: Field, value: Obj }
+    AskingEpoch { into: Obj, field: Field, value: Obj }
+    Recording { into: Obj, field: Field, value: Obj }
+    Writing
+    ClosingWrite
+    AnnouncingNew
+    Taking
+    Listing(Obj)
+    ClosingNew(Obj)
+    Dropping
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct App {
+    pub slot: Slot
+    pub status: Status
+    pub written: Written
+    pub doing: Doing
+}
+
+pub fn App.start(slot: Slot) -> App {
+    App {
+        slot,
+        status: Status { count: 0, holds: ObjSet.none() },
+        written: Written { stamp: 0, set: ObjSet.none() },
+        doing: .Idle,
+    }
+}
+
+fn publish(a: App) -> Action {
+    .Issue(.Store { word: .Status(a.slot), value: a.status.encode() })
+}
+
+fn open_request(mut a: App, next: Doing) -> Action {
+    a.status = a.status.tick()
+    a.doing = next
+    publish(a)
+}
+
+fn close_request(mut a: App, gained: Option<Obj>, next: Doing) -> Action {
+    let status = a.status.tick()
+    if gained is .Some(o) { status.holds = status.holds.add(o) }
+    a.status = status
+    a.doing = next
+    publish(a)
+}
+
+fn finish(mut a: App, answer: Answer) -> Action {
+    a.doing = .Idle
+    .Finish(answer)
+}
+
+fn app_request(mut a: App, request: Request) -> Action {
+    match request {
+        .Read { from, field } => open_request(mut a, .AnnouncingRead { from, field }),
+        .Write { into, field, value } => match value {
+            .None => {
+                a.doing = .Clearing
+                .Issue(.Put { into, field, value: .None })
+            },
+            .Some(v) => open_request(mut a, .AnnouncingWrite { into, field, value: v }),
+        },
+        .New => open_request(mut a, .AnnouncingNew),
+        .Drop(o) => {
+            let status = a.status
+            status.holds = status.holds.remove(o)
+            a.status = status
+            a.doing = .Dropping
+            publish(a)
+        },
+        _ => finish(mut a, .Done),
+    }
+}
+
+fn app_reply(mut a: App, reply: Reply) -> Action {
+    let number = match reply { .Number(n) => n, .Ok => 0 }
+    match a.doing {
+        .Idle => .Finish(.Done),
+        .AnnouncingRead { from, field } => {
+            a.doing = .Reading
+            .Issue(.Get { from, field })
+        },
+        .Reading => {
+            let seen = Obj.from_id(number)
+            close_request(mut a, seen, .ClosingRead(seen))
+        },
+        .ClosingRead(seen) => finish(mut a, .Value(seen)),
+        .Clearing => finish(mut a, .Done),
+        .AnnouncingWrite { into, field, value } => {
+            a.doing = .AskingEpoch { into, field, value }
+            .Issue(.Load(.Epoch))
+        },
+        .AskingEpoch { into, field, value } => {
+            a.written = a.written.stamped(number, value)
+            a.doing = .Recording { into, field, value }
+            .Issue(.Store { word: .Written(a.slot), value: a.written.encode() })
+        },
+        .Recording { into, field, value } => {
+            a.doing = .Writing
+            .Issue(.Put { into, field, value: .Some(value) })
+        },
+        .Writing => close_request(mut a, .None, .ClosingWrite),
+        .ClosingWrite => finish(mut a, .Done),
+        .AnnouncingNew => {
+            a.doing = .Taking
+            .Issue(.Take)
+        },
+        .Taking => match Obj.from_id(number) {
+            .None => finish(mut a, .Done),
+            .Some(o) => {
+                a.doing = .Listing(o)
+                .Issue(.Add { word: .Allocated, delta: ObjSet.one(o).as_bits() })
+            },
+        },
+        .Listing(o) => close_request(mut a, .Some(o), .ClosingNew(o)),
+        .ClosingNew(o) => finish(mut a, .Object(o)),
+        .Dropping => finish(mut a, .Done),
+    }
+}
+
+pub fn App.step(mut a: App, input: Input) -> Action {
+    match input {
+        .Ask(request) => app_request(mut a, request),
+        .Got(reply) => app_reply(mut a, reply),
+    }
+}

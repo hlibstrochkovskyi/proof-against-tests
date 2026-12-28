@@ -313,6 +313,102 @@
    "R2": "tested",
    "R3": "tested",
    "R4": "tested",
+   "R5": "tested",
+   "R6": "tested"
+  },
+  "cost": 0.7255804,
+  "effort": "medium",
+  "ended": "success",
+  "episodes": 20545,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 197,
+   "tests": 555
+  },
+  "minutes": 4.1,
+  "model": "astra",
+  "name": "astra-medium-gate-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "gate",
+  "timed_out": false,
+  "tokens": {
+   "cached": 477571,
+   "input": 501275,
+   "output": 8623
+  },
+  "turns": 23
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested",
+   "R5": "tested"
+  },
+  "cost": 0.3824436,
+  "effort": "medium",
+  "ended": "success",
+  "episodes": 21041,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 149,
+   "tests": 435
+  },
+  "minutes": 2.4,
+  "model": "astra",
+  "name": "astra-medium-pqueue-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "pqueue",
+  "timed_out": false,
+  "tokens": {
+   "cached": 166469,
+   "input": 179306,
+   "output": 5329
+  },
+  "turns": 10
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested",
    "R5": "tested"
   },
   "cost": 0.6636544,
@@ -413,7 +509,7 @@
   "cost": 1.4636943999999998,
   "effort": "high",
   "ended": "success",
-  "episodes": 20065,
+  "episodes": 117786,
   "false_claims": [],
   "guard_kills": 0,
   "history": null,
@@ -462,7 +558,7 @@
   "cost": 3.0639756,
   "effort": "high",
   "ended": "success",
-  "episodes": 19574,
+  "episodes": 114848,
   "false_claims": [],
   "guard_kills": 0,
   "history": null,
@@ -510,7 +606,7 @@
   "cost": 0.7757784,
   "effort": "high",
   "ended": "success",
-  "episodes": 21041,
+  "episodes": 147282,
   "false_claims": [],
   "guard_kills": 0,
   "history": null,
@@ -557,7 +653,7 @@
   "cost": 2.127148,
   "effort": "high",
   "ended": "success",
-  "episodes": 21041,
+  "episodes": 147282,
   "false_claims": [],
   "guard_kills": 0,
   "history": null,
@@ -604,7 +700,7 @@
   "cost": 1.5839196,
   "effort": "high",
   "ended": "success",
-  "episodes": 23350,
+  "episodes": 163450,
   "false_claims": [],
   "guard_kills": 0,
   "history": null,
@@ -651,7 +747,7 @@
   "cost": 3.3953208,
   "effort": "high",
   "ended": "success",
-  "episodes": 23350,
+  "episodes": 163450,
   "false_claims": [],
   "guard_kills": 0,
   "history": null,
@@ -6618,6 +6714,55 @@
   "turns": 16
  },
  {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "proved",
+   "R6": "proved"
+  },
+  "cost": 1.9492367000000002,
+  "effort": "high",
+  "ended": "success",
+  "episodes": 19814,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 325,
+   "tests": 817
+  },
+  "minutes": 28.8,
+  "model": "sonnet",
+  "name": "sonnet-high-gate-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true
+  },
+  "solved": true,
+  "states": 1720580,
+  "task": "gate",
+  "timed_out": false,
+  "tokens": {
+   "cached": 4713227,
+   "input": 4861617,
+   "output": 88453
+  },
+  "turns": 49
+ },
+ {
   "arm": "rust",
   "broken": {},
   "bugs": [],
@@ -6716,5 +6861,52 @@
    "output": 73909
   },
   "turns": 18
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "proved"
+  },
+  "cost": 2.1021276,
+  "effort": "high",
+  "ended": "success",
+  "episodes": 23350,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 493,
+   "tests": 940
+  },
+  "minutes": 26.8,
+  "model": "sonnet",
+  "name": "sonnet-high-collector-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": true,
+  "states": 1191020,
+  "task": "collector",
+  "timed_out": false,
+  "tokens": {
+   "cached": 4102156,
+   "input": 4273835,
+   "output": 100534
+  },
+  "turns": 40
  }
 ]

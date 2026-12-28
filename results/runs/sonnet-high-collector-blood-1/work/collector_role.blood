@@ -1,0 +1,155 @@
+namespace solution
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Pass {
+    Roots
+    Check(ObjSet)
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Phase {
+    Opening
+    Looking { pass: Pass, slot: Slot, stuck: Option<u32> }
+    Pausing { pass: Pass, slot: Slot, stuck: u32 }
+    Gathering { pass: Pass, slot: Slot }
+    Listing
+    Scanning { candidates: ObjSet, at: Obj, field: Field }
+    Unlisting(ObjSet)
+    Freeing(ObjSet)
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Cycle { pub marked: ObjSet, pub scanned: ObjSet, pub phase: Phase }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Progress {
+    Resting
+    Collecting(Cycle)
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Collector {
+    pub apps: Slot
+    pub epoch: u32
+    pub progress: Progress
+}
+
+pub fn Collector.start(apps: Slot) -> Collector {
+    Collector { apps, epoch: 0, progress: .Resting }
+}
+
+fn look(mut c: Cycle, pass: Pass, slot: Slot, stuck: Option<u32>) -> Action {
+    c.phase = .Looking { pass, slot, stuck }
+    .Issue(.Load(.Status(slot)))
+}
+
+fn scan(mut c: Cycle, candidates: ObjSet) -> Action {
+    match c.marked.minus(c.scanned).lowest() {
+        .Some(at) => {
+            c.phase = .Scanning { candidates, at, field: .Left }
+            .Issue(.Get { from: at, field: .Left })
+        },
+        .None => look(mut c, .Check(candidates), .S0, .None),
+    }
+}
+
+fn free_next(mut c: Cycle, dead: ObjSet) -> Action {
+    match dead.lowest() {
+        .Some(o) => {
+            c.phase = .Freeing(dead.remove(o))
+            .Issue(.Free(o))
+        },
+        .None => .Finish(.Done),
+    }
+}
+
+fn sweep(mut c: Cycle, candidates: ObjSet) -> Action {
+    let dead = candidates.minus(c.marked)
+    if dead == ObjSet.none() { return .Finish(.Done) }
+    c.phase = .Unlisting(dead)
+    let bits = dead.as_bits()
+    .Issue(.Add { word: .Allocated, delta: std.u32.wrapping_sub(0, bits) })
+}
+
+fn end_pass(mut c: Cycle, pass: Pass) -> Action {
+    match pass {
+        .Roots => {
+            c.phase = .Listing
+            .Issue(.Load(.Allocated))
+        },
+        .Check(candidates) => if c.marked.minus(c.scanned) == ObjSet.none() {
+            sweep(mut c, candidates)
+        } else {
+            scan(mut c, candidates)
+        },
+    }
+}
+
+fn collector_reply(mut c: Cycle, apps: Slot, epoch: u32, reply: Reply) -> Action {
+    let number = match reply { .Number(n) => n, .Ok => 0 }
+    match c.phase {
+        .Opening => look(mut c, .Roots, .S0, .None),
+        .Looking { pass, slot, stuck } => {
+            let status = Status.decode(number)
+            let moved = match stuck { .None => false, .Some(word) => word != number }
+            if status.is_busy() && !moved {
+                c.phase = .Pausing { pass, slot, stuck: number }
+                return .Issue(.Pause)
+            }
+            c.marked = c.marked.join(status.holds)
+            c.phase = .Gathering { pass, slot }
+            .Issue(.Load(.Written(slot)))
+        },
+        .Pausing { pass, slot, stuck } => look(mut c, pass, slot, .Some(stuck)),
+        .Gathering { pass, slot } => {
+            c.marked = c.marked.join(Written.decode(number).of_epoch(epoch))
+            let next: Option<Slot> = if slot.number() < apps.number() { Slot.from_number(slot.number() + 1) } else { .None }
+            match next {
+                .Some(after) => look(mut c, pass, after, .None),
+                .None => end_pass(mut c, pass),
+            }
+        },
+        .Listing => scan(mut c, ObjSet.from_bits(number)),
+        .Scanning { candidates, at, field } => {
+            if Obj.from_id(number) is .Some(found) { c.marked = c.marked.add(found) }
+            match field {
+                .Left => {
+                    c.phase = .Scanning { candidates, at, field: .Right }
+                    .Issue(.Get { from: at, field: .Right })
+                },
+                .Right => {
+                    c.scanned = c.scanned.add(at)
+                    scan(mut c, candidates)
+                },
+            }
+        },
+        .Unlisting(dead) => free_next(mut c, dead),
+        .Freeing(rest) => free_next(mut c, rest),
+    }
+}
+
+pub fn Collector.step(mut k: Collector, input: Input) -> Action {
+    match input {
+        .Ask(request) => match request {
+            .Collect => {
+                k.epoch = std.u32.wrapping_add(k.epoch, 1)
+                let root = ObjSet.one(Obj.first())
+                k.progress = .Collecting(Cycle { marked: root, scanned: ObjSet.none(), phase: .Opening })
+                .Issue(.Store { word: .Epoch, value: k.epoch })
+            },
+            _ => .Finish(.Done),
+        },
+        .Got(reply) => match k.progress {
+            .Resting => .Finish(.Done),
+            .Collecting(found) => {
+                let cycle = found
+                let action = collector_reply(mut cycle, k.apps, k.epoch, reply)
+                k.progress = match action {
+                    .Issue(_) => .Collecting(cycle),
+                    .Finish(_) => .Resting,
+                }
+                action
+            },
+        },
+    }
+}

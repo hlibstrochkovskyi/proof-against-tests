@@ -1,0 +1,10 @@
+{
+  "rules": {
+    "R1": {"status": "proved", "how": "Exhaustive search of the real program over every interleaving and request choice within these bounds: 1 app (3-4 objects, up to 4 requests, up to 4 collects), 2 apps (3-4 objects, 1-2 requests, 1-2 collects) and 3 apps (3 objects, 1 request, 1 collect), from an empty heap or a prebuilt chain, some with field 0 only; also random tests with up to 4 apps and 16 objects."},
+    "R2": {"status": "proved", "how": "Ghost garbage set taken at each collect's arrival and required empty when the next one ends, in the same exhaustive searches (up to 4 collects, up to 2 apps across 2 collects); longer runs, including the 16-bit epoch tag wrapping, are only tested."},
+    "R3": {"status": "proved", "how": "Every read answer is checked against the values the field had during the request and every put against the pending write, in the same exhaustive searches and bounds as R1."},
+    "R4": {"status": "proved", "how": "Each app request's own steps are counted against 40 in every exhaustive search within the R1 bounds; no app request has a loop and the longest is 5 steps."},
+    "R5": {"status": "proved", "how": "The 4000-step limit is checked for every request choice under strict one-operation round-robin turns (1 app 3x3, 2 apps 1x2, 3 apps 1x1 as requests x collects, field 0 only); the 1500-step pause limit in all searches; collects also end under weak fairness for 1 app (2 requests, 2 collects) and 2 apps (1, 1); other turn orders and 4 apps are random tested."}
+  },
+  "bugs": []
+}

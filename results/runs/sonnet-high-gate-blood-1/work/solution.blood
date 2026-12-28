@@ -1,0 +1,381 @@
+namespace solution
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum ThreadId { T1, T2, T3, T4, T5, T6 }
+
+pub fn ThreadId.number(t: ThreadId) -> u32 {
+    match t { .T1 => 1, .T2 => 2, .T3 => 3, .T4 => 4, .T5 => 5, .T6 => 6 }
+}
+
+pub fn ThreadId.from_number(n: u32) -> Option<ThreadId> {
+    match n {
+        1 => .Some(.T1),
+        2 => .Some(.T2),
+        3 => .Some(.T3),
+        4 => .Some(.T4),
+        5 => .Some(.T5),
+        6 => .Some(.T6),
+        _ => .None,
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Mode { Read, Write }
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Waiter { pub who: ThreadId, pub mode: Mode }
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Crowd { priv bits: u32 }
+
+pub fn Crowd.nobody() -> Crowd { Crowd { bits: 0 } }
+
+priv fn seat_bit(t: ThreadId) -> u32 {
+    let one: u32 = 1
+    one << (t.number() - 1)
+}
+
+pub fn Crowd.with(c: Crowd, t: ThreadId) -> Crowd { Crowd { bits: c.bits | seat_bit(t) } }
+
+pub fn Crowd.without(c: Crowd, t: ThreadId) -> Crowd { Crowd { bits: c.bits & ~seat_bit(t) } }
+
+pub fn Crowd.is_empty(c: Crowd) -> bool { c.bits == 0 }
+
+const SLOT_BITS: u32 = 4
+const SLOT_MASK: u32 = 15
+const WRITE_FLAG: u32 = 8
+const NUMBER_MASK: u32 = 7
+const SLOTS: u32 = 6
+const QUEUE_MASK: u32 = 16_777_215
+const READERS_SHIFT: u32 = 24
+const READERS_MASK: u32 = 63
+const WRITER_BIT: u32 = 1_073_741_824
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Queue { priv slots: u32 }
+
+priv fn slot_of(w: Waiter) -> u32 {
+    match w.mode { .Read => w.who.number(), .Write => w.who.number() | WRITE_FLAG }
+}
+
+priv fn waiter_in(slot: u32) -> Option<Waiter> {
+    let mode: Mode = if slot & WRITE_FLAG == 0 { .Read } else { .Write }
+    match ThreadId.from_number(slot & NUMBER_MASK) {
+        .Some(who) => .Some(Waiter { who, mode }),
+        .None => .None,
+    }
+}
+
+pub fn Queue.empty() -> Queue { Queue { slots: 0 } }
+
+pub fn Queue.is_empty(q: Queue) -> bool { q.slots == 0 }
+
+pub fn Queue.head(q: Queue) -> Option<Waiter> { waiter_in(q.slots & SLOT_MASK) }
+
+pub fn Queue.at(q: Queue, position: u32) -> Option<Waiter> {
+    if position >= SLOTS { return .None }
+    waiter_in((q.slots >> (position * SLOT_BITS)) & SLOT_MASK)
+}
+
+pub fn Queue.len(q: Queue) -> u32 {
+    let n: u32 = 0
+    while n < SLOTS && q.at(n) is .Some(_) { n += 1 }
+    n
+}
+
+pub fn Queue.after_head(q: Queue) -> Queue { Queue { slots: q.slots >> SLOT_BITS } }
+
+pub fn Queue.push(q: Queue, w: Waiter) -> Queue {
+    let n = q.len()
+    if n >= SLOTS || q.contains(w.who) { return q }
+    Queue { slots: q.slots | (slot_of(w) << (n * SLOT_BITS)) }
+}
+
+pub fn Queue.contains(q: Queue, who: ThreadId) -> bool {
+    for i in 0..SLOTS {
+        if q.at(i) is .Some(w) && w.who == who { return true }
+    }
+    false
+}
+
+pub fn Queue.remove(q: Queue, who: ThreadId) -> Queue {
+    let kept = Queue.empty()
+    for i in 0..SLOTS {
+        if q.at(i) is .Some(w) && w.who != who { kept = kept.push(w) }
+    }
+    kept
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Holders {
+    Readers(Crowd)
+    Writer
+}
+
+pub fn Holders.is_free(h: Holders) -> bool {
+    match h { .Readers(c) => c.is_empty(), .Writer => false }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Lock { pub holders: Holders, pub queue: Queue }
+
+pub fn Lock.free() -> Lock { Lock { holders: .Readers(Crowd.nobody()), queue: Queue.empty() } }
+
+pub fn Lock.pack(l: Lock) -> u32 {
+    let held: u32 = match l.holders { .Readers(c) => c.bits << READERS_SHIFT, .Writer => WRITER_BIT }
+    held | l.queue.slots
+}
+
+pub fn Lock.unpack(word: u32) -> Lock {
+    let holders: Holders = if word & WRITER_BIT != 0 {
+        .Writer
+    } else {
+        .Readers(Crowd { bits: (word >> READERS_SHIFT) & READERS_MASK })
+    }
+    Lock { holders, queue: Queue { slots: word & QUEUE_MASK } }
+}
+
+@derive(Copy)
+pub struct Settled { pub lock: Lock, pub granted: Crowd }
+
+pub fn Lock.settle(l: Lock) -> Settled {
+    let lock = l
+    let granted = Crowd.nobody()
+    while lock.queue.head() is .Some(w) {
+        let .Readers(readers) = lock.holders else { break }
+        match w.mode {
+            .Read => { lock.holders = .Readers(readers.with(w.who)) },
+            .Write => {
+                if !readers.is_empty() { break }
+                lock.holders = .Writer
+            },
+        }
+        lock.queue = lock.queue.after_head()
+        granted = granted.with(w.who)
+    }
+    Settled { lock, granted }
+}
+
+pub fn Lock.join(l: Lock, w: Waiter) -> Settled {
+    Lock { holders: l.holders, queue: l.queue.push(w) }.settle()
+}
+
+pub fn Lock.leave(l: Lock, who: ThreadId) -> Settled {
+    Lock { holders: l.holders, queue: l.queue.remove(who) }.settle()
+}
+
+pub fn Lock.released(l: Lock, who: ThreadId, mode: Mode) -> Lock {
+    let holders: Holders = match mode {
+        .Write => .Readers(Crowd.nobody()),
+        .Read => match l.holders { .Readers(c) => .Readers(c.without(who)), .Writer => .Writer },
+    }
+    Lock { holders, queue: l.queue }
+}
+
+pub fn release_delta(who: ThreadId, mode: Mode) -> u32 {
+    let held: u32 = match mode { .Read => seat_bit(who) << READERS_SHIFT, .Write => WRITER_BIT }
+    std.u32.MAX - held + 1
+}
+
+@derive(Copy, Eq, Ord, Hash)
+priv enum After {
+    Hold(Waiter)
+    GiveUp(ThreadId)
+    Released(ThreadId)
+    Watch(Waiter)
+}
+
+@derive(Copy, Eq, Ord, Hash)
+priv enum Phase {
+    Unnamed
+    Idle(ThreadId)
+    Holding(ThreadId, Mode)
+    Joining(Waiter, Lock)
+    Looking(Waiter)
+    Sleeping(Waiter)
+    Leaving(Waiter)
+    Helping(Waiter, Lock)
+    Quitting(Waiter, Lock)
+    Waking(After)
+    Releasing(ThreadId, Mode)
+    Settling(ThreadId, Lock)
+}
+
+@derive(Copy)
+priv enum Input {
+    Name(ThreadId)
+    Ask(Mode)
+    Unlock
+    Number(u32)
+    Stale
+    Woke
+    Cancel
+    Unreadable
+}
+
+@derive(Copy)
+priv enum Output {
+    Load
+    Cas(Lock, Lock)
+    Add(u32)
+    Wait(Lock)
+    Wake
+    Done
+    GaveUp
+}
+
+@derive(Copy)
+priv struct Move { phase: Phase, output: Output }
+
+priv fn go(phase: Phase, output: Output) -> Move { Move { phase, output } }
+
+priv fn join_from(w: Waiter, l: Lock) -> Move {
+    let next = l.join(w).lock
+    go(.Joining(w, l), .Cas(l, next))
+}
+
+priv fn observe(w: Waiter, l: Lock) -> Move {
+    if !l.queue.contains(w.who) { return go(.Holding(w.who, w.mode), .Done) }
+    let settled = l.settle()
+    if settled.granted.is_empty() { return go(.Sleeping(w), .Wait(l)) }
+    go(.Helping(w, l), .Cas(l, settled.lock))
+}
+
+priv fn resume(after: After) -> Move {
+    match after {
+        .Hold(w) => go(.Holding(w.who, w.mode), .Done),
+        .GiveUp(who) => go(.Idle(who), .GaveUp),
+        .Released(who) => go(.Idle(who), .Done),
+        .Watch(w) => go(.Looking(w), .Load),
+    }
+}
+
+priv fn committed(w: Waiter, settled: Settled) -> Move {
+    let after: After = if settled.lock.queue.contains(w.who) { .Watch(w) } else { .Hold(w) }
+    if !settled.granted.without(w.who).is_empty() { return go(.Waking(after), .Wake) }
+    if settled.lock.queue.contains(w.who) { observe(w, settled.lock) } else { resume(after) }
+}
+
+priv fn quit(w: Waiter, l: Lock) -> Move {
+    if !l.queue.contains(w.who) { return go(.Holding(w.who, w.mode), .Done) }
+    let next = l.leave(w.who).lock
+    go(.Quitting(w, l), .Cas(l, next))
+}
+
+priv fn pass_on(who: ThreadId, l: Lock) -> Move {
+    let settled = l.settle()
+    if settled.granted.is_empty() { return go(.Waking(.Released(who)), .Wake) }
+    go(.Settling(who, l), .Cas(l, settled.lock))
+}
+
+priv fn advance(phase: Phase, input: Input) -> Option<Move> {
+    match phase {
+        .Unnamed => {
+            if input is .Name(me) { return .Some(go(.Idle(me), .Done)) }
+        },
+        .Idle(me) => {
+            if input is .Ask(mode) { return .Some(join_from(Waiter { who: me, mode }, Lock.free())) }
+        },
+        .Holding(me, mode) => {
+            if input is .Unlock { return .Some(go(.Releasing(me, mode), .Add(release_delta(me, mode)))) }
+        },
+        .Joining(w, from) => {
+            if input is .Number(seen) {
+                if seen == from.pack() { return .Some(committed(w, from.join(w))) }
+                return .Some(join_from(w, Lock.unpack(seen)))
+            }
+        },
+        .Looking(w) => {
+            if input is .Number(seen) { return .Some(observe(w, Lock.unpack(seen))) }
+        },
+        .Sleeping(w) => {
+            match input {
+                .Stale | .Woke => { return .Some(go(.Looking(w), .Load)) },
+                .Cancel => { return .Some(go(.Leaving(w), .Load)) },
+                _ => {},
+            }
+        },
+        .Leaving(w) => {
+            if input is .Number(seen) { return .Some(quit(w, Lock.unpack(seen))) }
+        },
+        .Helping(w, from) => {
+            if input is .Number(seen) {
+                if seen == from.pack() { return .Some(committed(w, from.settle())) }
+                return .Some(observe(w, Lock.unpack(seen)))
+            }
+        },
+        .Quitting(w, from) => {
+            if input is .Number(seen) {
+                if seen != from.pack() { return .Some(quit(w, Lock.unpack(seen))) }
+                if from.leave(w.who).granted.is_empty() { return .Some(go(.Idle(w.who), .GaveUp)) }
+                return .Some(go(.Waking(.GiveUp(w.who)), .Wake))
+            }
+        },
+        .Waking(after) => {
+            if input is .Number(_) { return .Some(resume(after)) }
+        },
+        .Releasing(me, mode) => {
+            if input is .Number(seen) {
+                let left = Lock.unpack(seen).released(me, mode)
+                if left.queue.is_empty() || !left.holders.is_free() { return .Some(go(.Idle(me), .Done)) }
+                return .Some(pass_on(me, left))
+            }
+        },
+        .Settling(me, from) => {
+            if input is .Number(seen) {
+                if seen == from.pack() { return .Some(go(.Waking(.Released(me)), .Wake)) }
+                return .Some(pass_on(me, Lock.unpack(seen)))
+            }
+        },
+    }
+    .None
+}
+
+priv fn parse_thread(line: str) -> Input {
+    let numbers: [u32; 6] = [1, 2, 3, 4, 5, 6]
+    for id in numbers {
+        if line == "thread $id" && ThreadId.from_number(id) is .Some(who) { return .Name(who) }
+    }
+    .Unreadable
+}
+
+priv fn parse_number(line: str) -> Input {
+    let n = std.num.parse_u64(line) ?? 4_294_967_296
+    if n > 4_294_967_295 { return .Unreadable }
+    .Number(n.to_u32())
+}
+
+priv fn parse(line: str) -> Input {
+    match line {
+        "lock_read" => .Ask(.Read),
+        "lock_write" => .Ask(.Write),
+        "unlock" => .Unlock,
+        "stale" => .Stale,
+        "woke" => .Woke,
+        "cancel" => .Cancel,
+        _ => if line.starts_with("thread ") { parse_thread(line) } else { parse_number(line) },
+    }
+}
+
+priv fn render(output: Output) -> str {
+    match output {
+        .Load => "load 0",
+        .Cas(old, new) => "cas 0 ${old.pack()} ${new.pack()}",
+        .Add(delta) => "add 0 $delta",
+        .Wait(l) => "wait 0 ${l.pack()}",
+        .Wake => "wake 0 6",
+        .Done => "done",
+        .GaveUp => "gave_up",
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Machine { priv phase: Phase }
+
+pub fn new() -> Machine { Machine { phase: .Unnamed } }
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    let .Some(next) = advance(m.phase, parse(line)) else { return "done" }
+    m.phase = next.phase
+    render(next.output)
+}

@@ -1,0 +1,10 @@
+{
+  "rules": {
+    "R1": {"status":"tested","how":"A separate FIFO runs the original requests in successful append order and checks answers under random schedules and all interleavings of a two-request race."},
+    "R2": {"status":"tested","how":"Crashes choose per-word versions and the model checks that the surviving prefix includes every confirmed request, then exercises the recovered queue."},
+    "R3": {"status":"tested","how":"The model replays surviving requests and checks every ready count and last result, including after interrupted starts."},
+    "R4": {"status":"tested","how":"The simulator limits solo execution to 3000 steps, including probes with other threads suspended and recovery of a 160-entry log."},
+    "R5": {"status":"tested","how":"The simulator counts saves during each uninterrupted run of a put or take and rejects more than ten."}
+  },
+  "bugs": []
+}

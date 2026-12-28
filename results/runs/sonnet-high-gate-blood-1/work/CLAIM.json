@@ -1,0 +1,11 @@
+{
+  "rules": {
+    "R1": { "status": "proved", "how": "Checked in every state of: 2 and 3 threads with unlimited requests and all cancels and spurious wakes; 4 threads with one request each in every read/write mix (same-mode threads ask first in id order) with cancels and spurious wakes; 5 threads pre-queued in every mix with every release and cancel order, and 6 pre-queued in every mix without cancels (with cancels only for writers at places 1,4 or 2,6), no spurious wakes; 6 readers once each." },
+    "R2": { "status": "proved", "how": "Same bounds as R1: in every state where all threads are asleep or between requests, some sleeper conflicts with a holder." },
+    "R3": { "status": "proved", "how": "Same bounds as R1: a ghost set records every conflicting request that had slept and not been cancelled when a request arrived, and it must be empty when that request gets done." },
+    "R4": { "status": "proved", "how": "Same bounds as R1: whenever no writer holds, is inside lock_write or has not yet issued its first unlock operation, every running or newly arriving reader finishes alone, and no reader sleeps unless a write unlock is still in progress (a case no program can avoid)." },
+    "R5": { "status": "proved", "how": "Same bounds as R1: from every reachable state each running thread, run alone, finishes or falls asleep within 60 memory operations." },
+    "R6": { "status": "proved", "how": "Same bounds as R1: no request that began with every other thread idle and not holding issues wait or wake before another thread starts, and from every quiet state a solo lock and unlock of each mode uses neither." }
+  },
+  "bugs": []
+}

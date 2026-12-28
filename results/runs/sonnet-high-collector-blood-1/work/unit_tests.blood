@@ -1,0 +1,66 @@
+namespace solution_world
+
+fn until_done(cfg: Config, mut w: World, who: u32, request: solution.Request) {
+    perform(cfg, mut w, .Ask { who, request })
+    while w.threads[who.to_u64()].pending is .Some(_) && w.fault is .None {
+        let free = every_object(cfg).minus(w.taken)
+        let pick: u32 = match free.lowest() { .None => 0, .Some(o) => o.number() }
+        perform(cfg, mut w, .Run { who, pick })
+    }
+}
+
+fn numbered(n: u32) -> solution.Obj { solution.Obj.from_id(n) ?? solution.Obj.first() }
+
+test "stale write records stay harmless when the epoch tag wraps around" {
+    let cfg = Config { apps: 1, objects: 4, requests: 100_000, collects: 100_000, wire: .Text }
+    let w = start(cfg)
+    until_done(cfg, mut w, 0, .Collect)
+    until_done(cfg, mut w, 1, .New)
+    until_done(cfg, mut w, 1, .Write { into: numbered(1), field: .Left, value: .Some(numbered(2)) })
+    until_done(cfg, mut w, 1, .Write { into: numbered(1), field: .Left, value: .None })
+    until_done(cfg, mut w, 1, .Drop(numbered(2)))
+    for k in 0u32..70_000 {
+        until_done(cfg, mut w, 0, .Collect)
+        w.threads[0].left = 100_000
+        if k % 30_000 == 0 { assert w.fault is .None }
+    }
+    assert w.fault is .None
+    assert !contains(w.taken, numbered(2))
+}
+
+test "the request counter wraps around while the collector waits on it" {
+    let cfg = Config { apps: 1, objects: 4, requests: 200_000, collects: 100_000, schedule: .Fair }
+    let w = start(cfg)
+    for _ in 0u32..34_000 {
+        until_done(cfg, mut w, 1, .Read { from: numbered(1), field: .Left })
+    }
+    perform(cfg, mut w, .Ask { who: 1, request: .Read { from: numbered(1), field: .Left } })
+    perform(cfg, mut w, .Ask { who: 0, request: .Collect })
+    for _ in 0..200 {
+        if w.threads[0].pending is .Some(_) { perform(cfg, mut w, .Run { who: 0, pick: 0 }) }
+        if w.threads[1].pending is .Some(_) { perform(cfg, mut w, .Run { who: 1, pick: 0 }) }
+    }
+    assert w.fault is .None
+    assert w.threads[0].task is .None
+}
+
+test "the text protocol answers exactly one line per line" {
+    let app = solution.new()
+    assert solution.answer(mut app, "app 1 2 16") == "done"
+    assert solution.answer(mut app, "rest") == "done"
+    assert solution.answer(mut app, "new") == "store 3 65536"
+    assert solution.answer(mut app, "ok") == "take"
+    assert solution.answer(mut app, "16") == "add 1 32768"
+    assert solution.answer(mut app, "0") == "store 3 163840"
+    assert solution.answer(mut app, "ok") == "done 16"
+    assert solution.answer(mut app, "read 1 1") == "store 3 229376"
+    assert solution.answer(mut app, "ok") == "get 1 1"
+    assert solution.answer(mut app, "0") == "store 3 294912"
+    assert solution.answer(mut app, "ok") == "done 0"
+    assert solution.answer(mut app, "drop 16") == "store 3 262144"
+    assert solution.answer(mut app, "ok") == "done"
+    let gc = solution.new()
+    assert solution.answer(mut gc, "collector 2 16") == "done"
+    assert solution.answer(mut gc, "collect") == "store 0 1"
+    assert solution.answer(mut gc, "ok") == "load 2"
+}

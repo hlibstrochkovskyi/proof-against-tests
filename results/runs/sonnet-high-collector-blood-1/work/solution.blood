@@ -1,0 +1,44 @@
+namespace solution
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Machine {
+    Fresh
+    Mutator(App)
+    Gc(Collector)
+}
+
+pub fn new() -> Machine { .Fresh }
+
+pub fn step(mut m: Machine, input: Input) -> Action {
+    let current = m
+    match current {
+        .Fresh => match input {
+            .Ask(request) => match request {
+                .StartApp(slot) => { m = .Mutator(App.start(slot)) },
+                .StartCollector(apps) => { m = .Gc(Collector.start(apps)) },
+                _ => {},
+            },
+            .Got(_) => {},
+        },
+        .Mutator(found) => {
+            let thread = found
+            let action = thread.step(input)
+            m = .Mutator(thread)
+            return action
+        },
+        .Gc(found) => {
+            let thread = found
+            let action = thread.step(input)
+            m = .Gc(thread)
+            return action
+        },
+    }
+    .Finish(.Done)
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    match parse(line) {
+        .Some(input) => render(step(mut m, input)),
+        .None => "done",
+    }
+}

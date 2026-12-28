@@ -1,0 +1,640 @@
+namespace solution_world
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Rule {
+    FreedLive
+    FreedFree
+    StaleAnswer
+    GarbageStayed
+    WrongRead
+    WrongWrite
+    AppSlow
+    CollectSlow
+    NoPause
+    Protocol
+}
+
+pub fn Rule.tag(r: Rule) -> str {
+    match r {
+        .FreedLive | .FreedFree | .StaleAnswer => "R1",
+        .GarbageStayed => "R2",
+        .WrongRead | .WrongWrite => "R3",
+        .AppSlow => "R4",
+        .CollectSlow | .NoPause => "R5",
+        .Protocol => "protocol",
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Mutant {
+    Sound
+    NoWriteRecord
+    NoHandshake
+    NoRecheck
+    NoAllocationList
+    DropKeptPublished
+    StampIgnored
+    PutsOtherField
+    ReadAnswersEmpty
+    AppAwaitsCollector
+    AwaitsProgress
+    SpinsWithoutPause
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Preamble { Fresh, Chain }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Schedule { Anyone, Turns, Fair }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Wire { Typed, Text }
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Config {
+    pub apps: u32
+    pub objects: u32
+    pub first_slot: u32 = 1
+    pub requests: u32
+    pub collects: u32
+    pub right_field: bool = true
+    pub schedule: Schedule = .Anyone
+    pub wire: Wire = .Typed
+    pub mutant: Mutant = .Sound
+    pub preamble: Preamble = .Fresh
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Thread {
+    pub machine: solution.Machine
+    pub pending: Option<solution.Op>
+    pub task: Option<solution.Request>
+    pub held: solution.ObjSet
+    pub seen: solution.ObjSet
+    pub lost: solution.ObjSet
+    pub values: u32
+    pub puts: u8
+    pub steps: u16
+    pub left: u32
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct World {
+    pub threads: [Thread; 5]
+    pub heap: [u32; 17]
+    pub words: [u32; 12]
+    pub taken: solution.ObjSet
+    pub garbage: solution.ObjSet
+    pub due: solution.ObjSet
+    pub since_pause: u32
+    pub turn: u32
+    pub fault: Option<Rule>
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Act {
+    Ask { who: u32, request: solution.Request }
+    Run { who: u32, pick: u32 }
+}
+
+pub fn contains(s: solution.ObjSet, o: solution.Obj) -> bool {
+    s.minus(solution.ObjSet.one(o)) != s
+}
+
+fn idle_thread() -> Thread {
+    Thread {
+        machine: solution.new(),
+        pending: .None,
+        task: .None,
+        held: solution.ObjSet.none(),
+        seen: solution.ObjSet.none(),
+        lost: solution.ObjSet.none(),
+        values: 0,
+        puts: 0,
+        steps: 0,
+        left: 0,
+    }
+}
+
+pub fn every_object(cfg: Config) -> solution.ObjSet {
+    solution.ObjSet.from_bits((1u32 << cfg.objects) - 1)
+}
+
+pub fn slot_of(cfg: Config, who: u32) -> solution.Slot {
+    solution.Slot.from_number(who - 1 + cfg.first_slot) ?? .S0
+}
+
+pub fn highest_slot(cfg: Config) -> solution.Slot {
+    solution.Slot.from_number(cfg.apps) ?? .S4
+}
+
+fn settle(cfg: Config, mut w: World, who: u64, request: solution.Request) {
+    ask(cfg, mut w, who, request)
+    while w.threads[who].pending is .Some(_) && w.fault is .None {
+        let free = every_object(cfg).minus(w.taken)
+        let pick: u32 = match free.lowest() { .None => 0, .Some(o) => o.number() }
+        run(cfg, mut w, who, pick)
+    }
+}
+
+fn object(n: u32) -> solution.Obj {
+    solution.Obj.from_id(n) ?? solution.Obj.first()
+}
+
+fn prepare(cfg: Config, mut w: World) {
+    if cfg.preamble == .Fresh { return }
+    let script: [solution.Request; 6] = [
+        .New,
+        .Write { into: object(1), field: .Left, value: .Some(object(2)) },
+        .New,
+        .Write { into: object(2), field: .Left, value: .Some(object(3)) },
+        .Drop(object(2)),
+        .Drop(object(3)),
+    ]
+    w.threads[1].left = 6
+    for k in 0u64..6 {
+        if w.fault is .None { settle(cfg, mut w, 1, script[k]) }
+    }
+    w.threads[1].left = cfg.requests
+}
+
+pub fn start(cfg: Config) -> World {
+    let w = World {
+        threads: [idle_thread(), idle_thread(), idle_thread(), idle_thread(), idle_thread()],
+        heap: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        words: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        taken: solution.ObjSet.one(solution.Obj.first()),
+        garbage: solution.ObjSet.none(),
+        due: solution.ObjSet.none(),
+        since_pause: 0,
+        turn: 0,
+        fault: .None,
+    }
+    let gc = w.threads[0]
+    gc.left = cfg.collects
+    let _ = talk(cfg, mut gc.machine, .None, .Ask(.StartCollector(highest_slot(cfg))))
+    w.threads[0] = gc
+    for who in 1u32..=cfg.apps {
+        let t = w.threads[who.to_u64()]
+        t.left = cfg.requests
+        t.held = solution.ObjSet.one(solution.Obj.first())
+        let _ = talk(cfg, mut t.machine, .None, .Ask(.StartApp(slot_of(cfg, who))))
+        w.threads[who.to_u64()] = t
+    }
+    prepare(cfg, mut w)
+    w
+}
+
+pub fn field_of(w: World, o: solution.Obj, f: solution.Field) -> u32 {
+    (w.heap[o.number().to_u64()] >> (f.number() * 8)) & 0xFF
+}
+
+fn set_field(mut w: World, o: solution.Obj, f: solution.Field, value: u32) {
+    let at = o.number().to_u64()
+    let shift = f.number() * 8
+    let cleared = w.heap[at] & ((0xFF << shift) ^ 0xFFFF_FFFF)
+    w.heap[at] = cleared | (value << shift)
+    for who in 1u32..=4 {
+        let t = w.threads[who.to_u64()]
+        if t.task is .Some(.Read { from, field }) && from == o && field == f {
+            t.values = t.values | (1u32 << value)
+            w.threads[who.to_u64()] = t
+        }
+    }
+}
+
+pub fn reachable(w: World, roots: solution.ObjSet) -> solution.ObjSet {
+    let found = roots
+    let pending = roots
+    while pending.lowest() is .Some(o) {
+        pending = pending.remove(o)
+        for f in 0u32..2 {
+            let field: solution.Field = if f == 0 { .Left } else { .Right }
+            if solution.Obj.from_id(field_of(w, o, field)) is .Some(child) && !contains(found, child) {
+                found = found.add(child)
+                pending = pending.add(child)
+            }
+        }
+    }
+    found
+}
+
+fn held_by_apps(w: World) -> solution.ObjSet {
+    let held = solution.ObjSet.one(solution.Obj.first())
+    for who in 1u64..5 { held = held.join(w.threads[who].held) }
+    held
+}
+
+pub fn live(w: World) -> solution.ObjSet { reachable(w, held_by_apps(w)) }
+
+pub fn garbage_now(w: World) -> solution.ObjSet {
+    let roots = held_by_apps(w)
+    for who in 1u64..5 {
+        if w.threads[who].task is .Some(_) { roots = roots.join(w.threads[who].seen) }
+    }
+    w.taken.minus(reachable(w, roots))
+}
+
+fn blame(mut w: World, rule: Rule) {
+    if w.fault is .None { w.fault = .Some(rule) }
+}
+
+fn word_of(part: str) -> u32 {
+    let parsed = (try std.num.parse_u64(part)).ok()
+    assert parsed.is_some()
+    std.u64.to_u32(parsed ?? 0)
+}
+
+fn words_named(text: str) -> solution.Word {
+    let n = word_of(text)
+    if n == 0 { return .Epoch }
+    if n == 1 { return .Allocated }
+    if n < 7 { return .Status(solution.Slot.from_number(n - 2) ?? .S0) }
+    .Written(solution.Slot.from_number(n - 7) ?? .S0)
+}
+
+fn obj_named(text: str) -> solution.Obj {
+    solution.Obj.from_id(word_of(text)) ?? solution.Obj.first()
+}
+
+fn field_named(text: str) -> solution.Field {
+    if text == "0" { .Left } else { .Right }
+}
+
+fn read_back(request: Option<solution.Request>, text: str) -> solution.Action {
+    let parts = text.split(" ")
+    let n = parts.len()
+    let a: str = if n > 1 { parts[1].clone() } else { "" }
+    let b: str = if n > 2 { parts[2].clone() } else { "" }
+    let c: str = if n > 3 { parts[3].clone() } else { "" }
+    let d: str = if n > 4 { parts[4].clone() } else { "" }
+    let verb: str = parts[0].clone()
+    match verb {
+        "load" => .Issue(.Load(words_named(a))),
+        "store" => .Issue(.Store { word: words_named(a), value: word_of(b) }),
+        "add" => .Issue(.Add { word: words_named(a), delta: word_of(b) }),
+        "get" => .Issue(.Get { from: obj_named(a), field: field_named(b) }),
+        "put" => .Issue(.Put { into: obj_named(a), field: field_named(b), value: solution.Obj.from_id(word_of(c)) }),
+        "take" => .Issue(.Take),
+        "free" => .Issue(.Free(obj_named(a))),
+        "pause" => .Issue(.Pause),
+        _ => {
+            assert verb == "done" && d == "" && c == ""
+            match request {
+                .Some(.Read { .. }) => .Finish(.Value(solution.Obj.from_id(word_of(a)))),
+                .Some(.New) => .Finish(.Object(obj_named(a))),
+                _ => .Finish(.Done),
+            }
+        },
+    }
+}
+
+pub fn say(input: solution.Input) -> str {
+    match input {
+        .Got(reply) => match reply { .Ok => "ok", .Number(n) => "$n" },
+        .Ask(request) => match request {
+            .StartApp(slot) => "app ${slot.number()} 4 16",
+            .StartCollector(apps) => "collector ${apps.number()} 16",
+            .Read { from, field } => "read ${from.number()} ${field.number()}",
+            .Write { into, field, value } => {
+                let v: u32 = match value { .None => 0, .Some(o) => o.number() }
+                "write ${into.number()} ${field.number()} $v"
+            },
+            .New => "new",
+            .Drop(o) => "drop ${o.number()}",
+            .Rest => "rest",
+            .Collect => "collect",
+        },
+    }
+}
+
+fn talk(cfg: Config, mut machine: solution.Machine, task: Option<solution.Request>, input: solution.Input) -> solution.Action {
+    match cfg.wire {
+        .Typed => solution.step(mut machine, input),
+        .Text => {
+            let line = solution.answer(mut machine, say(input))
+            read_back(task, line)
+        },
+    }
+}
+
+fn is_checking(machine: solution.Machine) -> bool {
+    let .Gc(gc) = machine else { return false }
+    let .Collecting(cycle) = gc.progress else { return false }
+    match cycle.phase {
+        .Looking { pass, .. } => pass is .Check(_),
+        .Gathering { pass, .. } => pass is .Check(_),
+        _ => false,
+    }
+}
+
+fn tampered_reply(cfg: Config, machine: solution.Machine, reply: solution.Reply) -> solution.Reply {
+    let .Number(n) = reply else { return reply }
+    let .Gc(gc) = machine else { return reply }
+    let .Collecting(cycle) = gc.progress else { return reply }
+    match cycle.phase {
+        .Looking { .. } => match cfg.mutant {
+            .NoHandshake => .Number(solution.Status.encode(solution.Status { count: 0, holds: solution.Status.decode(n).holds })),
+            .NoRecheck if is_checking(machine) => .Number(0),
+            .AwaitsProgress => .Number(solution.Status.encode(solution.Status { count: 1, holds: solution.Status.decode(n).holds })),
+            _ => reply,
+        },
+        .Gathering { .. } => match cfg.mutant {
+            .NoRecheck if is_checking(machine) => .Number(0),
+            .StampIgnored => {
+                let written = solution.Written.decode(n)
+                .Number(solution.Written.encode(solution.Written { stamp: gc.epoch & 0xFFFF, set: written.set }))
+            },
+            _ => reply,
+        },
+        .Listing if cfg.mutant == .NoAllocationList => .Number(0xFFFF & every_object(cfg).as_bits() & 0xFFFE),
+        _ => reply,
+    }
+}
+
+fn program(cfg: Config, mut t: Thread, reply: solution.Reply) -> solution.Action {
+    if cfg.mutant == .AppAwaitsCollector && t.machine is .Mutator(app) && app.doing is .AskingEpoch {
+        return .Issue(.Load(.Epoch))
+    }
+    let given = tampered_reply(cfg, t.machine, reply)
+    let asked = t.task
+    let action = talk(cfg, mut t.machine, asked, .Got(given))
+    let .Issue(op) = action else { return action }
+    match cfg.mutant {
+        .NoWriteRecord if op is .Store { word: .Written(_), .. } => talk(cfg, mut t.machine, asked, .Got(.Ok)),
+        .SpinsWithoutPause if op is .Pause => talk(cfg, mut t.machine, asked, .Got(.Ok)),
+        .PutsOtherField => match op {
+            .Put { into, field, value } => {
+                let other: solution.Field = if field == .Left { .Right } else { .Left }
+                .Issue(.Put { into, field: other, value })
+            },
+            _ => action,
+        },
+        _ => action,
+    }
+}
+
+fn kind_matches(request: solution.Request, answer: solution.Answer) -> bool {
+    match request {
+        .Read { .. } => answer is .Value(_),
+        .New => answer is .Object(_),
+        _ => answer is .Done,
+    }
+}
+
+fn complete(cfg: Config, mut w: World, who: u64, given: solution.Answer) {
+    let t = w.threads[who]
+    let .Some(request) = t.task else { return }
+    let answer = given
+    if cfg.mutant == .ReadAnswersEmpty && answer is .Value(_) { answer = .Value(.None) }
+    if !kind_matches(request, answer) { blame(mut w, .Protocol) }
+    match request {
+        .Read { .. } => if answer is .Value(found) {
+            let number: u32 = match found { .None => 0, .Some(o) => o.number() }
+            if t.values & (1u32 << number) == 0 { blame(mut w, .WrongRead) }
+            if found is .Some(o) {
+                if contains(t.lost, o) { blame(mut w, .StaleAnswer) }
+                t.held = t.held.add(o)
+            }
+        },
+        .New => if answer is .Object(o) {
+            if contains(t.lost, o) || !contains(t.seen, o) { blame(mut w, .StaleAnswer) }
+            t.held = t.held.add(o)
+        },
+        .Write { value: .Some(_), .. } => if t.puts != 1 { blame(mut w, .WrongWrite) },
+        .Write { value: .None, .. } => if t.puts != 1 { blame(mut w, .WrongWrite) },
+        .Collect => if w.due != solution.ObjSet.none() { blame(mut w, .GarbageStayed) },
+        _ => {},
+    }
+    t.task = .None
+    t.seen = solution.ObjSet.none()
+    t.lost = solution.ObjSet.none()
+    t.values = 0
+    t.puts = 0
+    t.steps = 0
+    w.threads[who] = t
+}
+
+fn receive(cfg: Config, mut w: World, who: u64, action: solution.Action) {
+    match action {
+        .Issue(op) => {
+            let t = w.threads[who]
+            t.pending = .Some(op)
+            w.threads[who] = t
+        },
+        .Finish(answer) => complete(cfg, mut w, who, answer),
+    }
+}
+
+fn ask(cfg: Config, mut w: World, who: u64, request: solution.Request) {
+    let t = w.threads[who]
+    t.task = .Some(request)
+    if request != .Rest { t.left -= 1 }
+    match request {
+        .Read { from, field } => {
+            t.seen = solution.ObjSet.one(from)
+            t.values = 1u32 << field_of(w, from, field)
+        },
+        .Write { into, value, .. } => {
+            t.seen = solution.ObjSet.one(into)
+            if value is .Some(v) { t.seen = t.seen.add(v) }
+        },
+        .Drop(o) => {
+            t.seen = solution.ObjSet.one(o)
+            t.held = t.held.remove(o)
+        },
+        .Collect => {
+            w.due = w.garbage
+            w.garbage = garbage_now(w)
+            w.since_pause = 0
+        },
+        _ => {},
+    }
+    let action = talk(cfg, mut t.machine, t.task, .Ask(request))
+    if cfg.mutant == .DropKeptPublished && request is .Drop(_) {
+        let _ = talk(cfg, mut t.machine, t.task, .Got(.Ok))
+        w.threads[who] = t
+        complete(cfg, mut w, who, .Done)
+        return
+    }
+    w.threads[who] = t
+    receive(cfg, mut w, who, action)
+}
+
+fn operate(cfg: Config, mut w: World, who: u64, op: solution.Op, pick: u32) -> solution.Reply {
+    let t = w.threads[who]
+    let reply: solution.Reply = .Ok
+    match op {
+        .Load(word) => { reply = .Number(w.words[word.number().to_u64()]) },
+        .Store { word, value } => { w.words[word.number().to_u64()] = value },
+        .Add { word, delta } => {
+            let at = word.number().to_u64()
+            reply = .Number(w.words[at])
+            w.words[at] = std.u32.wrapping_add(w.words[at], delta)
+        },
+        .Get { from, field } => {
+            let value = field_of(w, from, field)
+            reply = .Number(value)
+            if who != 0 && solution.Obj.from_id(value) is .Some(o) { t.seen = t.seen.add(o) }
+            w.threads[who] = t
+        },
+        .Put { into, field, value } => {
+            let wanted: bool = match t.task {
+                .Some(.Write { into: o, field: f, value: v }) => o == into && f == field && v == value,
+                _ => false,
+            }
+            if !wanted || t.puts != 0 { blame(mut w, .WrongWrite) }
+            t.puts += 1
+            w.threads[who] = t
+            let number: u32 = match value { .None => 0, .Some(o) => o.number() }
+            set_field(mut w, into, field, number)
+        },
+        .Take => {
+            if !(t.task is .Some(.New)) { blame(mut w, .Protocol) }
+            let chosen = solution.Obj.from_id(pick) ?? solution.Obj.first()
+            if contains(w.taken, chosen) { blame(mut w, .Protocol) }
+            w.taken = w.taken.add(chosen)
+            t.seen = t.seen.add(chosen)
+            reply = .Number(chosen.number())
+            w.threads[who] = t
+        },
+        .Free(o) => {
+            if who != 0 { blame(mut w, .FreedLive) }
+            if !contains(w.taken, o) { blame(mut w, .FreedFree) }
+            if contains(live(w), o) { blame(mut w, .FreedLive) }
+            w.taken = w.taken.remove(o)
+            w.garbage = w.garbage.remove(o)
+            w.due = w.due.remove(o)
+            for other in 1u64..5 {
+                let app = w.threads[other]
+                if app.task is .Some(_) && contains(app.seen, o) {
+                    app.lost = app.lost.add(o)
+                    w.threads[other] = app
+                }
+            }
+            set_field(mut w, o, .Left, 0)
+            set_field(mut w, o, .Right, 0)
+        },
+        .Pause => {
+            if who != 0 { blame(mut w, .Protocol) }
+            w.since_pause = 0
+        },
+    }
+    reply
+}
+
+fn run(cfg: Config, mut w: World, who: u64, pick: u32) {
+    let t = w.threads[who]
+    let .Some(op) = t.pending else { return }
+    t.pending = .None
+    t.steps += 1
+    w.threads[who] = t
+    if who == 0 {
+        if op != .Pause { w.since_pause += 1 }
+        if w.since_pause > 1500 { blame(mut w, .NoPause) }
+        if cfg.schedule != .Anyone && t.steps > 4000 { blame(mut w, .CollectSlow) }
+    } else if t.steps > 40 {
+        blame(mut w, .AppSlow)
+    }
+    if who == 0 && cfg.schedule == .Anyone {
+        let counted = w.threads[0]
+        counted.steps = 0
+        w.threads[0] = counted
+    }
+    let reply = operate(cfg, mut w, who, op, pick)
+    let after = w.threads[who]
+    let action = program(cfg, mut after, reply)
+    w.threads[who] = after
+    receive(cfg, mut w, who, action)
+}
+
+pub fn perform(cfg: Config, mut w: World, act: Act) {
+    match act {
+        .Ask { who, request } => {
+            ask(cfg, mut w, who.to_u64(), request)
+            if cfg.schedule == .Anyone { run(cfg, mut w, who.to_u64(), 0) }
+        },
+        .Run { who, pick } => {
+            run(cfg, mut w, who.to_u64(), pick)
+            if cfg.schedule == .Turns { w.turn = (who + 1) % (cfg.apps + 1) }
+        },
+    }
+    if cfg.schedule == .Turns && act is .Ask { who, request: .Rest } {
+        w.turn = (who + 1) % (cfg.apps + 1)
+    }
+}
+
+fn takers_waiting(w: World) -> u32 {
+    let waiting = 0u32
+    for who in 1u64..5 {
+        if w.threads[who].task is .Some(.New) && !w.threads[who].seen_any() { waiting += 1 }
+    }
+    waiting
+}
+
+fn Thread.seen_any(t: Thread) -> bool { t.seen != solution.ObjSet.none() }
+
+fn requests_for(cfg: Config, w: World, who: u32, mut out: Vec<Act>) {
+    let t = w.threads[who.to_u64()]
+    if cfg.schedule == .Turns { out.push(.Ask { who, request: .Rest }) }
+    if t.left == 0 { return }
+    let room = std.u32.popcount(t.held.as_bits()) < 6
+    let free = every_object(cfg).minus(w.taken)
+    let fields: u32 = if cfg.right_field { 2 } else { 1 }
+    if room && std.u32.popcount(free.as_bits()) > takers_waiting(w) {
+        out.push(.Ask { who, request: .New })
+    }
+    let holding = t.held
+    while holding.lowest() is .Some(o) {
+        holding = holding.remove(o)
+        for f in 0u32..fields {
+            let field: solution.Field = if f == 0 { .Left } else { .Right }
+            if room { out.push(.Ask { who, request: .Read { from: o, field } }) }
+            out.push(.Ask { who, request: .Write { into: o, field, value: .None } })
+            let values = t.held
+            while values.lowest() is .Some(v) {
+                values = values.remove(v)
+                out.push(.Ask { who, request: .Write { into: o, field, value: .Some(v) } })
+            }
+        }
+        if o != solution.Obj.first() { out.push(.Ask { who, request: .Drop(o) }) }
+    }
+}
+
+pub fn choices_of(cfg: Config, w: World, who: u32, mut out: Vec<Act>) {
+    let t = w.threads[who.to_u64()]
+    if t.pending is .Some(op) {
+        if op == .Take {
+            let free = every_object(cfg).minus(w.taken)
+            while free.lowest() is .Some(o) {
+                free = free.remove(o)
+                out.push(.Run { who, pick: o.number() })
+            }
+        } else {
+            out.push(.Run { who, pick: 0 })
+        }
+    } else if who == 0 {
+        if t.left > 0 {
+            out.push(.Ask { who, request: .Collect })
+        } else if cfg.schedule == .Turns {
+            out.push(.Ask { who, request: .Rest })
+        }
+    } else {
+        requests_for(cfg, w, who, mut out)
+    }
+}
+
+pub fn choices(cfg: Config, w: World, mut out: Vec<Act>) {
+    if w.fault is .Some(_) { return }
+    for who in 0u32..=cfg.apps {
+        if cfg.schedule == .Turns && who != w.turn { continue }
+        choices_of(cfg, w, who, mut out)
+    }
+}
+
+pub fn describe(act: Act) -> str {
+    match act {
+        .Ask { who, request } => "thread $who is asked: ${say(.Ask(request))}",
+        .Run { who, pick } => "thread $who runs its operation (pick $pick)",
+    }
+}

@@ -1,0 +1,133 @@
+namespace solution_world
+
+@derive(Copy)
+pub struct Score { pub fault: Option<Rule>, pub collects: u32, pub freed: u32, pub allocated: u32 }
+
+fn large(mut t: std.Tape, schedule: Schedule) -> Config {
+    let apps = std.u64.to_u32(1 + t.pick(4))
+    let objects = std.u64.to_u32(4 + t.pick(13))
+    let first_slot = std.u64.to_u32(t.pick(2))
+    Config { apps, objects, first_slot, requests: 100_000, collects: 100_000, schedule, wire: .Text }
+}
+
+fn preferred(mut t: std.Tape, options: Vec<Act>) -> Act {
+    let wanted = t.pick(8)
+    let fitting: Vec<Act> = []
+    for act in options {
+        let fits: bool = match act {
+            .Ask { request, .. } => match request {
+                .New => wanted <= 1,
+                .Read { .. } => wanted == 2 || wanted == 3,
+                .Write { value: .Some(_), .. } => wanted == 4,
+                .Write { value: .None, .. } => wanted == 5,
+                .Drop(_) => wanted >= 6,
+                _ => false,
+            },
+            .Run { .. } => false,
+        }
+        if fits { fitting.push(act) }
+    }
+    if fitting.len() > 0 { return fitting[t.pick(fitting.len())] }
+    options[t.pick(options.len())]
+}
+
+fn advance(mut t: std.Tape, cfg: Config, mut w: World, who: u32, mut score: Score) {
+    if w.fault is .Some(_) { return }
+    let options: Vec<Act> = []
+    choices_of(cfg, w, who, mut options)
+    if options.len() == 0 { return }
+    let act = preferred(mut t, options)
+    let before = w.taken
+    let collecting = w.threads[0].task is .Some(_)
+    perform(cfg, mut w, act)
+    score.freed += std.u32.popcount(before.minus(w.taken).as_bits())
+    score.allocated += std.u32.popcount(w.taken.minus(before).as_bits())
+    if collecting && w.threads[0].task is .None { score.collects += 1 }
+    score.fault = w.fault
+}
+
+fn fresh_score() -> Score { Score { fault: .None, collects: 0, freed: 0, allocated: 0 } }
+
+pub fn stalling(mut t: std.Tape, cfg: Config, steps: u64) -> Score {
+    let w = start(cfg)
+    let score = fresh_score()
+    let frozen = 0u32
+    let favourite = 0u32
+    for _ in 0..steps {
+        if t.pick(24) == 0 { frozen = std.u64.to_u32(t.pick(32)) }
+        if t.pick(24) == 0 { favourite = std.u64.to_u32(t.pick(5)) % (cfg.apps + 1) }
+        let who = if t.bool() { favourite } else { std.u64.to_u32(t.pick(5)) % (cfg.apps + 1) }
+        if frozen & (1u32 << who) != 0 { continue }
+        advance(mut t, cfg, mut w, who, mut score)
+    }
+    score
+}
+
+fn finish_requests(mut t: std.Tape, cfg: Config, mut w: World, mut score: Score) {
+    for _ in 0..200 {
+        for who in 0u32..=cfg.apps {
+            if w.threads[who.to_u64()].pending is .Some(_) { advance(mut t, cfg, mut w, who, mut score) }
+        }
+    }
+}
+
+fn run_request(mut t: std.Tape, cfg: Config, mut w: World, who: u32, request: solution.Request, mut score: Score) {
+    let before = w.taken
+    perform(cfg, mut w, .Ask { who, request })
+    score.freed += std.u32.popcount(before.minus(w.taken).as_bits())
+    finish_requests(mut t, cfg, mut w, mut score)
+    score.fault = w.fault
+}
+
+fn let_go_of_everything(mut t: std.Tape, cfg: Config, mut w: World, mut score: Score) {
+    finish_requests(mut t, cfg, mut w, mut score)
+    for who in 1u32..=cfg.apps {
+        let holding = w.threads[who.to_u64()].held.minus(solution.ObjSet.one(solution.Obj.first()))
+        while holding.lowest() is .Some(o) {
+            holding = holding.minus(solution.ObjSet.one(o))
+            run_request(mut t, cfg, mut w, who, .Drop(o), mut score)
+        }
+    }
+    run_request(mut t, cfg, mut w, 1, .Write { into: solution.Obj.first(), field: .Left, value: .None }, mut score)
+    run_request(mut t, cfg, mut w, 1, .Write { into: solution.Obj.first(), field: .Right, value: .None }, mut score)
+    run_request(mut t, cfg, mut w, 0, .Collect, mut score)
+    run_request(mut t, cfg, mut w, 0, .Collect, mut score)
+}
+
+pub fn taking_turns(mut t: std.Tape, cfg: Config, rounds: u64) -> bool {
+    let w = start(cfg)
+    let score = fresh_score()
+    let burst = 1 + t.pick(3)
+    for _ in 0..rounds {
+        let first = std.u64.to_u32(t.pick(5))
+        for k in 0u32..=cfg.apps {
+            let who = (first + k) % (cfg.apps + 1)
+            if who == 0 {
+                for _ in 0..burst {
+                    advance(mut t, cfg, mut w, who, mut score)
+                    if w.threads[0].pending is .Some(.Pause) { break }
+                }
+            } else {
+                advance(mut t, cfg, mut w, who, mut score)
+            }
+        }
+    }
+    let busy_collects = score.collects
+    let_go_of_everything(mut t, cfg, mut w, mut score)
+    score.fault is .None && busy_collects >= 2 && w.taken == solution.ObjSet.one(solution.Obj.first())
+}
+
+test "random: stalled and favoured threads break no rule (R1 R2 R3 R4)" {
+    verify.property(seed: 11, trials: 1500) { mut t =>
+        let cfg = large(mut t, .Anyone)
+        let score = stalling(mut t, cfg, 900)
+        score.fault is .None
+    }
+}
+
+test "random: threads taking turns end every collect in time and leave no garbage (R5 R2)" {
+    verify.property(seed: 12, trials: 1000) { mut t =>
+        let cfg = large(mut t, .Fair)
+        taking_turns(mut t, cfg, 400)
+    }
+}

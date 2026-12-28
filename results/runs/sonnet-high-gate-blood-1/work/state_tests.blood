@@ -1,0 +1,129 @@
+namespace state_tests
+
+fn extend(q: solution.Queue, mut out: Vec<solution.Queue>) {
+    out.push(q)
+    for i in 0..6 {
+        let who = world.thread_of(i)
+        if q.contains(who) { continue }
+        extend(q.push(.{ who, mode: .Read }), mut out)
+        extend(q.push(.{ who, mode: .Write }), mut out)
+    }
+}
+
+fn crowd_of(mask: u64) -> solution.Crowd {
+    let c = solution.Crowd.nobody()
+    for i in 0..6 {
+        if mask & world.bit(i) != 0 { c = c.with(world.thread_of(i)) }
+    }
+    c
+}
+
+fn every_lock() -> Vec<solution.Lock> {
+    let queues: Vec<solution.Queue> = []
+    extend(solution.Queue.empty(), mut queues)
+    let locks: Vec<solution.Lock> = []
+    for q in queues {
+        locks.push(.{ holders: .Writer, queue: q })
+        for mask in 0..64 {
+            let crowd = crowd_of(mask)
+            let overlaps = false
+            for i in 0..6 {
+                let who = world.thread_of(i)
+                if world.member(crowd, who) && q.contains(who) { overlaps = true }
+            }
+            if !overlaps { locks.push(.{ holders: .Readers(crowd), queue: q }) }
+        }
+    }
+    locks
+}
+
+fn holds(l: solution.Lock, who: solution.ThreadId) -> bool {
+    match l.holders { .Readers(c) => world.member(c, who), .Writer => false }
+}
+
+fn head_is_stuck(l: solution.Lock) -> bool {
+    let .Some(head) = l.queue.head() else { return true }
+    match l.holders {
+        .Writer => true,
+        .Readers(c) => head.mode == .Write && !c.is_empty(),
+    }
+}
+
+fn granted_in_order(before: solution.Queue, after: solution.Settled) -> bool {
+    let taken = before.len() - after.lock.queue.len()
+    for place in 0..6 {
+        let at: u32 = place.to_u32()
+        if before.at(at) is .Some(w) {
+            if at < taken {
+                if !world.member(after.granted, w.who) || after.lock.queue.contains(w.who) { return false }
+            } else {
+                if world.member(after.granted, w.who) || after.lock.queue.at(at - taken) != .Some(w) { return false }
+            }
+        }
+    }
+    true
+}
+
+fn nobody_lost(before: solution.Lock, after: solution.Settled) -> bool {
+    for i in 0..6 {
+        let who = world.thread_of(i)
+        if holds(before, who) && !holds(after.lock, who) { return false }
+        if before.holders == .Writer && after.lock.holders != .Writer { return false }
+        if world.member(after.granted, who) {
+            let holder = after.lock.holders == .Writer || holds(after.lock, who)
+            if !holder { return false }
+        }
+    }
+    true
+}
+
+fn writer_alone(before: solution.Lock, after: solution.Settled) -> bool {
+    if after.lock.holders != .Writer || before.holders == .Writer { return true }
+    let grants: u64 = 0
+    for i in 0..6 {
+        if world.member(after.granted, world.thread_of(i)) { grants += 1 }
+    }
+    grants == 1 && before.holders.is_free()
+}
+
+fn sound(before: solution.Lock, after: solution.Settled) -> bool {
+    head_is_stuck(after.lock) && granted_in_order(before.queue, after) && nobody_lost(before, after) && writer_alone(before, after)
+}
+
+fn release_matches(l: solution.Lock, who: solution.ThreadId, mode: solution.Mode) -> bool {
+    let expected = l.released(who, mode).pack()
+    wrapping(l.pack(), solution.release_delta(who, mode)) == expected
+}
+
+@overflow(wrap)
+fn wrapping(a: u32, b: u32) -> u32 { a + b }
+
+@timeout(ms: 500000)
+test "exhaustive: every lock word of 6 threads packs, grants in order and releases exactly" {
+    let locks = every_lock()
+    assert locks.len() == 201_221
+    let bad: u64 = 0
+    for l in locks {
+        if solution.Lock.unpack(l.pack()) != l { bad += 1 }
+        if !sound(l, l.settle()) { bad += 1 }
+        if l.holders == .Writer && !release_matches(l, .T1, .Write) { bad += 1 }
+        for i in 0..6 {
+            let who = world.thread_of(i)
+            if holds(l, who) && !release_matches(l, who, .Read) { bad += 1 }
+            if l.queue.contains(who) {
+                let left = solution.Lock { holders: l.holders, queue: l.queue.remove(who) }
+                if left.queue.len() + 1 != l.queue.len() || left.queue.contains(who) { bad += 1 }
+                if !sound(left, l.leave(who)) { bad += 1 }
+            } else if !holds(l, who) {
+                let modes: [solution.Mode; 2] = [.Read, .Write]
+                for mode in modes {
+                    let waiter = solution.Waiter { who, mode }
+                    let tail = solution.Lock { holders: l.holders, queue: l.queue.push(waiter) }
+                    if tail.queue.at(l.queue.len()) != .Some(waiter) { bad += 1 }
+                    if !sound(tail, l.join(waiter)) { bad += 1 }
+                }
+            }
+        }
+    }
+    assert bad == 0
+}

@@ -1,0 +1,21 @@
+namespace model_tests
+
+fn prove(s: world.Scope) needs { std.test.Asserts } {
+    world.explore(s, 2_000_000).assert_proved()
+}
+
+@timeout(ms: 500000)
+test "model: every bounded exploration, one after another to keep memory low" {
+    prove(.{ threads: 2, asks: world.UNLIMITED })
+    prove(.{ threads: 3, asks: world.UNLIMITED })
+    prove(.{ threads: 4, asks: 1, ordered: true, readers: 15, writers: 0 })
+    prove(.{ threads: 4, asks: 1, ordered: true, readers: 7, writers: 8 })
+    prove(.{ threads: 4, asks: 1, ordered: true, readers: 3, writers: 12 })
+    prove(.{ threads: 4, asks: 1, ordered: true, readers: 1, writers: 14 })
+    prove(.{ threads: 4, asks: 1, ordered: true, readers: 0, writers: 15 })
+    prove(.{ threads: 5, asks: 0, staged: true, rouses: false })
+    prove(.{ threads: 6, asks: 0, staged: true, rouses: false, cancels: false })
+    prove(.{ threads: 6, asks: 0, staged: true, rouses: false, writers: 9 })
+    prove(.{ threads: 6, asks: 0, staged: true, rouses: false, writers: 34 })
+    prove(.{ threads: 6, asks: 1, ordered: true, writers: 0 })
+}

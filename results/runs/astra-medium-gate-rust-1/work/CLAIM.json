@@ -1,0 +1,11 @@
+{
+  "rules": {
+    "R1": {"status":"tested","how":"The model checks all holders for conflicts after each response across 1500 random schedules."},
+    "R2": {"status":"tested","how":"At quiescence with sleepers the model requires a conflicting holder and also drains scheduled runs without spontaneous wakes."},
+    "R3": {"status":"tested","how":"Each new request records conflicting sleepers and cannot succeed until they acquire or receive cancellation, even across spurious wakes."},
+    "R4": {"status":"tested","how":"The model checks for sleeping readers without writers, treating a writer release as visible at its first memory operation, and tests five readers during a paused release."},
+    "R5": {"status":"tested","how":"From random schedule prefixes each runnable request is separately driven for at most 60 steps with all peers frozen."},
+    "R6": {"status":"tested","how":"The model rejects wait and wake during continuously uncontended requests and repeats both lock modes and releases for each thread."}
+  },
+  "bugs": []
+}
