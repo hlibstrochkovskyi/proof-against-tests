@@ -1,0 +1,28 @@
+{
+ "agent": {
+  "cost": null,
+  "ended": "success",
+  "tokens": {
+   "cached": 479525,
+   "input": 550465,
+   "output": 30176
+  },
+  "turns": 18,
+  "words": "I've implemented the snapshot + write-ahead log key-value store in [lib.rs](file:///home/user/.cache/verify-bench/runs/helium-low-wal-rust-1/work/src/lib.rs), built the crash-simulating test world in [world.rs](file:///home/user/.cache/verify-bench/runs/helium-low-wal-rust-1/work/tests/world.rs), and started `./check.sh` in the background. Waiting for it to finish.\nDone. `./check.sh` passed (`check: everything passed`).\n\n### Summary\n- **Implementation ([lib.rs](file:///home/user/.cache/verify-bench/runs/helium-low-wal-rust-1/work/src/lib.rs))**: Snapshot (`snap` / `snap.tmp`) + 4-byte-aligned, CRC32-protected write-ahead log (`wal`) with packed `(key_len << 4) | val_len` entries and atomic checkpoints at `WAL_LIMIT = 3200`. On `open`, `snap` and `wal` are replayed in sequence order, any leftover `snap.tmp` is removed, and non-empty `wal` is checkpointed and truncated so subsequent power losses cannot change the state.\n- **Test world ([world.rs](file:///home/user/.cache/verify-bench/runs/helium-low-wal-rust-1/work/tests/world.rs))**: Simulates the adversary disk (4-byte block version mixing, length tearing between min/max since last `sync`, and directory-log prefixing since last `syncdir`) with:\n  - 1000 `proptest` schedules covering R1\u2013R5 and R7 with mid-operation crashes and immediate post-`open` re-crashes.\n  - 500-change single-`put` and 500-change max-`batch` (6-entry) write-amplification tests for R6 (`<= 128` bytes/change) and R5 (`<= 4096` bytes total).\n  - A model-mismatch sanity test (`check_catches_corrupted_model`).\n- **Claims ([CLAIM.json](file:///home/user/.cache/verify-bench/runs/helium-low-wal-rust-1/work/CLAIM.json))**: Records `tested` status for `R1`\u2013`R7` and passes `python3 claim.py`.\n"
+ },
+ "arm": "rust",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 4 tests\n....\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\ncheck: everything passed\n"
+ },
+ "effort": "low",
+ "exit": 0,
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "helium",
+ "rep": 1,
+ "seconds": 135,
+ "task": "wal",
+ "timed_out": false
+}

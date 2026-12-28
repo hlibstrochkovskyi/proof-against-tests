@@ -1,0 +1,9 @@
+{
+  "rules": {
+    "R1": { "status": "tested", "how": "Random sequences of new, cancel, amend and depth requests with small prices and icebergs are compared line by line with an independent naive model, plus fixed-case checks; not proved for all inputs." },
+    "R2": { "status": "tested", "how": "Random streams with few ids so duplicates, unknown cancels and amends, post crosses and killed orders are all hit, compared line by line with the naive model." },
+    "R3": { "status": "tested", "how": "Random streams weighted toward depth requests over several price levels and icebergs, compared line by line with the naive model." },
+    "R4": { "status": "tested", "how": "Random streams with prices and quantities up to 10^12 compared with the model, plus a fixed test of 10000 orders at 10^12 summing exactly to 10^16." }
+  },
+  "bugs": []
+}

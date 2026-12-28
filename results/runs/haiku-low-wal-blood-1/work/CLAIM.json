@@ -1,0 +1,12 @@
+{
+  "rules": {
+    "R1": { "status": "tested", "how": "1000 random schedules (seed 7) of puts, deletes, batches and gets with power losses injected before any disk operation, before each reply and while open runs; after every recovery the store must equal the last acknowledged state, or that state plus the one in-flight change." },
+    "R2": { "status": "tested", "how": "The same 1000 random schedules: a batch that is cut off by a power loss must be found either entirely applied or entirely absent, because the recovered state must equal exactly one of the two candidate states." },
+    "R3": { "status": "tested", "how": "Every get in the random schedules is compared with the acknowledged model value, and every recovery reads all four keys and compares them with the model." },
+    "R4": { "status": "tested", "how": "Each recovery is followed by reads of all keys and a check that the state is unchanged; the open path only truncates bytes beyond the committed length and syncs them, which the random schedules exercise by repeatedly crashing open." },
+    "R5": { "status": "tested", "how": "After every reply the total size of all simulated files is checked to be at most 4096 bytes, in the random schedules and in a 500-change run that drives 20 keys with 8-byte values past the compaction threshold." },
+    "R6": { "status": "tested", "how": "A 500-change run of six-pair batches with 8-byte keys and values, which forces compactions, checks that the total bytes written are at most 128 times 500; the worst-case estimate is about 110 bytes per change, because a record is 96 bytes plus a 4-byte commit word plus a snapshot amortised over the compaction threshold of 3000 bytes." },
+    "R7": { "status": "tested", "how": "Every request is limited to 200 disk operations, which the driver enforces, and open is retried after every injected power loss until it answers reply ready in the random schedules." }
+  },
+  "bugs": []
+}

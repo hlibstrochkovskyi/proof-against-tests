@@ -1,0 +1,172 @@
+namespace solution_tests
+
+pub struct World {
+    mem: solution.Mem,
+    ms: Vec<solution.Machine>,
+    done: Vec<u64>,
+    last: Vec<u64>,
+    q: Vec<u64>,
+    qh: u64,
+    has_pending: bool,
+    pending_thread: u64,
+    pending_put: bool,
+    pending_v: u64,
+}
+
+fn sim_mem(seed: u64) -> solution.Mem {
+    let mem = solution.new_real()
+    mem.sim = true
+    mem.cur = Vec.filled(1024, 0)
+    mem.dur = Vec.filled(1024, 0)
+    mem.seed = seed
+    mem
+}
+
+fn arm(mut mem: solution.Mem, left: u64) { mem.left = left }
+
+fn rand(mut mem: solution.Mem, bound: u64) -> u64 {
+    mem.seed = (mem.seed * 1103515245 + 12345) % 2147483648
+    (mem.seed / 65536) % bound
+}
+
+fn power_cut(mut mem: solution.Mem) {
+    for w in 0..1024 {
+        if rand(mut mem, 2) == 0 {
+            mem.cur[w] = mem.dur[w]
+        }
+        mem.dur[w] = mem.cur[w]
+    }
+}
+
+fn attempt(mut m: solution.Machine, mut mem: solution.Mem, line: str) -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    solution.answer(mut m, mut mem, line) catch { solution.PowerCut.Lost => "CUT", _ => ? }
+}
+
+fn new_world(seed: u64) -> World {
+    let ms: Vec<solution.Machine> = Vec.new()
+    for _ in 0..4 { ms.push(solution.new()) }
+    World {
+        mem: sim_mem(seed),
+        ms: ms,
+        done: Vec.filled(4, 0),
+        last: Vec.filled(4, 0),
+        q: Vec.new(),
+        qh: 0,
+        has_pending: false,
+        pending_thread: 0,
+        pending_put: false,
+        pending_v: 0,
+    }
+}
+
+fn resolve_pending(mut w: World, j: u64, k: u64, r: u64) {
+    if w.has_pending && w.pending_thread == j {
+        w.has_pending = false
+        if k == w.done[j] + 1 {
+            w.done[j] = k
+            if w.pending_put {
+                w.q.push(w.pending_v)
+                w.last[j] = 0
+                assert r == 0
+            } else {
+                let expect: u64 = 0
+                if w.qh < w.q.len() {
+                    expect = w.q[w.qh]
+                    w.qh += 1
+                }
+                assert r == expect
+                w.last[j] = expect
+            }
+            return
+        }
+    }
+    assert k == w.done[j]
+    assert r == w.last[j]
+}
+
+fn restart(mut w: World) needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let rot = rand(mut w.mem, 4)
+    for step in 0..4 {
+        let j = (step + rot) % 4
+        let m = w.ms[j]
+        if rand(mut w.mem, 3) == 0 {
+            arm(mut w.mem, 1 + rand(mut w.mem, 30))
+        } else {
+            arm(mut w.mem, 1000000000)
+        }
+        let ans = attempt(mut m, mut w.mem, "start $j 4")?
+        if ans == "CUT" {
+            power_cut(mut w.mem)
+            restart(mut w)?
+            return
+        }
+        assert ans != "IO"
+        let k = solution.field(ans, 1)
+        let r = solution.field(ans, 2)
+        w.ms[j] = m
+        resolve_pending(mut w, j, k, r)
+    }
+}
+
+fn step(mut w: World, i: u64, put: bool, v: u64) needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    if w.done[i] >= 40 { return }
+    let line = if put { "put $v" } else { "take" }
+    if rand(mut w.mem, 3) == 0 {
+        arm(mut w.mem, 1 + rand(mut w.mem, 40))
+    } else {
+        arm(mut w.mem, 1000000000)
+    }
+    let m = w.ms[i]
+    let saves0 = w.mem.saves
+    let ops0 = w.mem.ops
+    w.has_pending = true
+    w.pending_thread = i
+    w.pending_put = put
+    w.pending_v = v
+    let ans = attempt(mut m, mut w.mem, line)?
+    if ans == "CUT" {
+        power_cut(mut w.mem)
+        restart(mut w)?
+        return
+    }
+    assert ans != "IO"
+    assert w.mem.saves - saves0 <= 10
+    assert w.mem.ops - ops0 <= 3000
+    w.has_pending = false
+    w.ms[i] = m
+    if put {
+        assert ans == "done"
+        w.q.push(v)
+        w.done[i] += 1
+        w.last[i] = 0
+    } else {
+        let expect: u64 = 0
+        if w.qh < w.q.len() {
+            expect = w.q[w.qh]
+            w.qh += 1
+        }
+        assert ans == "done $expect"
+        w.done[i] += 1
+        w.last[i] = expect
+    }
+}
+
+fn run_case(seed: u64) needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let w = new_world(seed)
+    arm(mut w.mem, 1000000000)
+    restart(mut w)?
+    for _ in 0..200 {
+        let i = rand(mut w.mem, 4)
+        let put = rand(mut w.mem, 2) == 0
+        let v = 1 + rand(mut w.mem, 1000000)
+        step(mut w, i, put, v)?
+    }
+}
+
+test "queue stays fifo and recovers under power cuts" {
+    provide { std.sys.Host } {
+        for seed in 0..1000 {
+            run_case(seed)?
+        }
+    }
+}

@@ -1,0 +1,28 @@
+{
+ "agent": {
+  "cost": 0.4585207600000001,
+  "ended": "success",
+  "tokens": {
+   "cached": 4897600,
+   "input": 5063219,
+   "output": 115128
+  },
+  "turns": 50,
+  "words": "`./check.sh` passes (\"check: everything passed\"). The worker is in `solution.blood`, and the test world is in `bank_tests.blood`.\n\n**The protocol**\n- Each transfer's outcome is decided by one CAS on the `from` account. That CAS adds a marker token (`id:D` to debit or `id:R` to reject) to the account value. The `to` account gets an `id:C` marker when it is credited.\n- Every decision or credit CAS happens only after re-reading `xfer:<id>` and seeing it non-final. This closes the race where a stale worker would re-debit or re-credit after cleanup.\n- `xfer:<id>` is written once, as `done` or `rejected`, after the money has moved. The markers are removed before the reply, so at most the waiting transfers' markers are on an account.\n- I also ran the built binary against a small Python store driver. Two transfers and one rejection gave the correct final balances, and the markers were cleaned up.\n\n**The test world**\n- The adversary can begin, execute, deliver and crash workers in any order, and it can re-send a transfer that has no reply. The store implements CAS with fresh version numbers, and the program's real `answer` is called at every step.\n- Exhaustive proof: 2 workers, 2 transfers, up to 2 begins per transfer and 2 crashes. It visited 897,178 states at depth 68 in about 15 seconds. Three workers or three transfers ran out of memory (killed by the 2.5 GB cap), so I did not use those bounds for the proof.\n- Planted faults, each caught by its own rule: ignored version (R2), lying conflict (R2), overdraft (R1), flipped second reply (R3), lying balance read causing an unfair rejection (R4), oversized record (R6), and every CAS conflicting (R5).\n- Random tests: 1000 trials for the safety schedules with 3 workers and 3 transfers, and 1000 trials for the solo-worker R5 check. Both were confirmed to fail on their planted faults.\n\n**Choices to review**\n- R1\u2013R4 are `proved` within those bounds. R5 and R6 are `tested` only: R5 has no exhaustive proof, and the 8-transfer limit in R6 is not model-checked.\n- I changed one thing in the world's reply check to make the rule-specific faults isolate cleanly. The R2 and R4 reply checks now run only on the first reply, and R3 compares every later reply to the first.\n- `CLAIM.json` lists no bugs. The model found none in the program. The only problems I hit were compile errors while writing it.\n- I deleted `example_tests.blood` as the task suggested.\n- The Bash sandbox failed to initialise partway through, and the harness then disabled it for the rest of the session. All commands after that ran unsandboxed. I did not use sub-agents or the web."
+ },
+ "arm": "blood",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "ok: check\nok: 0 lint findings\nok listed=0 picked=9 executed=9 passed=9 failed=0 skipped=0 refused=0\nok: built app.main -> ./solution.bin\ncheck: everything passed\n"
+ },
+ "effort": "low",
+ "exit": 0,
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "haiku",
+ "rep": 1,
+ "seconds": 730,
+ "task": "transfer",
+ "timed_out": false
+}

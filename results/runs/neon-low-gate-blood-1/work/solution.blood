@@ -1,0 +1,422 @@
+namespace solution
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Mode { Read, Write }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Held { None, Read, Write }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Request { Thread(u8), LockRead, LockWrite, Unlock }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum WaitResult { Stale, Woke, Cancel }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Reply { Value(u32), Ok, Wait(WaitResult) }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Action {
+    Load(u8),
+    Store(u8, u32),
+    Cas(u8, u32, u32),
+    Add(u8, u32),
+    Wait(u8, u32),
+    Wake(u8, u32),
+    Done,
+    GaveUp,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Phase {
+    Uninit,
+    Idle,
+    LockLoad(Mode),
+    LockCas(Mode, u32),
+    LockLoadFutex(Mode, u32),
+    LockEnqueueCas(Mode, u32, u32),
+    LockWait,
+    LockRecheckFutex,
+    LockRecheckState(u32),
+    CancelLoad,
+    CancelCas(u32, u8),
+    UnlockLoad(Mode),
+    UnlockCas(Mode, u32, u8),
+    WakeAdd(u8, u8, bool),
+    WakeDo(u8, bool),
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Machine {
+    pub id: u8,
+    pub held: Held,
+    pub phase: Phase,
+}
+
+pub fn new() -> Machine {
+    Machine { id: 0, held: .None, phase: .Uninit }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+struct LockWord {
+    readers: u8,
+    writer: bool,
+    q_len: u8,
+    q_ids: [u8; 6],
+    q_writers: [bool; 6],
+}
+
+fn decode_word(w: u32) -> LockWord {
+    let readers = (w & 7).to_u8()
+    let writer = ((w >> 3) & 1) != 0
+    let q_ids: [u8; 6] = [0, 0, 0, 0, 0, 0]
+    let q_writers: [bool; 6] = [false, false, false, false, false, false]
+    let q_len: u8 = 0
+    for i in 0..6 {
+        let shift = (10 + i * 3).to_u32()
+        let id = ((w >> shift) & 7).to_u8()
+        if id != 0 {
+            q_ids[i] = id
+            q_writers[i] = ((w >> (4 + i).to_u32()) & 1) != 0
+            q_len = (i + 1).to_u8()
+        }
+    }
+    LockWord { readers, writer, q_len, q_ids, q_writers }
+}
+
+fn encode_word(s: LockWord) -> u32 {
+    let w: u32 = s.readers.to_u32() & 7
+    if s.writer { w = w | (1 << 3) }
+    for i in 0..s.q_len.to_u64() {
+        let id = s.q_ids[i].to_u32() & 7
+        let shift = (10 + i * 3).to_u32()
+        w = w | (id << shift)
+        if s.q_writers[i] {
+            w = w | (1 << (4 + i).to_u32())
+        }
+    }
+    w
+}
+
+fn queue_contains(s: LockWord, id: u8) -> bool {
+    for i in 0..s.q_len.to_u64() {
+        if s.q_ids[i] == id { return true }
+    }
+    false
+}
+
+fn queue_push(mut s: LockWord, id: u8, is_writer: bool) {
+    let idx = s.q_len.to_u64()
+    if idx < 6 {
+        s.q_ids[idx] = id
+        s.q_writers[idx] = is_writer
+        s.q_len += 1
+    }
+}
+
+fn queue_pop_front(mut s: LockWord) -> (u8, bool) {
+    let id = s.q_ids[0]
+    let is_writer = s.q_writers[0]
+    let n = s.q_len.to_u64()
+    for i in 1..n {
+        s.q_ids[i - 1] = s.q_ids[i]
+        s.q_writers[i - 1] = s.q_writers[i]
+    }
+    if n > 0 {
+        s.q_ids[n - 1] = 0
+        s.q_writers[n - 1] = false
+        s.q_len -= 1
+    }
+    (id, is_writer)
+}
+
+fn queue_remove(mut s: LockWord, id: u8) -> bool {
+    let n = s.q_len.to_u64()
+    let found = false
+    let out: u64 = 0
+    for i in 0..n {
+        if s.q_ids[i] == id && !found {
+            found = true
+        } else {
+            s.q_ids[out] = s.q_ids[i]
+            s.q_writers[out] = s.q_writers[i]
+            out += 1
+        }
+    }
+    if found {
+        s.q_ids[n - 1] = 0
+        s.q_writers[n - 1] = false
+        s.q_len -= 1
+    }
+    found
+}
+
+fn grant_waiters(mut s: LockWord) -> u8 {
+    let woken: u8 = 0
+    if s.writer { return woken }
+    while s.q_len > 0 {
+        if s.q_writers[0] {
+            if s.readers == 0 {
+                let (id, _) = queue_pop_front(mut s)
+                s.writer = true
+                woken = woken | (1 << id)
+            }
+            break
+        } else {
+            let (id, _) = queue_pop_front(mut s)
+            s.readers += 1
+            woken = woken | (1 << id)
+        }
+    }
+    woken
+}
+
+fn next_wake_id(mask: u8) -> Option<u8> {
+    for k in 1..=6 {
+        let ku = k.to_u8()
+        if (mask & (1 << ku)) != 0 { return .Some(ku) }
+    }
+    .None
+}
+
+fn finish_or_wake(mut m: Machine, mask: u8, is_gave_up: bool) -> Action {
+    if next_wake_id(mask) is .Some(k) {
+        let rest = mask ^ (1 << k)
+        m.phase = .WakeAdd(k, rest, is_gave_up)
+        .Add(k, 1)
+    } else {
+        m.phase = .Idle
+        if is_gave_up { .GaveUp } else { .Done }
+    }
+}
+
+fn can_fast_acquire(s: LockWord, mode: Mode) -> bool {
+    if s.q_len != 0 || s.writer { return false }
+    match mode {
+        .Read => true,
+        .Write => s.readers == 0,
+    }
+}
+
+fn try_lock_with_state(mut m: Machine, mode: Mode, raw: u32, futex: Option<u32>) -> Action {
+    let s = decode_word(raw)
+    if can_fast_acquire(s, mode) {
+        match mode {
+            .Read => { s.readers += 1 },
+            .Write => { s.writer = true },
+        }
+        let next = encode_word(s)
+        m.phase = .LockCas(mode, raw)
+        .Cas(0, raw, next)
+    } else {
+        match futex {
+            .None => {
+                m.phase = .LockLoadFutex(mode, raw)
+                .Load(m.id)
+            },
+            .Some(v) => {
+                queue_push(mut s, m.id, mode is .Write)
+                let next = encode_word(s)
+                m.phase = .LockEnqueueCas(mode, raw, v)
+                .Cas(0, raw, next)
+            },
+        }
+    }
+}
+
+fn try_cancel_with_state(mut m: Machine, raw: u32) -> Action {
+    let s = decode_word(raw)
+    if !queue_contains(s, m.id) {
+        m.phase = .Idle
+        return .Done
+    }
+    let _ = queue_remove(mut s, m.id)
+    let woken = grant_waiters(mut s)
+    let next = encode_word(s)
+    m.phase = .CancelCas(raw, woken)
+    .Cas(0, raw, next)
+}
+
+fn try_unlock_with_state(mut m: Machine, mode: Mode, raw: u32) -> Action {
+    let s = decode_word(raw)
+    match mode {
+        .Read => { if s.readers > 0 { s.readers -= 1 } },
+        .Write => { s.writer = false },
+    }
+    let woken = grant_waiters(mut s)
+    let next = encode_word(s)
+    m.phase = .UnlockCas(mode, raw, woken)
+    .Cas(0, raw, next)
+}
+
+pub fn start(mut m: Machine, req: Request) -> Action {
+    match req {
+        .Thread(id) => {
+            m.id = id
+            m.held = .None
+            m.phase = .Idle
+            .Done
+        },
+        .LockRead => {
+            m.held = .Read
+            m.phase = .LockLoad(.Read)
+            .Load(0)
+        },
+        .LockWrite => {
+            m.held = .Write
+            m.phase = .LockLoad(.Write)
+            .Load(0)
+        },
+        .Unlock => {
+            let mode: Mode = match m.held {
+                .Write => .Write,
+                _ => .Read,
+            }
+            m.held = .None
+            m.phase = .UnlockLoad(mode)
+            .Load(0)
+        },
+    }
+}
+
+pub fn resume(mut m: Machine, reply: Reply) -> Action {
+    match m.phase {
+        .Uninit => .Done,
+        .Idle => .Done,
+        .LockLoad(mode) => {
+            let raw = match reply { .Value(v) => v, _ => 0 }
+            try_lock_with_state(mut m, mode, raw, .None)
+        },
+        .LockCas(mode, expected) => {
+            let seen = match reply { .Value(v) => v, _ => 0 }
+            if seen == expected {
+                m.phase = .Idle
+                .Done
+            } else {
+                try_lock_with_state(mut m, mode, seen, .None)
+            }
+        },
+        .LockLoadFutex(mode, raw) => {
+            let v = match reply { .Value(x) => x, _ => 0 }
+            try_lock_with_state(mut m, mode, raw, .Some(v))
+        },
+        .LockEnqueueCas(mode, expected, v) => {
+            let seen = match reply { .Value(x) => x, _ => 0 }
+            if seen == expected {
+                m.phase = .LockWait
+                .Wait(m.id, v)
+            } else {
+                try_lock_with_state(mut m, mode, seen, .Some(v))
+            }
+        },
+        .LockWait => {
+            match reply {
+                .Wait(.Cancel) => {
+                    m.phase = .CancelLoad
+                    .Load(0)
+                },
+                _ => {
+                    m.phase = .LockRecheckFutex
+                    .Load(m.id)
+                },
+            }
+        },
+        .LockRecheckFutex => {
+            let v = match reply { .Value(x) => x, _ => 0 }
+            m.phase = .LockRecheckState(v)
+            .Load(0)
+        },
+        .LockRecheckState(v) => {
+            let raw = match reply { .Value(x) => x, _ => 0 }
+            let s = decode_word(raw)
+            if !queue_contains(s, m.id) {
+                m.phase = .Idle
+                .Done
+            } else {
+                m.phase = .LockWait
+                .Wait(m.id, v)
+            }
+        },
+        .CancelLoad => {
+            let raw = match reply { .Value(x) => x, _ => 0 }
+            try_cancel_with_state(mut m, raw)
+        },
+        .CancelCas(expected, woken) => {
+            let seen = match reply { .Value(x) => x, _ => 0 }
+            if seen == expected {
+                m.held = .None
+                finish_or_wake(mut m, woken, true)
+            } else {
+                try_cancel_with_state(mut m, seen)
+            }
+        },
+        .UnlockLoad(mode) => {
+            let raw = match reply { .Value(x) => x, _ => 0 }
+            try_unlock_with_state(mut m, mode, raw)
+        },
+        .UnlockCas(mode, expected, woken) => {
+            let seen = match reply { .Value(x) => x, _ => 0 }
+            if seen == expected {
+                finish_or_wake(mut m, woken, false)
+            } else {
+                try_unlock_with_state(mut m, mode, seen)
+            }
+        },
+        .WakeAdd(k, rest, is_gave_up) => {
+            m.phase = .WakeDo(rest, is_gave_up)
+            .Wake(k, 1)
+        },
+        .WakeDo(rest, is_gave_up) => {
+            finish_or_wake(mut m, rest, is_gave_up)
+        },
+    }
+}
+
+fn parse_u32(s: str) -> u32 {
+    let v = std.num.parse_u64(s) catch {
+        std.Malformed { .. } => 0,
+        std.Overflow { .. } => 0,
+    }
+    v.to_u32()
+}
+
+fn parse_request(line: str) -> Request {
+    if line == "lock_read" { return .LockRead }
+    if line == "lock_write" { return .LockWrite }
+    if line == "unlock" { return .Unlock }
+    let parts = line.split(" ")
+    if parts.len() >= 2 && parts[0] == "thread" {
+        return .Thread(parse_u32(parts[1]).to_u8())
+    }
+    .Unlock
+}
+
+fn parse_reply(line: str) -> Reply {
+    if line == "ok" { return .Ok }
+    if line == "stale" { return .Wait(.Stale) }
+    if line == "woke" { return .Wait(.Woke) }
+    if line == "cancel" { return .Wait(.Cancel) }
+    .Value(parse_u32(line))
+}
+
+fn format_action(act: Action) -> str {
+    match act {
+        .Load(w) => "load $w",
+        .Store(w, v) => "store $w $v",
+        .Cas(w, old, new) => "cas $w $old $new",
+        .Add(w, d) => "add $w $d",
+        .Wait(w, v) => "wait $w $v",
+        .Wake(w, n) => "wake $w $n",
+        .Done => "done",
+        .GaveUp => "gave_up",
+    }
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    let act = match m.phase {
+        .Uninit => start(mut m, parse_request(line)),
+        .Idle => start(mut m, parse_request(line)),
+        _ => resume(mut m, parse_reply(line)),
+    }
+    format_action(act)
+}

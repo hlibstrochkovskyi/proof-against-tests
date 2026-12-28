@@ -1,0 +1,28 @@
+{
+ "agent": {
+  "cost": 0.22933333,
+  "ended": "success",
+  "tokens": {
+   "cached": 2606659,
+   "input": 2729278,
+   "output": 102477
+  },
+  "turns": 28,
+  "words": "`./check.sh` passes. The program is in `src/lib.rs`, the test world is in `tests/world.rs`, and `CLAIM.json` is written.\n\n**Design**\n- Each account value is `<balance> <marks>`, where marks are `d:<id>` (debit taken), `c:<id>` (credit pending) or `r:<id>` (rejected).\n- The `from` account decides debit or reject in a single CAS. Both need \"no mark for this id\" in the same read, so they can't both happen.\n- `xfer:<id>` is created once, as `done` or `rejected`. It is the only final marker. Marks are removed only after it exists, so a stale worker can't re-apply a transfer.\n- A worker that sees a final `xfer` re-reads both accounts before it cleans up or replies. That is the fix for the bug below.\n- Every account value stays under about 100 bytes, because at most 8 transfers are waiting on an account.\n\n**Tests**\n- The world has a versioned CAS store, workers that issue one output at a time, crashes, and a finisher that runs each unfinished transfer alone (200-output limit).\n- There are six 1000-case proptests, one per rule, plus protocol-format and store-key checks, and two fixed scenarios.\n- Planted bugs in a scratch copy were each caught by the matching check: an unguarded credit (R2), an off-by-one rejection (R4), a missing credit cleanup (R6), a wrapping debit (R1), a done-reply turned into rejected (R3), and a transfer that never finishes (R5).\n\n**Bug found in my program**\n- A worker read the accounts before it read the final `xfer`. It could then reply `done` while a mark was still on the account. The random test caught it as an R6 leftover-marks failure. It is listed in `CLAIM.json` as found by a random test.\n\n**Claims**\n- All six rules are claimed as `tested`, not `proved`. The checks are random and chosen cases, not an exhaustive proof.\n\n**Choices and notes**\n- I added a balance-below-10^15 bound to the R1 check, because the spec gives that bound.\n- I deleted `tests/example.rs`, as RULES.md allows.\n- `check.sh` created `solution.bin` in the work directory.\n- The command sandbox failed to start partway through, so the later commands ran without it. Nothing in the task needed network access."
+ },
+ "arm": "rust",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 10 tests\n..........\ntest result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\ncheck: everything passed\n"
+ },
+ "effort": "low",
+ "exit": 0,
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "haiku",
+ "rep": 1,
+ "seconds": 586,
+ "task": "transfer",
+ "timed_out": false
+}

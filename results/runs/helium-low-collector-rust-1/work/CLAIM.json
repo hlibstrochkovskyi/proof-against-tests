@@ -1,0 +1,46 @@
+{
+  "rules": {
+    "R1": {
+      "status": "tested",
+      "how": "1000 proptest random schedules across 1-4 apps and 4-16 objects verify free is never called on live or free objects and read/new never return freed objects, plus unit checks that freeing live or free objects fails."
+    },
+    "R2": {
+      "status": "tested",
+      "how": "1000 proptest random schedules track garbage masks and allocation generations at collect start and verify garbage is freed or reallocated within two collections, plus a unit check that uncollected garbage fails."
+    },
+    "R3": {
+      "status": "tested",
+      "how": "1000 proptest random schedules verify read returns a value observed in the field during the request and write performs exactly one put to its target field."
+    },
+    "R4": {
+      "status": "proved",
+      "how": "Every app request executes a fixed straight-line state machine of at most 6 atomic operations with no loops or waits."
+    },
+    "R5": {
+      "status": "tested",
+      "how": "1000 proptest random schedules verify collect finishes within 4000 steps when all threads take turns and pauses between every poll round."
+    }
+  },
+  "bugs": [
+    {
+      "rule": "R1",
+      "found_by": "reading",
+      "what": "trace_next transitioned directly to ColWaitAck after storing W_GEN instead of ColBumpGen, causing the store reply ok to be parsed as an ack value."
+    },
+    {
+      "rule": "R2",
+      "found_by": "random test",
+      "what": "Collector only tracked known_allocated from reads/logs and missed objects allocated and dropped before the first collection; fixed with per-object atomic allocation counters."
+    },
+    {
+      "rule": "R2",
+      "found_by": "random test",
+      "what": "Per-app double-buffered logs were not cleared on rest when the epoch advanced, keeping dead objects marked across collections."
+    },
+    {
+      "rule": "R1",
+      "found_by": "random test",
+      "what": "ColReadLog only read the previous epoch log slot and missed writes logged in the current epoch slot after the second epoch bump; fixed by reading both log slots."
+    }
+  ]
+}

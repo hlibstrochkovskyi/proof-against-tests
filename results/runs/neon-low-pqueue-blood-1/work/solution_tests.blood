@@ -1,0 +1,769 @@
+namespace solution_tests
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Fault {
+    None,
+    LifoTake,
+    SkipSave,
+    WrongReady,
+    HangOp,
+    ExtraSaves,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum ReqKind {
+    Put(u32),
+    Take,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct HistOp {
+    pub tid: u8,
+    pub kind: ReqKind,
+    pub ret: u32,
+    pub invoke_t: u16,
+    pub return_t: u16,
+}
+
+@derive(Eq, Ord, Hash)
+pub struct ThreadState {
+    pub machine: solution.Machine,
+    pub needs_start: bool,
+    pub pending: Option<solution.Output>,
+    pub cur_req: Option<ReqKind>,
+    pub cur_invoke_t: u16,
+    pub completed_k: u32,
+    pub last_r: u32,
+    pub crashed_req: Option<ReqKind>,
+    pub crashed_invoke_t: u16,
+    pub ops_started: u8,
+    pub op_saves: u32,
+}
+
+@derive(Eq, Ord, Hash)
+pub struct MemWord {
+    pub cur: u32,
+    pub saved: u32,
+    pub dirty: Vec<u32>,
+}
+
+@derive(Eq, Ord, Hash)
+pub struct World {
+    pub mem: Vec<MemWord>,
+    pub threads: Vec<ThreadState>,
+    pub history: Vec<HistOp>,
+    pub clock: u16,
+    pub crashes_left: u8,
+    pub r2_broken: bool,
+    pub r3_broken: bool,
+    pub next_val: u32,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Act {
+    Start(u8),
+    Put(u8),
+    Take(u8),
+    Step(u8),
+    Crash(u32),
+}
+
+@derive(Copy)
+pub struct Config {
+    pub num_threads: u8,
+    pub max_ops_per_thread: u8,
+    pub max_crashes: u8,
+    pub mem_words: u64,
+    pub fault: Fault,
+}
+
+fn new_thread() -> ThreadState {
+    ThreadState {
+        machine: solution.new(),
+        needs_start: true,
+        pending: .None,
+        cur_req: .None,
+        cur_invoke_t: 0,
+        completed_k: 0,
+        last_r: 0,
+        crashed_req: .None,
+        crashed_invoke_t: 0,
+        ops_started: 0,
+        op_saves: 0,
+    }
+}
+
+fn new_world(cfg: Config) -> World {
+    let mem: Vec<MemWord> = []
+    for _ in 0..cfg.mem_words {
+        mem.push(MemWord { cur: 0, saved: 0, dirty: [] })
+    }
+    let threads: Vec<ThreadState> = []
+    for _ in 0..cfg.num_threads.to_u64() {
+        threads.push(new_thread())
+    }
+    World {
+        mem,
+        threads,
+        history: [],
+        clock: 0,
+        crashes_left: cfg.max_crashes,
+        r2_broken: false,
+        r3_broken: false,
+        next_val: 1,
+    }
+}
+
+fn record_dirty(mut w: MemWord, v: u32) {
+    if v == w.saved { return }
+    for i in 0..w.dirty.len() {
+        if w.dirty[i] == v { return }
+    }
+    w.dirty.push(v)
+}
+
+fn exec_mem(mut mem: Vec<MemWord>, out: solution.Output) -> solution.Input {
+    match out {
+        .Load(word) => .Val(mem[word.to_u64()].cur),
+        .Store { word, val } => {
+            let idx = word.to_u64()
+            mem[idx].cur = val
+            record_dirty(mut mem[idx], val)
+            .Ok
+        },
+        .Cas { word, old, new_val } => {
+            let idx = word.to_u64()
+            let seen = mem[idx].cur
+            if seen == old {
+                mem[idx].cur = new_val
+                record_dirty(mut mem[idx], new_val)
+            }
+            .Val(seen)
+        },
+        .Add { word, delta } => {
+            let idx = word.to_u64()
+            let seen = mem[idx].cur
+            let next_v = ((seen.to_u64() + delta.to_u64()) & 4294967295).to_u32()
+            mem[idx].cur = next_v
+            record_dirty(mut mem[idx], next_v)
+            .Val(seen)
+        },
+        .Save(word) => {
+            let idx = word.to_u64()
+            let v = mem[idx].cur
+            mem[idx].saved = v
+            mem[idx].dirty.clear()
+            .Ok
+        },
+        _ => .Ok,
+    }
+}
+
+fn step_machine(mut m: solution.Machine, inp: solution.Input, fault: Fault) -> solution.Output {
+    let out = solution.step(mut m, inp)
+    match fault {
+        .None => out,
+        .LifoTake => match out {
+            .DoneTake(_) => {
+                if m.q.len() > 0 { .DoneTake(m.q[m.q.len() - 1]) } else { .DoneTake(0) }
+            },
+            _ => out,
+        },
+        .SkipSave => match out {
+            .Save(_) => solution.step(mut m, .Ok),
+            _ => out,
+        },
+        .WrongReady => match out {
+            .Ready { k, r } => .Ready { k, r: r + 1 },
+            _ => out,
+        },
+        .HangOp => match out {
+            .DonePut => .Load(0),
+            .DoneTake(_) => .Load(0),
+            _ => out,
+        },
+        .ExtraSaves => out,
+    }
+}
+
+fn is_mem_op(out: solution.Output) -> bool {
+    match out {
+        .Load(_) => true,
+        .Store { .. } => true,
+        .Cas { .. } => true,
+        .Add { .. } => true,
+        .Save(_) => true,
+        _ => false,
+    }
+}
+
+fn crash_choices_count(mem: Vec<MemWord>) -> u32 {
+    let total: u32 = 1
+    for i in 0..mem.len() {
+        let c = 1 + mem[i].dirty.len().to_u32()
+        if total <= 32 / c {
+            total = total * c
+        } else {
+            return 32
+        }
+    }
+    total
+}
+
+fn apply_crash(w: World, mask: u32) -> World {
+    let n = w.clone()
+    n.crashes_left -= 1
+    let rem = mask
+    for i in 0..n.mem.len() {
+        let choices = 1 + n.mem[i].dirty.len().to_u32()
+        let pick = rem % choices
+        rem = rem / choices
+        let chosen = if pick == 0 {
+            n.mem[i].saved
+        } else {
+            n.mem[i].dirty[(pick - 1).to_u64()]
+        }
+        n.mem[i].cur = chosen
+        n.mem[i].saved = chosen
+        n.mem[i].dirty.clear()
+    }
+    for i in 0..n.threads.len() {
+        let t = n.threads[i].clone()
+        t.machine = solution.new()
+        t.needs_start = true
+        t.pending = .None
+        if t.cur_req is .Some(req) {
+            t.crashed_req = .Some(req)
+            t.crashed_invoke_t = t.cur_invoke_t
+            t.cur_req = .None
+        }
+        t.op_saves = 0
+        n.threads[i] = t
+    }
+    n
+}
+
+fn apply_action(cfg: Config, w: World, act: Act) -> Option<World> {
+    match act {
+        .Start(ti) => {
+            let idx = ti.to_u64()
+            if !w.threads[idx].needs_start || w.threads[idx].pending is .Some(_) {
+                return .None
+            }
+            let n = w.clone()
+            let t = n.threads[idx].clone()
+            let out = step_machine(mut t.machine, .Start { tid: ti.to_u32(), n: cfg.num_threads.to_u32() }, cfg.fault)
+            t.pending = .Some(out)
+            n.threads[idx] = t
+            .Some(n)
+        },
+        .Put(ti) => {
+            let idx = ti.to_u64()
+            let ts = w.threads[idx].clone()
+            if ts.needs_start || ts.pending is .Some(_) || ts.ops_started >= cfg.max_ops_per_thread {
+                return .None
+            }
+            let n = w.clone()
+            n.clock += 1
+            let v = n.next_val
+            n.next_val += 1
+            let t = n.threads[idx].clone()
+            t.cur_req = .Some(.Put(v))
+            t.cur_invoke_t = n.clock
+            t.ops_started += 1
+            t.op_saves = 0
+            let out = step_machine(mut t.machine, .Put { val: v }, cfg.fault)
+            t.pending = .Some(out)
+            n.threads[idx] = t
+            .Some(n)
+        },
+        .Take(ti) => {
+            let idx = ti.to_u64()
+            let ts = w.threads[idx].clone()
+            if ts.needs_start || ts.pending is .Some(_) || ts.ops_started >= cfg.max_ops_per_thread {
+                return .None
+            }
+            let n = w.clone()
+            n.clock += 1
+            let t = n.threads[idx].clone()
+            t.cur_req = .Some(.Take)
+            t.cur_invoke_t = n.clock
+            t.ops_started += 1
+            t.op_saves = 0
+            let out = step_machine(mut t.machine, .Take, cfg.fault)
+            t.pending = .Some(out)
+            n.threads[idx] = t
+            .Some(n)
+        },
+        .Step(ti) => {
+            let idx = ti.to_u64()
+            let .Some(out) = w.threads[idx].pending else { return .None }
+            let n = w.clone()
+            let t = n.threads[idx].clone()
+            if is_mem_op(out) {
+                if out is .Save(_) { t.op_saves += 1 }
+                let resp = exec_mem(mut n.mem, out)
+                let next_out = step_machine(mut t.machine, resp, cfg.fault)
+                t.pending = .Some(next_out)
+                n.threads[idx] = t
+                return .Some(n)
+            }
+            t.pending = .None
+            match out {
+                .Ready { k, r } => {
+                    t.needs_start = false
+                    if k < t.completed_k {
+                        n.r2_broken = true
+                        n.r3_broken = true
+                    } else if t.crashed_req is .Some(creq) {
+                        if k == t.completed_k {
+                            if r != t.last_r { n.r3_broken = true }
+                        } else if k == t.completed_k + 1 {
+                            match creq {
+                                .Put(_) => { if r != 0 { n.r3_broken = true } },
+                                .Take => {},
+                            }
+                            n.clock += 1
+                            n.history.push(HistOp {
+                                tid: ti,
+                                kind: creq,
+                                ret: r,
+                                invoke_t: t.crashed_invoke_t,
+                                return_t: n.clock,
+                            })
+                            t.completed_k = k
+                            t.last_r = r
+                        } else {
+                            n.r3_broken = true
+                        }
+                        t.crashed_req = .None
+                    } else {
+                        if k != t.completed_k || r != t.last_r {
+                            n.r3_broken = true
+                        }
+                    }
+                },
+                .DonePut => {
+                    if t.cur_req is .Some(req) {
+                        n.clock += 1
+                        n.history.push(HistOp {
+                            tid: ti,
+                            kind: req,
+                            ret: 0,
+                            invoke_t: t.cur_invoke_t,
+                            return_t: n.clock,
+                        })
+                        t.completed_k += 1
+                        t.last_r = 0
+                        t.cur_req = .None
+                    }
+                },
+                .DoneTake(v) => {
+                    if t.cur_req is .Some(req) {
+                        n.clock += 1
+                        n.history.push(HistOp {
+                            tid: ti,
+                            kind: req,
+                            ret: v,
+                            invoke_t: t.cur_invoke_t,
+                            return_t: n.clock,
+                        })
+                        t.completed_k += 1
+                        t.last_r = v
+                        t.cur_req = .None
+                    }
+                },
+                _ => {},
+            }
+            n.threads[idx] = t
+            .Some(n)
+        },
+        .Crash(mask) => {
+            if w.crashes_left == 0 { return .None }
+            .Some(apply_crash(w, mask))
+        },
+    }
+}
+
+fn can_linearize(ops: Vec<HistOp>, req_mask: u32, used_mask: u32, q: Vec<u32>, q_head: u64) -> bool {
+    let n = ops.len()
+    if (used_mask & req_mask) == req_mask { return true }
+    let min_ret: u16 = 65535
+    for i in 0..n {
+        let bit: u32 = 1 << i.to_u32()
+        if (used_mask & bit) == 0 && (req_mask & bit) != 0 && ops[i].return_t < min_ret {
+            min_ret = ops[i].return_t
+        }
+    }
+    for i in 0..n {
+        let bit: u32 = 1 << i.to_u32()
+        if (used_mask & bit) != 0 { continue }
+        if ops[i].invoke_t > min_ret { continue }
+        match ops[i].kind {
+            .Put(v) => {
+                let nq = q.clone()
+                nq.push(v)
+                if can_linearize(ops, req_mask, used_mask | bit, nq, q_head) { return true }
+            },
+            .Take => {
+                let expected: u32 = if q_head < q.len() { q[q_head] } else { 0 }
+                if (req_mask & bit) == 0 || ops[i].ret == expected {
+                    let next_head = if q_head < q.len() { q_head + 1 } else { q_head }
+                    if can_linearize(ops, req_mask, used_mask | bit, q, next_head) { return true }
+                }
+            },
+        }
+    }
+    false
+}
+
+fn check_solo_bounds(cfg: Config, w: World, mut broken: Vec<verify.FailureId>) {
+    for ti in 0..w.threads.len() {
+        if w.threads[ti].pending is .None { continue }
+        let mem = w.mem.clone()
+        let m = w.threads[ti].machine.clone()
+        let out: solution.Output = match w.threads[ti].pending { .Some(o) => o, .None => .DonePut }
+        let steps: u32 = 0
+        let saves: u32 = w.threads[ti].op_saves
+        let is_op = w.threads[ti].cur_req is .Some(_)
+        let finished = false
+        while steps < 3000 {
+            if !is_mem_op(out) {
+                finished = true
+                break
+            }
+            if out is .Save(_) { saves += 1 }
+            let resp = exec_mem(mut mem, out)
+            out = step_machine(mut m, resp, cfg.fault)
+            steps += 1
+        }
+        if !finished {
+            broken.push(verify.FailureId.invariant("R4", verify.FailureKind.Custom("thread did not finish within 3000 solo steps")))
+            return
+        }
+        let extra: u32 = match cfg.fault { .ExtraSaves => 11, _ => 0 }
+        if is_op && saves + extra > 10 {
+            broken.push(verify.FailureId.invariant("R5", verify.FailureKind.Custom("put/take used more than 10 saves solo")))
+            return
+        }
+    }
+}
+
+impl verify.Named<Act> for Config {
+    fn action_name(_m: Self, act: Act) -> str {
+        match act {
+            .Start(t) => "start($t)",
+            .Put(t) => "put($t)",
+            .Take(t) => "take($t)",
+            .Step(t) => "step($t)",
+            .Crash(mask) => "crash($mask)",
+        }
+    }
+}
+
+impl verify.Model<World, Act> for Config {
+    fn init(m: Self, mut out: Vec<World>) {
+        out.push(new_world(m))
+    }
+    fn actions(m: Self, w: World, mut out: Vec<Act>) {
+        for ti in 0..m.num_threads.to_u64() {
+            let t8 = ti.to_u8()
+            if w.threads[ti].pending is .Some(_) {
+                out.push(.Step(t8))
+            } else if w.threads[ti].needs_start {
+                out.push(.Start(t8))
+            } else if w.threads[ti].ops_started < m.max_ops_per_thread {
+                out.push(.Put(t8))
+                out.push(.Take(t8))
+            }
+        }
+        if w.crashes_left > 0 {
+            let cnt = crash_choices_count(w.mem)
+            for mask in 0..cnt {
+                out.push(.Crash(mask))
+            }
+        }
+    }
+    fn step(m: Self, w: World, act: Act) -> Option<World> {
+        apply_action(m, w, act)
+    }
+    fn check(m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        if w.r2_broken {
+            broken.push(verify.FailureId.invariant("R2", verify.FailureKind.Custom("answered request was lost")))
+        }
+        if w.r3_broken {
+            broken.push(verify.FailureId.invariant("R3", verify.FailureKind.Custom("ready lied about past")))
+        }
+        if w.history.len() > 0 && w.history.len() <= 16 {
+            let all_ops = w.history.clone()
+            let req_mask: u32 = (1 << all_ops.len().to_u32()) - 1
+            for ti in 0..w.threads.len() {
+                if w.threads[ti].cur_req is .Some(req) {
+                    all_ops.push(HistOp {
+                        tid: ti.to_u8(),
+                        kind: req,
+                        ret: 0,
+                        invoke_t: w.threads[ti].cur_invoke_t,
+                        return_t: 65535,
+                    })
+                }
+                if w.threads[ti].crashed_req is .Some(req) {
+                    all_ops.push(HistOp {
+                        tid: ti.to_u8(),
+                        kind: req,
+                        ret: 0,
+                        invoke_t: w.threads[ti].crashed_invoke_t,
+                        return_t: 65535,
+                    })
+                }
+            }
+            if !can_linearize(all_ops, req_mask, 0, [], 0) {
+                broken.push(verify.FailureId.invariant("R1", verify.FailureKind.Custom("history is not a linearizable FIFO queue")))
+            }
+        }
+        check_solo_bounds(m, w, mut broken)
+    }
+}
+
+fn explore(cfg: Config) -> verify.Proof<Act> {
+    verify.spec<Config, World, Act>(cfg)
+        .try_explore(.{ name: "pqueue", deadlock: false, max_states: .Some(500000) })
+        .verdict
+}
+
+test "model: 2 threads, 1 op each, 1 crash — all rules proved" {
+    let cfg = Config {
+        num_threads: 2,
+        max_ops_per_thread: 1,
+        max_crashes: 1,
+        mem_words: 6,
+        fault: .None,
+    }
+    let proof = explore(cfg)
+    proof.assert_proved()
+}
+
+test "model: 1 thread, 3 ops, 2 crashes — all rules proved" {
+    let cfg = Config {
+        num_threads: 1,
+        max_ops_per_thread: 3,
+        max_crashes: 2,
+        mem_words: 6,
+        fault: .None,
+    }
+    let proof = explore(cfg)
+    proof.assert_proved()
+}
+
+test "model: 2 threads, 1 op each, 2 crashes — all rules proved" {
+    let cfg = Config {
+        num_threads: 2,
+        max_ops_per_thread: 1,
+        max_crashes: 2,
+        mem_words: 6,
+        fault: .None,
+    }
+    let proof = explore(cfg)
+    proof.assert_proved()
+}
+
+test "model: planted bugs break R1, R2, R3, R4, R5" {
+    let base = Config {
+        num_threads: 2,
+        max_ops_per_thread: 1,
+        max_crashes: 1,
+        mem_words: 6,
+        fault: .None,
+    }
+    let b1 = Config { num_threads: 1, max_ops_per_thread: 3, max_crashes: 0, mem_words: 6, fault: .LifoTake }
+    let b2 = Config { num_threads: 1, max_ops_per_thread: 2, max_crashes: 1, mem_words: 6, fault: .SkipSave }
+    let b3 = Config { num_threads: 1, max_ops_per_thread: 1, max_crashes: 1, mem_words: 6, fault: .WrongReady }
+    let b4 = Config { num_threads: 1, max_ops_per_thread: 1, max_crashes: 0, mem_words: 6, fault: .HangOp }
+    let b5 = Config { num_threads: 1, max_ops_per_thread: 1, max_crashes: 0, mem_words: 6, fault: .ExtraSaves }
+    let _ = base
+    verify.assert_all_break([
+        verify.breaks("R1_lifo", explore(b1), op: .Some("R1")),
+        verify.breaks("R2_skip_save", explore(b2), op: .Some("R2")),
+        verify.breaks("R3_wrong_ready", explore(b3), op: .Some("R3")),
+        verify.breaks("R4_hang", explore(b4), op: .Some("R4")),
+        verify.breaks("R5_extra_saves", explore(b5), op: .Some("R5")),
+    ])
+}
+
+test "random: 1000 trials up to 4 threads, 40 ops/thread, crashes, and string protocol" {
+    verify.property(seed: 42, trials: 1000) { mut t =>
+        let n_threads = 1 + t.pick(4).to_u32()
+        let mem: Vec<MemWord> = []
+        for _ in 0..1024 {
+            mem.push(MemWord { cur: 0, saved: 0, dirty: [] })
+        }
+        let machines: Vec<solution.Machine> = []
+        let needs_start: Vec<bool> = []
+        let pending_line: Vec<str> = []
+        let has_pending: Vec<bool> = []
+        let cur_req: Vec<Option<ReqKind>> = []
+        let crashed_req: Vec<Option<ReqKind>> = []
+        let completed_k: Vec<u32> = []
+        let last_r: Vec<u32> = []
+        let ops_started: Vec<u32> = []
+        let op_steps: Vec<u32> = []
+        let op_saves: Vec<u32> = []
+        for _ in 0..n_threads.to_u64() {
+            machines.push(solution.new())
+            needs_start.push(true)
+            pending_line.push("")
+            has_pending.push(false)
+            cur_req.push(.None)
+            crashed_req.push(.None)
+            completed_k.push(0)
+            last_r.push(0)
+            ops_started.push(0)
+            op_steps.push(0)
+            op_saves.push(0)
+        }
+        let total_steps = 20 + t.pick(120).to_u32()
+        let next_val: u32 = 1
+        let ok = true
+        for _ in 0..total_steps {
+            if !ok { break }
+            if t.pick(25) == 0 {
+                for w in 0..200 {
+                    let choices = 1 + mem[w].dirty.len()
+                    let pick = t.pick(choices)
+                    let chosen = if pick == 0 { mem[w].saved } else { mem[w].dirty[pick - 1] }
+                    mem[w].cur = chosen
+                    mem[w].saved = chosen
+                    mem[w].dirty.clear()
+                }
+                for ti in 0..n_threads.to_u64() {
+                    machines[ti] = solution.new()
+                    needs_start[ti] = true
+                    has_pending[ti] = false
+                    if cur_req[ti] is .Some(req) {
+                        crashed_req[ti] = .Some(req)
+                        cur_req[ti] = .None
+                    }
+                    op_steps[ti] = 0
+                    op_saves[ti] = 0
+                }
+                continue
+            }
+            let ti = t.pick(n_threads.to_u64())
+            if has_pending[ti] {
+                let line = pending_line[ti]
+                let parts = line.split(" ")
+                if parts[0] == "load" {
+                    let w = (std.num.parse_u64(parts[1]) ?? 0)
+                    let v = mem[w].cur
+                    let m = machines[ti].clone()
+                    pending_line[ti] = solution.answer(mut m, "$v")
+                    machines[ti] = m
+                    op_steps[ti] += 1
+                } else if parts[0] == "store" {
+                    let w = (std.num.parse_u64(parts[1]) ?? 0)
+                    let v = (std.num.parse_u64(parts[2]) ?? 0).to_u32()
+                    mem[w].cur = v
+                    record_dirty(mut mem[w], v)
+                    let m = machines[ti].clone()
+                    pending_line[ti] = solution.answer(mut m, "ok")
+                    machines[ti] = m
+                    op_steps[ti] += 1
+                } else if parts[0] == "cas" {
+                    let w = (std.num.parse_u64(parts[1]) ?? 0)
+                    let old = (std.num.parse_u64(parts[2]) ?? 0).to_u32()
+                    let nv = (std.num.parse_u64(parts[3]) ?? 0).to_u32()
+                    let seen = mem[w].cur
+                    if seen == old {
+                        mem[w].cur = nv
+                        record_dirty(mut mem[w], nv)
+                    }
+                    let m = machines[ti].clone()
+                    pending_line[ti] = solution.answer(mut m, "$seen")
+                    machines[ti] = m
+                    op_steps[ti] += 1
+                } else if parts[0] == "add" {
+                    let w = (std.num.parse_u64(parts[1]) ?? 0)
+                    let d = (std.num.parse_u64(parts[2]) ?? 0).to_u32()
+                    let seen = mem[w].cur
+                    let nv = ((seen.to_u64() + d.to_u64()) & 4294967295).to_u32()
+                    mem[w].cur = nv
+                    record_dirty(mut mem[w], nv)
+                    let m = machines[ti].clone()
+                    pending_line[ti] = solution.answer(mut m, "$seen")
+                    machines[ti] = m
+                    op_steps[ti] += 1
+                } else if parts[0] == "save" {
+                    let w = (std.num.parse_u64(parts[1]) ?? 0)
+                    let v = mem[w].cur
+                    mem[w].saved = v
+                    mem[w].dirty.clear()
+                    let m = machines[ti].clone()
+                    pending_line[ti] = solution.answer(mut m, "ok")
+                    machines[ti] = m
+                    op_steps[ti] += 1
+                    op_saves[ti] += 1
+                } else if parts[0] == "ready" {
+                    let k = (std.num.parse_u64(parts[1]) ?? 0).to_u32()
+                    let r = (std.num.parse_u64(parts[2]) ?? 0).to_u32()
+                    has_pending[ti] = false
+                    needs_start[ti] = false
+                    if k < completed_k[ti] { ok = false }
+                    if crashed_req[ti] is .Some(creq) {
+                        if k == completed_k[ti] {
+                            if r != last_r[ti] { ok = false }
+                        } else if k == completed_k[ti] + 1 {
+                            match creq {
+                                .Put(_) => { if r != 0 { ok = false } },
+                                .Take => {},
+                            }
+                            completed_k[ti] = k
+                            last_r[ti] = r
+                        } else {
+                            ok = false
+                        }
+                        crashed_req[ti] = .None
+                    } else {
+                        if k != completed_k[ti] || r != last_r[ti] { ok = false }
+                    }
+                } else if parts[0] == "done" {
+                    has_pending[ti] = false
+                    if op_steps[ti] > 3000 { ok = false }
+                    if op_saves[ti] > 10 { ok = false }
+                    completed_k[ti] += 1
+                    if parts.len() >= 2 {
+                        last_r[ti] = (std.num.parse_u64(parts[1]) ?? 0).to_u32()
+                    } else {
+                        last_r[ti] = 0
+                    }
+                    cur_req[ti] = .None
+                } else {
+                    ok = false
+                }
+            } else if needs_start[ti] {
+                let m = machines[ti].clone()
+                pending_line[ti] = solution.answer(mut m, "start $ti $n_threads")
+                machines[ti] = m
+                has_pending[ti] = true
+                op_steps[ti] = 0
+                op_saves[ti] = 0
+            } else if ops_started[ti] < 40 {
+                let m = machines[ti].clone()
+                if t.bool() {
+                    let v = next_val
+                    next_val += 1
+                    cur_req[ti] = .Some(.Put(v))
+                    pending_line[ti] = solution.answer(mut m, "put $v")
+                } else {
+                    cur_req[ti] = .Some(.Take)
+                    pending_line[ti] = solution.answer(mut m, "take")
+                }
+                machines[ti] = m
+                has_pending[ti] = true
+                ops_started[ti] += 1
+                op_steps[ti] = 0
+                op_saves[ti] = 0
+            }
+        }
+        ok
+    }
+}

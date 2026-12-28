@@ -1,0 +1,12 @@
+{
+  "rules": {
+    "R1": { "status": "unsure", "how": "Only unmarked, allocated, untouched objects are freed; marking uses published holds, touch stamps and a fixpoint over field reads. The write barrier reads the old field value with get before put, so a concurrent write can change the field between them and the stamp can miss the value actually removed; this is not closed and no model check was run." },
+    "R2": { "status": "unsure", "how": "Objects touched before a collect began and unreachable are freed by the following collect by the epoch rule (stamps from the previous epoch count as touched). Not model checked." },
+    "R3": { "status": "unsure", "how": "Reads answer the field value they fetch and publish it as a hold; writes do one get, stamps and one put. The get-then-put window means reads are not proven to be a value the field had at one instant under concurrency. Not model checked." },
+    "R4": { "status": "unsure", "how": "Each app request is straight-line code with a fixed number of operations (at most a few dozen) and no waiting loops; the count was read off the code, not measured." },
+    "R5": { "status": "unsure", "how": "The collector waits only for in-flight requests to pass their busy flag, then runs a bounded fixpoint with a pause at the start of each round; the step count was estimated by reading, not measured." }
+  },
+  "bugs": [
+    { "rule": "R1", "found_by": "reading", "what": "Request start stored the epoch without first raising the busy flag, so the collector could see an app as idle while it was about to read or write." }
+  ]
+}

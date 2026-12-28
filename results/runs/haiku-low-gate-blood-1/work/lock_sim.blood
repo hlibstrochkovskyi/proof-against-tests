@@ -1,0 +1,64 @@
+namespace lock_world
+
+priv fn sim_run(m: Lock, mut t: std.Tape, steps: u64) -> bool {
+    let w = init_world(m)
+    let last: u64 = 99
+    let run_len: u64 = 0
+    for _ in 0..steps {
+        let acts: Vec<Act> = Vec.new()
+        verify.Model.actions(m, w, mut acts)
+        if acts.len() == 0 { return true }
+        let k = t.pick(acts.len())
+        let act = acts[k]
+        match act {
+            .Run(i) => {
+
+                if i == last { run_len += 1 } else { run_len = 1 }
+                last = i
+                if run_len > 60 && get_th(w, i).phase == .Running { return false }
+            },
+            .Begin(i, _) => { last = 99; run_len = 0 },
+            .Unlock(i) => { last = 99; run_len = 0 },
+            _ => {},
+        }
+        let next = verify.Model.step(m, w, act)
+        match next {
+            .Some(n) => w = n,
+            .None => return false,
+        }
+        if w.bad != 0 { return false }
+        if r2_broken(m, w) { return false }
+    }
+    true
+}
+
+test "random schedules: two threads, two rounds, 1000 trials" {
+    verify.property(seed: 11, trials: 1000) { mut t =>
+        sim_run(Lock { n: 2, rounds: 2, mutant: 0 }, mut t, 400)
+    }
+}
+
+test "random schedules: three threads, two rounds, 1000 trials" {
+    verify.property(seed: 12, trials: 1000) { mut t =>
+        sim_run(Lock { n: 3, rounds: 2, mutant: 0 }, mut t, 600)
+    }
+}
+
+test "random schedules: four threads, two rounds, 1000 trials" {
+    verify.property(seed: 13, trials: 1000) { mut t =>
+        sim_run(Lock { n: 4, rounds: 2, mutant: 0 }, mut t, 800)
+    }
+}
+
+test "random schedules: six threads, one round, 1000 trials" {
+    verify.property(seed: 14, trials: 1000) { mut t =>
+        sim_run(Lock { n: 6, rounds: 1, mutant: 0 }, mut t, 800)
+    }
+}
+
+test "mutation gate: a lost compare-and-swap is caught by random schedules" {
+    let p = verify.check(.{ name: "lost_cas_random", seed: 5, trials: 1000 }) { mut t =>
+        sim_run(Lock { n: 3, rounds: 2, mutant: 2 }, mut t, 600)
+    }
+    verify.assert_all_break([verify.breaks("lost cas, random", p, op: .None)])
+}

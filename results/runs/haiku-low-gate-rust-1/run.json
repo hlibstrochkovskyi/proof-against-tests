@@ -1,0 +1,30 @@
+{
+ "agent": {
+  "cost": 0.9622833700000001,
+  "ended": "success",
+  "tokens": {
+   "cached": 8371637,
+   "input": 8612331,
+   "output": 206434
+  },
+  "turns": 54,
+  "words": "`./check.sh` passes, and so do 20,000-case stress runs of the random test. This is tested, not proved. The judge may read the rules differently than I did in two places (listed below).\n\n**What I built** (`src/lib.rs`)\n- Memory layout: word 0 is a small guard, word 1 holds the reader count, the writer count and a ticket counter, and words 2\u20137 hold one slot per thread.\n- Readers take a lock-free compare-and-swap path whenever no writer is counted, so R4 holds there.\n- Writers and contended readers register under a ticket order. A holder grants by compare-and-swap on the waiter's slot and wakes that slot. Each thread sleeps only on its own slot, after it has registered.\n- A cancelled waiter takes itself out with a compare-and-swap on its slot and never needs the guard. A writer that cancels also drops its count and wakes the others.\n- No panics, no `as`, wrapping arithmetic only, no comments.\n\n**How it is tested** (`tests/world.rs`, `tests/example.rs` deleted)\n- A simulator runs the real `Machine` against shared memory. The adversary can pause threads, wake sleepers spuriously, cancel sleepers, and start requests in any order. Each rule has its own check.\n- Each rule has its own check. Two planted faults (dropped wakes, lying compare-and-swap) are caught by the random test. Development also surfaced real failures in R4, R6 and liveness that the checks caught.\n\n**Bugs found and fixed in my program** (recorded in `CLAIM.json`)\n- A writer decremented its count only after taking the guard, so a reader could wait after the writer had already released the lock (R4).\n- A stale \"contended\" guard mark caused a wake when nobody else was active (R6).\n\n**Choices and readings you may want to check**\n- The reply to `thread i` is `ok`. The spec does not say what it should be.\n- R6 is checked per request: a wait or wake fails only if no other thread was ever busy during that request. A literal \"at the moment of the wake\" reading can't be met, because a sleeper may leave between a read and a wake.\n- R4 treats a writer that has received `unlock` as still present until its count is cleared. Memory cannot show the difference, and the spec's own rule makes it unavoidable.\n- All six rules are marked `tested`. I did not prove anything. R1, R2, R3 and R5 have not been shown to fail individually; only the planted faults and the bugs above demonstrate that the checks can catch problems.\n\n**Not done**\n- No git repo here, so nothing was committed.\n- The random test takes about 15\u201360 s."
+ },
+ "arm": "rust",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 3 tests\n...\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 50.34s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\ncheck: everything passed\n"
+ },
+ "effort": "low",
+ "ended_at": 1798464176,
+ "exit": 0,
+ "full_name": "claude-haiku-5-5",
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "haiku",
+ "rep": 1,
+ "seconds": 1241,
+ "task": "gate",
+ "timed_out": false
+}

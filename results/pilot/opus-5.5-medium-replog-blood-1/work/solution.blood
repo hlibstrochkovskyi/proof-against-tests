@@ -1,0 +1,484 @@
+namespace solution
+
+pub const MAX_LOG_TEXT: u64 = 95000
+
+
+@derive(Eq, Hash, Show)
+pub struct Entry {
+    pub term: u64
+    pub value: str
+}
+
+@derive(Eq, Hash, Show)
+pub struct Durable {
+    pub term: u64
+    pub voted: u64
+    pub log: Vec<Entry>
+}
+
+@derive(Eq, Hash, Show)
+pub enum Msg {
+    Vote { term: u64, last_index: u64, last_term: u64 }
+    Ballot { term: u64, granted: bool }
+    Append { term: u64, prev_index: u64, prev_term: u64, commit: u64, entries: Vec<Entry> }
+    Ack { term: u64, ok: bool, index: u64 }
+}
+
+@derive(Eq, Show)
+pub enum Request {
+    Start { me: u64, n: u64, blob: Option<Durable> }
+    Timeout
+    Beat
+    Recv { from: u64, msg: Msg }
+    Propose(str)
+    Unreadable
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Reply { Silent, Accept, Refuse }
+
+@derive(Eq, Hash, Show)
+pub struct Outgoing {
+    pub to: u64
+    pub msg: Msg
+}
+
+@derive(Eq, Hash, Show)
+pub struct Effects {
+    pub reply: Reply
+    pub persist: Option<Durable>
+    pub commits: Vec<str>
+    pub sends: Vec<Outgoing>
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub struct Peer {
+    pub next: u64
+    pub matched: u64
+}
+
+@derive(Eq, Hash, Show)
+pub enum Role {
+    Follower
+    Candidate { votes: u64 }
+    Leader { peers: Vec<Peer> }
+}
+
+@derive(Eq, Hash, Show)
+pub struct Node {
+    pub me: u64
+    pub n: u64
+    pub term: u64
+    pub voted: u64
+    pub log: Vec<Entry>
+    pub role: Role
+    pub commit: u64
+    pub heard: bool
+}
+
+@derive(Eq, Hash, Show)
+pub struct Machine {
+    pub node: Option<Node>
+}
+
+pub fn new() -> Machine { Machine { node: .None } }
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    render(handle(mut m, parse_request(line)))
+}
+
+pub fn handle(mut m: Machine, req: Request) -> Effects {
+    let fx = Effects { reply: .Silent, persist: .None, commits: [], sends: [] }
+    if req is .Start { me, n, blob } {
+        let d = blob ?? Durable { term: 0, voted: 0, log: [] }
+        m.node = .Some(Node { me, n, term: d.term, voted: d.voted, log: d.log.clone(), role: .Follower, commit: 0, heard: false })
+        return fx
+    }
+    let taken = std.mem.replace(mut m.node, .None)
+    let .Some(node) = taken else {
+        if req is .Propose(_) { fx.reply = .Refuse }
+        return fx
+    }
+    let dirty = match req {
+        .Timeout => on_timeout(mut node, mut fx),
+        .Beat => on_beat(mut node, mut fx),
+        .Propose(value) => on_propose(mut node, value, mut fx),
+        .Recv { from, msg } => {
+            if from == 0 || from > node.n || from == node.me { false } else { on_recv(mut node, from, msg, mut fx) }
+        },
+        _ => false,
+    }
+    if dirty {
+        fx.persist = .Some(Durable { term: node.term, voted: node.voted, log: node.log.clone() })
+    }
+    m.node = .Some(node)
+    fx
+}
+
+priv fn majority(n: u64) -> u64 { n / 2 + 1 }
+
+priv fn bit(id: u64) -> u64 { 1 << id }
+
+priv fn count_bits(x: u64) -> u64 {
+    let c: u64 = 0
+    for i in 0..64 { if (x >> i) & 1 == 1 { c += 1 } }
+    c
+}
+
+priv fn last_term(node: Node) -> u64 {
+    let len = node.log.len()
+    if len == 0 { 0 } else { node.log[len - 1].term }
+}
+
+priv fn term_at(node: Node, index: u64) -> u64 {
+    if index == 0 || index > node.log.len() { 0 } else { node.log[index - 1].term }
+}
+
+priv fn is_leader(node: Node) -> bool { node.role is .Leader { .. } }
+
+priv fn send(mut fx: Effects, to: u64, move msg: Msg) { fx.sends.push(Outgoing { to, msg }) }
+
+priv fn ask_votes(node: Node, votes: u64, mut fx: Effects) {
+    for p in 1..=node.n {
+        if p != node.me && votes & bit(p) == 0 {
+            send(mut fx, p, .Vote { term: node.term, last_index: node.log.len(), last_term: last_term(node) })
+        }
+    }
+}
+
+priv fn start_election(mut node: Node, jump: u64, mut fx: Effects) {
+    node.term += jump
+    node.voted = node.me
+    node.role = .Candidate(bit(node.me))
+    node.heard = true
+    ask_votes(node, bit(node.me), mut fx)
+}
+
+priv fn append_for(node: Node, peer: Peer) -> Msg {
+    let len = node.log.len()
+    let prev = std.num.min(peer.next - 1, len)
+    let entries: Vec<Entry> = []
+    for i in prev..len { entries.push(node.log[i].clone()) }
+    .Append { term: node.term, prev_index: prev, prev_term: term_at(node, prev), commit: node.commit, entries }
+}
+
+priv fn replicate(node: Node, peers: Vec<Peer>, mut fx: Effects) {
+    for p in 1..=node.n {
+        if p != node.me { send(mut fx, p, append_for(node, peers[p])) }
+    }
+}
+
+priv fn commit_to(mut node: Node, index: u64, mut fx: Effects) {
+    while node.commit < index && node.commit < node.log.len() {
+        fx.commits.push(node.log[node.commit].value.clone())
+        node.commit += 1
+    }
+}
+
+priv fn on_timeout(mut node: Node, mut fx: Effects) -> bool {
+    if is_leader(node) { return false }
+    if node.heard {
+        node.heard = false
+        return false
+    }
+    start_election(mut node, 1, mut fx)
+    true
+}
+
+priv fn on_beat(mut node: Node, mut fx: Effects) -> bool {
+    match node.role {
+        .Leader { peers } => replicate(node, peers, mut fx),
+        .Candidate(votes) => ask_votes(node, votes, mut fx),
+        .Follower => {},
+    }
+    false
+}
+
+priv fn on_propose(mut node: Node, value: str, mut fx: Effects) -> bool {
+    if !is_leader(node) || !is_value(value) || encode_entries(node.log).len() >= MAX_LOG_TEXT {
+        fx.reply = .Refuse
+        return false
+    }
+    fx.reply = .Accept
+    node.log.push(Entry { term: node.term, value: value.clone() })
+    let role = std.mem.replace(mut node.role, .Follower)
+    if role is .Leader { peers } {
+        let ps = peers.clone()
+        ps[node.me] = Peer { next: node.log.len() + 1, matched: node.log.len() }
+        replicate(node, ps, mut fx)
+        node.role = .Leader(ps)
+    }
+    true
+}
+
+priv fn msg_term(msg: Msg) -> u64 {
+    match msg {
+        .Vote { term, .. } => term,
+        .Ballot { term, .. } => term,
+        .Append { term, .. } => term,
+        .Ack { term, .. } => term,
+    }
+}
+
+priv fn on_recv(mut node: Node, from: u64, msg: Msg, mut fx: Effects) -> bool {
+    let dirty = false
+    let raised = msg_term(msg) > node.term
+    if raised {
+        node.term = msg_term(msg)
+        node.voted = 0
+        node.role = .Follower
+        dirty = true
+    }
+    match msg {
+        .Vote { term, last_index, last_term: lt } => {
+            if term < node.term {
+                send(mut fx, from, .Ballot { term: node.term, granted: false })
+                return dirty
+            }
+            let mine = last_term(node)
+            let fresh = lt > mine || (lt == mine && last_index >= node.log.len())
+            let free = node.voted == 0 || node.voted == from
+            let granted = fresh && free
+            if granted {
+                node.heard = true
+                if node.voted != from {
+                    node.voted = from
+                    dirty = true
+                }
+            }
+            send(mut fx, from, .Ballot { term: node.term, granted })
+            if !fresh && raised {
+                start_election(mut node, node.me, mut fx)
+                dirty = true
+            }
+        },
+        .Ballot { term, granted } => {
+            if term == node.term && granted {
+                if node.role is .Candidate(votes) {
+                    let now = votes | bit(from)
+                    if count_bits(now) >= majority(node.n) {
+                        become_leader(mut node, mut fx)
+                    } else {
+                        node.role = .Candidate(now)
+                    }
+                }
+            }
+        },
+        .Append { term, prev_index, prev_term, commit, entries } => {
+            if term < node.term {
+                send(mut fx, from, .Ack { term: node.term, ok: false, index: 0 })
+                return dirty
+            }
+            node.role = .Follower
+            node.heard = true
+            if prev_index > node.log.len() || term_at(node, prev_index) != prev_term {
+                send(mut fx, from, .Ack { term: node.term, ok: false, index: 0 })
+                return dirty
+            }
+            for k in 0..entries.len() {
+                let index = prev_index + 1 + k
+                if index <= node.log.len() {
+                    if node.log[index - 1].term == entries[k].term { continue }
+                    node.log.truncate(index - 1)
+                }
+                node.log.push(entries[k].clone())
+                dirty = true
+            }
+            let last_new = prev_index + entries.len()
+            commit_to(mut node, std.num.min(commit, last_new), mut fx)
+            send(mut fx, from, .Ack { term: node.term, ok: true, index: last_new })
+        },
+        .Ack { term, ok, index } => {
+            if term == node.term {
+                let role = std.mem.replace(mut node.role, .Follower)
+                if role is .Leader { peers } {
+                    let ps = peers.clone()
+                    let p = ps[from]
+                    if ok {
+                        let reached = std.num.min(index, node.log.len())
+                        let matched = std.num.max(p.matched, reached)
+                        ps[from] = Peer { next: std.num.max(p.next, matched + 1), matched }
+                        advance_commit(mut node, ps, mut fx)
+                    } else {
+                        ps[from] = Peer { next: p.matched + 1, matched: p.matched }
+                        send(mut fx, from, append_for(node, ps[from]))
+                    }
+                    node.role = .Leader(ps)
+                } else {
+                    node.role = role
+                }
+            }
+        },
+    }
+    dirty
+}
+
+priv fn become_leader(mut node: Node, mut fx: Effects) {
+    let peers: Vec<Peer> = []
+    for p in 0..=node.n {
+        if p == node.me {
+            peers.push(Peer { next: node.log.len() + 1, matched: node.log.len() })
+        } else {
+            peers.push(Peer { next: node.log.len() + 1, matched: 0 })
+        }
+    }
+    replicate(node, peers, mut fx)
+    node.role = .Leader(peers)
+}
+
+priv fn advance_commit(mut node: Node, peers: Vec<Peer>, mut fx: Effects) {
+    let top = node.log.len()
+    loop (index: u64 = top) {
+        if index <= node.commit { break }
+        if node.log[index - 1].term != node.term { break }
+        let have: u64 = 0
+        for p in 1..=node.n { if peers[p].matched >= index { have += 1 } }
+        if have >= majority(node.n) {
+            commit_to(mut node, index, mut fx)
+            break
+        }
+        continue(index - 1)
+    }
+}
+
+pub fn render(fx: Effects) -> str {
+    let parts: Vec<str> = []
+    match fx.reply {
+        .Accept => parts.push("accept"),
+        .Refuse => parts.push("refuse"),
+        .Silent => {},
+    }
+    if fx.persist is .Some(d) { parts.push("persist ${encode_durable(d)}") }
+    for v in fx.commits { parts.push("commit $v") }
+    for s in fx.sends { parts.push("send ${s.to} ${encode_msg(s.msg)}") }
+    if parts.is_empty() { "-" } else { std.text.join(parts, ";") }
+}
+
+pub fn encode_entries(log: Vec<Entry>) -> str {
+    if log.is_empty() { return "_" }
+    let out = ""
+    for i in 0..log.len() {
+        if i == 0 {
+            std.text.push_u64(mut out, log[i].term)
+            out.push(":")
+        } else if log[i].term != log[i - 1].term {
+            out.push(",")
+            std.text.push_u64(mut out, log[i].term)
+            out.push(":")
+        } else {
+            out.push("/")
+        }
+        out.push(log[i].value)
+    }
+    out
+}
+
+pub fn encode_durable(d: Durable) -> str { "${d.term}.${d.voted}.${encode_entries(d.log)}" }
+
+priv fn flag(b: bool) -> str { if b { "1" } else { "0" } }
+
+pub fn encode_msg(msg: Msg) -> str {
+    match msg {
+        .Vote { term, last_index, last_term } => "V.$term.$last_index.$last_term",
+        .Ballot { term, granted } => "B.$term.${flag(granted)}",
+        .Append { term, prev_index, prev_term, commit, entries } => "A.$term.$prev_index.$prev_term.$commit.${encode_entries(entries)}",
+        .Ack { term, ok, index } => "K.$term.${flag(ok)}.$index",
+    }
+}
+
+pub fn is_value(s: str) -> bool {
+    if s.is_empty() || s.len() > 6 { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn num(s: str) -> Option<u64> {
+    if s.is_empty() || s.len() > 20 { return .None }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c < '0' || c > '9' { return .None }
+    }
+    (try std.num.parse_u64(s)).ok()
+}
+
+priv fn bool_of(s: str) -> Option<bool> {
+    if s == "1" { .Some(true) } else if s == "0" { .Some(false) } else { .None }
+}
+
+pub fn decode_entries(s: str) -> Option<Vec<Entry>> {
+    let out: Vec<Entry> = []
+    if s == "_" { return .Some(out) }
+    for group in s.split(",") {
+        let halves = group.split(":")
+        if halves.len() != 2 { return .None }
+        let .Some(term) = num(halves[0]) else { return .None }
+        if term == 0 { return .None }
+        for v in halves[1].split("/") {
+            if !is_value(v) { return .None }
+            out.push(Entry { term, value: v.clone() })
+        }
+    }
+    .Some(out)
+}
+
+pub fn decode_durable(s: str) -> Option<Durable> {
+    let f = s.split(".")
+    if f.len() != 3 { return .None }
+    let .Some(term) = num(f[0]) else { return .None }
+    let .Some(voted) = num(f[1]) else { return .None }
+    let .Some(log) = decode_entries(f[2]) else { return .None }
+    .Some(Durable { term, voted, log })
+}
+
+pub fn decode_msg(s: str) -> Option<Msg> {
+    let f = s.split(".")
+    if f.len() < 2 { return .None }
+    let .Some(term) = num(f[1]) else { return .None }
+    if f[0] == "V" && f.len() == 4 {
+        let .Some(last_index) = num(f[2]) else { return .None }
+        let .Some(last_term) = num(f[3]) else { return .None }
+        return .Some(.Vote { term, last_index, last_term })
+    }
+    if f[0] == "B" && f.len() == 3 {
+        let .Some(granted) = bool_of(f[2]) else { return .None }
+        return .Some(.Ballot { term, granted })
+    }
+    if f[0] == "A" && f.len() == 6 {
+        let .Some(prev_index) = num(f[2]) else { return .None }
+        let .Some(prev_term) = num(f[3]) else { return .None }
+        let .Some(commit) = num(f[4]) else { return .None }
+        let .Some(entries) = decode_entries(f[5]) else { return .None }
+        return .Some(.Append { term, prev_index, prev_term, commit, entries })
+    }
+    if f[0] == "K" && f.len() == 4 {
+        let .Some(ok) = bool_of(f[2]) else { return .None }
+        let .Some(index) = num(f[3]) else { return .None }
+        return .Some(.Ack { term, ok, index })
+    }
+    .None
+}
+
+pub fn parse_request(line: str) -> Request {
+    let w = line.split(" ")
+    if w.len() == 4 && w[0] == "start" {
+        let .Some(me) = num(w[1]) else { return .Unreadable }
+        let .Some(n) = num(w[2]) else { return .Unreadable }
+        if n == 0 || n > 60 || me == 0 || me > n { return .Unreadable }
+        let blob: Option<Durable> = if w[3] == "-" { .None } else { decode_durable(w[3]) }
+        return .Start { me, n, blob }
+    }
+    if w.len() == 1 && w[0] == "timeout" { return .Timeout }
+    if w.len() == 1 && w[0] == "beat" { return .Beat }
+    if w.len() == 3 && w[0] == "recv" {
+        let .Some(from) = num(w[1]) else { return .Unreadable }
+        let .Some(msg) = decode_msg(w[2]) else { return .Unreadable }
+        return .Recv { from, msg }
+    }
+    if w.len() == 2 && w[0] == "propose" && is_value(w[1]) { return .Propose(w[1].clone()) }
+    if w.len() >= 1 && w[0] == "propose" { return .Propose("") }
+    .Unreadable
+}

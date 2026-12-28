@@ -1,0 +1,28 @@
+{
+ "agent": {
+  "cost": 0.23710629,
+  "ended": "success",
+  "tokens": {
+   "cached": 1958747,
+   "input": 2085765,
+   "output": 109413
+  },
+  "turns": 30,
+  "words": "`./check.sh` passes. The lock is in `src/lib.rs`, the test world is in `tests/rwlock.rs`, and `CLAIM.json` is written.\n\n**Design:** Two shared words. Word 0 packs the reader count (bits 0\u20137), a writer-held bit, and a count of writers waiting for the lock. Word 1 counts sleeping threads. Readers wait while a writer holds the lock or is waiting, which gives writers priority. Writers wait while readers or a writer hold it. Unlock wakes sleepers only when word 1 is non-zero, so an uncontended lock/unlock never calls wait or wake. The Machine is a stage enum, and requests and replies are parsed once at the edge.\n\n**The test world** drives the real `Machine::answer` through the line protocol. It has up to 8 threads, an adversarial scheduler, spurious wakeups, and wakes of a chosen subset. Each rule has its own proptest with 1000 cases. Solo runs on a cloned world check the step bound (R5) and that readers don't block without a writer (R3).\n\n**Checks catch planted bugs.** I planted one bug per rule in a scratch copy and confirmed the matching test fails:\n- R1: writers ignore readers\n- R2: unlock_write never wakes\n- R3: readers block on readers\n- R4: readers ignore waiting writers (a directed scenario confirmed this)\n- R5: reader spins instead of sleeping (caught mostly by the \"did not settle\" path, which I accept)\n- R6: unlock_write always wakes\n\n**Interpretations I had to choose.** The literal wording is unsatisfiable in two places, so I read them as follows:\n- **R3 (unlock window):** a writer that has received `unlock_write` but not yet run its first memory op still has the lock bit set, which is indistinguishable from holding. I made the receipt of an unlock atomic with its first op in the world. The judge must do the same, or no design passes R3. This is why R3 is marked `unsure`.\n- **R6 (quiet):** a thread can be paused between its last load and its wait while everyone else finishes, so \"nobody else busy at the moment of the op\" can't be met. I read it as \"no other thread was busy at any point during the request\". R6 is also marked `unsure`.\n- **Wake count:** I assumed `wake` wakes min(n, sleepers). If the judge can wake fewer, the design can deadlock, so this is a real risk.\n\n**Other notes:**\n- `CLAIM.json` has `bugs: []`. The tests found no bug in the program. My early failures were in my test model, not the lock.\n- I deleted `tests/example.rs`, as RULES.md asks.\n- `tests/rwlock.proptest-regressions` was created by proptest during the failed runs. I left it in place; its seeds now pass.\n- No git repository here, so nothing was committed."
+ },
+ "arm": "rust",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 6 tests\n......\ntest result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\ncheck: everything passed\n"
+ },
+ "effort": "low",
+ "exit": 0,
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "haiku",
+ "rep": 1,
+ "seconds": 544,
+ "task": "rwlock",
+ "timed_out": false
+}

@@ -1,0 +1,12 @@
+{
+  "rules": {
+    "R1": { "status": "tested", "how": "Random schedules, crashes and losses in a token-scheduled world are checked by a linearizability search against a FIFO model; the linearization point is the CAS that fills the next log cell." },
+    "R2": { "status": "tested", "how": "Every cell is saved before its operation answers and before the frontier passes it, and a crash rolls each word back to a value it held after its last save; the checker requires all answered requests to survive later takes." },
+    "R3": { "status": "tested", "how": "start syncs every filled cell, then saves the empty cell at the frontier and the frontier word, so the count it reports cannot roll back; the count is the thread's durable records and the result is the replayed answer of its last record. The harness compares both with the answers it saw." },
+    "R4": { "status": "tested", "how": "Each cell attempt either fills a cell or advances the frontier past a filled cell, and the frontier moves at most 160 times; the harness measures the steps of requests during which the other threads made no memory operation." },
+    "R5": { "status": "tested", "how": "A put or take saves its cell and the frontier, plus at most one save per filled cell that a stopped thread left at the frontier; the harness counts saves for requests during which the other threads made no memory operation." }
+  },
+  "bugs": [
+    { "rule": "R3", "found_by": "random test", "what": "start did not save the empty cell at the frontier, so a crash could bring back an interrupted put that an earlier ready had reported as not taken." }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "rules": {
+    "R1": {"status":"tested","how":"The simulator checks reachability and allocation on free and records frees between observation and return, including a delayed read across edge deletion."},
+    "R2": {"status":"tested","how":"At collection entry the simulator traces held and pending references and requires each garbage allocation to be freed by the end of the next collection."},
+    "R3": {"status":"tested","how":"The simulator tracks field values throughout reads and checks every put against the active request and its write count."},
+    "R4": {"status":"tested","how":"The simulator counts each app's own steps including completion under randomized interleavings."},
+    "R5": {"status":"tested","how":"The simulator checks both collector step budgets with randomized schedules, pause-only app progress and busy round-robin apps across epoch wrap."}
+  },
+  "bugs": []
+}

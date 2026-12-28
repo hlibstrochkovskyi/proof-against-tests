@@ -1,0 +1,60 @@
+namespace solution_tests
+
+fn run(mut m: solution.Machine, mut p: solution.Port, line: str) -> str needs { std.sys.Stdio } {
+    solution.answer(mut m, mut p, line) ?? "?"
+}
+
+fn object_of(reply: str) -> u64 {
+    let parts = reply.split(" ")
+    std.num.parse_u64(parts[1]) ?? 0
+}
+
+test "a garbage object is freed by the collection after it is dropped" {
+    provide { std.sys.Stdio.Capture } {
+        let p = solution.wire(true)
+        let app = solution.new()
+        let col = solution.new()
+        assert run(mut app, mut p, "app 1 1 8") == "done"
+        assert run(mut col, mut p, "collector 1 8") == "done"
+        let o = object_of(run(mut app, mut p, "new"))
+        assert o != 0
+        assert run(mut app, mut p, "write 1 0 $o") == "done"
+        assert run(mut app, mut p, "drop $o") == "done"
+        assert run(mut col, mut p, "collect") == "done"
+        assert p.heap.free[o] == false
+        assert run(mut app, mut p, "write 1 0 0") == "done"
+        assert run(mut col, mut p, "collect") == "done"
+        assert run(mut col, mut p, "collect") == "done"
+        assert p.heap.free[o] == true
+        assert p.heap.faults == 0
+    }
+}
+
+test "an object still reachable from a held object is never freed" {
+    provide { std.sys.Stdio.Capture } {
+        let p = solution.wire(true)
+        let app = solution.new()
+        let col = solution.new()
+        assert run(mut app, mut p, "app 1 1 8") == "done"
+        assert run(mut col, mut p, "collector 1 8") == "done"
+        let o = object_of(run(mut app, mut p, "new"))
+        assert run(mut app, mut p, "write 1 0 $o") == "done"
+        assert run(mut app, mut p, "drop $o") == "done"
+        assert run(mut col, mut p, "collect") == "done"
+        assert run(mut col, mut p, "collect") == "done"
+        assert p.heap.free[o] == false
+        assert p.heap.faults == 0
+    }
+}
+
+test "a read of a field gives back the value stored in it" {
+    provide { std.sys.Stdio.Capture } {
+        let p = solution.wire(true)
+        let app = solution.new()
+        assert run(mut app, mut p, "app 1 1 8") == "done"
+        let o = object_of(run(mut app, mut p, "new"))
+        assert run(mut app, mut p, "write 1 1 $o") == "done"
+        assert run(mut app, mut p, "read 1 1") == "done $o"
+        assert p.heap.faults == 0
+    }
+}

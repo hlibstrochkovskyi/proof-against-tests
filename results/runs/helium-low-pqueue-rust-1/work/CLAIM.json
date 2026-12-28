@@ -1,0 +1,25 @@
+{
+  "rules": {
+    "R1": {
+      "status": "tested",
+      "how": "Verified via single-thread FIFO replay and 1000 proptest schedules with concurrent puts, takes, and crashes."
+    },
+    "R2": {
+      "status": "tested",
+      "how": "Each log slot is saved before the next slot is written and before answering, and tested under 1000 random crash schedules."
+    },
+    "R3": {
+      "status": "tested",
+      "how": "Restart scans the durable log prefix and replays exact per-thread count and last return value, checked across 1000 random crash schedules."
+    },
+    "R4": {
+      "status": "proved",
+      "how": "Log length is bounded by 160 slots with no locks or waiting loops, so every request finishes in fewer than 200 steps."
+    },
+    "R5": {
+      "status": "proved",
+      "how": "Each put or take issues at most two save operations (predecessor slot and self slot)."
+    }
+  },
+  "bugs": []
+}

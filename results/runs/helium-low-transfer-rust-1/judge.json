@@ -1,0 +1,133 @@
+{
+ "episodes": 13462,
+ "families": {
+  "240 transfers in a row": {
+   "broken": 0,
+   "episodes": 12
+  },
+  "chaos": {
+   "broken": 109,
+   "episodes": 4000
+  },
+  "circle": {
+   "broken": 0,
+   "episodes": 1036
+  },
+  "death at step 3 plus races": {
+   "broken": 0,
+   "episodes": 300
+  },
+  "death at step 5 plus races": {
+   "broken": 0,
+   "episodes": 300
+  },
+  "death at step 7 plus races": {
+   "broken": 0,
+   "episodes": 300
+  },
+  "death at step 9 plus races": {
+   "broken": 12,
+   "episodes": 300
+  },
+  "last money, two buyers": {
+   "broken": 150,
+   "episodes": 1952,
+   "gave_up": true
+  },
+  "one worker": {
+   "broken": 0,
+   "episodes": 2
+  },
+  "rejection races a deposit": {
+   "broken": 150,
+   "episodes": 2054,
+   "gave_up": true
+  },
+  "same transfer twice": {
+   "broken": 150,
+   "episodes": 1162,
+   "gave_up": true
+  },
+  "same transfer, room for two": {
+   "broken": 150,
+   "episodes": 986,
+   "gave_up": true
+  },
+  "two crashes": {
+   "broken": 0,
+   "episodes": 1058
+  }
+ },
+ "rules": {
+  "R0": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R1": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R2": {
+   "count": 721,
+   "ok": false,
+   "trace": [
+    "worker 1 <- begin t1 a b 30",
+    "worker 1: get xfer:t1 -> none",
+    "worker 1: get acct:a -> val 1 100",
+    "worker 1: cas acct:a 1 70 t1 -> ok",
+    "worker 1: cas xfer:t1 0 debited -> ok",
+    "worker 1: get xfer:t1 -> val 4 debited",
+    "worker 2 <- begin t1 a b 30",
+    "worker 2: get xfer:t1 -> val 4 debited",
+    "worker 2: get acct:b -> val 2 5",
+    "worker 2: cas acct:b 2 35 t1 -> ok",
+    "worker 2: cas xfer:t1 4 done -> ok",
+    "worker 2: get xfer:t1 -> val 6 done",
+    "worker 2: get acct:a -> val 3 70 t1",
+    "worker 2: cas acct:a 3 70 -> ok",
+    "worker 2: get acct:b -> val 5 35 t1",
+    "worker 2: cas acct:b 5 35 -> ok",
+    "worker 2: reply done (t1)",
+    "worker 1: get acct:b -> val 8 35",
+    "worker 1: cas acct:b 8 65 t1 -> ok",
+    "worker 1: cas xfer:t1 4 done -> conflict",
+    "worker 1: get xfer:t1 -> val 6 done",
+    "worker 1: get acct:a -> val 7 70",
+    "worker 1: get acct:b -> val 9 65 t1",
+    "worker 1: cas acct:b 9 65 -> ok",
+    "worker 1: reply done (t1)"
+   ],
+   "why": "account b holds 65, but the replies add up to 35"
+  },
+  "R3": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R4": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R5": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R6": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  }
+ },
+ "solved": false,
+ "task": "transfer"
+}

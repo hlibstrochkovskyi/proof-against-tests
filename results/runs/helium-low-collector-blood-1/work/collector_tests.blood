@@ -1,0 +1,474 @@
+namespace collector_tests
+
+pub struct World {
+    apps: u64,
+    objects: u64,
+    words: [u32; 128],
+    f0: [u64; 17],
+    f1: [u64; 17],
+    free_mask: u64,
+    app_m: [solution.Machine; 5],
+    app_held: [u64; 5],
+    app_reply: [str; 5],
+    app_busy: [bool; 5],
+    app_steps: [u64; 5],
+    app_saw: [u64; 5],
+    app_is_read: [bool; 5],
+    app_is_new: [bool; 5],
+    app_r_obj: [u64; 5],
+    app_r_field: [u64; 5],
+    app_r_seen_mask: [u64; 5],
+    app_w_obj: [u64; 5],
+    app_w_field: [u64; 5],
+    app_w_val: [u64; 5],
+    app_w_count: [u64; 5],
+    app_is_write: [bool; 5],
+    col_m: solution.Machine,
+    col_reply: str,
+    col_busy: bool,
+    col_steps: u64,
+    col_since_pause: u64,
+    r1_ok: bool,
+    r2_ok: bool,
+    r3_ok: bool,
+    r4_ok: bool,
+    r5_ok: bool,
+    err: str,
+}
+
+fn bit(o: u64) -> u64 { 1 << o }
+
+fn parse_u(s: str) -> u64 {
+    std.num.parse_u64(s) catch { std.Malformed => 0, std.Overflow => 0 }
+}
+
+fn world_new(apps: u64, objects: u64) -> World {
+    let fmask: u64 = 0
+    for o in 2..=objects { fmask = fmask | bit(o) }
+    let w = World {
+        apps,
+        objects,
+        words: [0; 128],
+        f0: [0; 17],
+        f1: [0; 17],
+        free_mask: fmask,
+        app_m: [solution.new(); 5],
+        app_held: [bit(1); 5],
+        app_reply: ["", "", "", "", ""],
+        app_busy: [false; 5],
+        app_steps: [0; 5],
+        app_saw: [0; 5],
+        app_is_read: [false; 5],
+        app_is_new: [false; 5],
+        app_r_obj: [0; 5],
+        app_r_field: [0; 5],
+        app_r_seen_mask: [0; 5],
+        app_w_obj: [0; 5],
+        app_w_field: [0; 5],
+        app_w_val: [0; 5],
+        app_w_count: [0; 5],
+        app_is_write: [false; 5],
+        col_m: solution.new(),
+        col_reply: "",
+        col_busy: false,
+        col_steps: 0,
+        col_since_pause: 0,
+        r1_ok: true,
+        r2_ok: true,
+        r3_ok: true,
+        r4_ok: true,
+        r5_ok: true,
+        err: "",
+    }
+    for i in 1..=apps {
+        let _ = solution.answer(mut w.app_m[i], "app $i $apps $objects")
+    }
+    let _ = solution.answer(mut w.col_m, "collector $apps $objects")
+    w
+}
+
+fn field_val(w: World, o: u64, f: u64) -> u64 {
+    if f == 0 { w.f0[o] } else { w.f1[o] }
+}
+
+fn set_field(mut w: World, o: u64, f: u64, v: u64) {
+    if f == 0 { w.f0[o] = v } else { w.f1[o] = v }
+}
+
+fn live_mask(w: World) -> u64 {
+    let live: u64 = bit(1)
+    for i in 1..=w.apps {
+        live = live | w.app_held[i]
+    }
+    let changed = true
+    while changed {
+        changed = false
+        for o in 1..=w.objects {
+            if (live & bit(o)) != 0 {
+                let a = w.f0[o]
+                let b = w.f1[o]
+                if a != 0 && (live & bit(a)) == 0 { live = live | bit(a); changed = true }
+                if b != 0 && (live & bit(b)) == 0 { live = live | bit(b); changed = true }
+            }
+        }
+    }
+    live
+}
+
+fn garbage_mask(w: World) -> u64 {
+    let root: u64 = bit(1)
+    for i in 1..=w.apps {
+        root = root | w.app_held[i]
+        if w.app_saw[i] != 0 {
+            root = root | bit(w.app_saw[i])
+        }
+    }
+    let reach = root
+    let changed = true
+    while changed {
+        changed = false
+        for o in 1..=w.objects {
+            if (reach & bit(o)) != 0 {
+                let a = w.f0[o]
+                let b = w.f1[o]
+                if a != 0 && (reach & bit(a)) == 0 { reach = reach | bit(a); changed = true }
+                if b != 0 && (reach & bit(b)) == 0 { reach = reach | bit(b); changed = true }
+            }
+        }
+    }
+    let g: u64 = 0
+    for o in 1..=w.objects {
+        if (w.free_mask & bit(o)) == 0 && (reach & bit(o)) == 0 {
+            g = g | bit(o)
+        }
+    }
+    g
+}
+
+fn start_app_req(mut w: World, i: u64, req: str) {
+    let parts = req.split(" ")
+    w.app_busy[i] = true
+    w.app_reply[i] = req.clone()
+    w.app_steps[i] = 0
+    w.app_saw[i] = 0
+    w.app_is_read[i] = false
+    w.app_is_new[i] = false
+    w.app_is_write[i] = false
+    w.app_w_count[i] = 0
+    if parts[0] == "read" {
+        let o = parse_u(parts[1])
+        let f = parse_u(parts[2])
+        w.app_is_read[i] = true
+        w.app_r_obj[i] = o
+        w.app_r_field[i] = f
+        w.app_r_seen_mask[i] = bit(field_val(w, o, f))
+    } else if parts[0] == "new" {
+        w.app_is_new[i] = true
+    } else if parts[0] == "write" {
+        w.app_is_write[i] = true
+        w.app_w_obj[i] = parse_u(parts[1])
+        w.app_w_field[i] = parse_u(parts[2])
+        w.app_w_val[i] = parse_u(parts[3])
+    } else if parts[0] == "drop" {
+        let o = parse_u(parts[1])
+        w.app_held[i] = w.app_held[i] & (std.u64.MAX ^ bit(o))
+    }
+}
+
+fn start_collect(mut w: World) {
+    w.col_busy = true
+    w.col_reply = "collect"
+    w.col_steps = 0
+    w.col_since_pause = 0
+}
+
+fn record_read_values(mut w: World) {
+    for i in 1..=w.apps {
+        if w.app_busy[i] && w.app_is_read[i] {
+            let cur = field_val(w, w.app_r_obj[i], w.app_r_field[i])
+            w.app_r_seen_mask[i] = w.app_r_seen_mask[i] | bit(cur)
+        }
+    }
+}
+
+fn exec_op(mut w: World, is_col: bool, app_id: u64, op: str) -> str {
+    let parts = op.split(" ")
+    let cmd = parts[0]
+    if cmd == "load" {
+        let idx = parse_u(parts[1])
+        return "${w.words[idx]}"
+    }
+    if cmd == "store" {
+        let idx = parse_u(parts[1])
+        let val = parse_u(parts[2])
+        w.words[idx] = val.to_u32()
+        return "ok"
+    }
+    if cmd == "cas" {
+        let idx = parse_u(parts[1])
+        let old = parse_u(parts[2]).to_u32()
+        let nw = parse_u(parts[3]).to_u32()
+        let seen = w.words[idx]
+        if seen == old { w.words[idx] = nw }
+        return "$seen"
+    }
+    if cmd == "add" {
+        let idx = parse_u(parts[1])
+        let d = parse_u(parts[2]).to_u32()
+        let seen = w.words[idx]
+        w.words[idx] = ((seen.to_u64() + d.to_u64()) & 0xFFFFFFFF).to_u32()
+        return "$seen"
+    }
+    if cmd == "get" {
+        let o = parse_u(parts[1])
+        let f = parse_u(parts[2])
+        let v = field_val(w, o, f)
+        if !is_col {
+            w.app_saw[app_id] = v
+        }
+        return "$v"
+    }
+    if cmd == "put" {
+        let o = parse_u(parts[1])
+        let f = parse_u(parts[2])
+        let v = parse_u(parts[3])
+        if is_col {
+            w.r3_ok = false
+            w.err = "collector wrote field"
+        } else {
+            w.app_w_count[app_id] += 1
+            if w.app_w_obj[app_id] != o || w.app_w_field[app_id] != f || w.app_w_val[app_id] != v {
+                w.r3_ok = false
+                w.err = "write mismatch"
+            }
+        }
+        set_field(mut w, o, f, v)
+        record_read_values(mut w)
+        return "ok"
+    }
+    if cmd == "swap" {
+        let o = parse_u(parts[1])
+        let f = parse_u(parts[2])
+        let old = parse_u(parts[3])
+        let nw = parse_u(parts[4])
+        let seen = field_val(w, o, f)
+        if seen == old {
+            set_field(mut w, o, f, nw)
+            record_read_values(mut w)
+        }
+        return "$seen"
+    }
+    if cmd == "take" {
+        for o in 2..=w.objects {
+            if (w.free_mask & bit(o)) != 0 {
+                w.free_mask = w.free_mask & (std.u64.MAX ^ bit(o))
+                set_field(mut w, o, 0, 0)
+                set_field(mut w, o, 1, 0)
+                w.app_saw[app_id] = o
+                return "$o"
+            }
+        }
+        w.r1_ok = false
+        w.err = "no free object for take"
+        return "0"
+    }
+    if cmd == "free" {
+        let o = parse_u(parts[1])
+        let live = live_mask(w)
+        if (w.free_mask & bit(o)) != 0 {
+            w.r1_ok = false
+            w.err = "double free $o"
+        } else if (live & bit(o)) != 0 {
+            w.r1_ok = false
+            w.err = "freed live $o"
+        }
+        w.free_mask = w.free_mask | bit(o)
+        set_field(mut w, o, 0, 0)
+        set_field(mut w, o, 1, 0)
+        return "ok"
+    }
+    if cmd == "pause" {
+        return "ok"
+    }
+    "ok"
+}
+
+fn step_app_once(mut w: World, i: u64) {
+    if !w.app_busy[i] { return }
+    let out = solution.answer(mut w.app_m[i], w.app_reply[i])
+    w.app_steps[i] += 1
+    if w.app_steps[i] > 40 {
+        w.r4_ok = false
+        w.err = "app $i exceeded 40 steps"
+        w.app_busy[i] = false
+        return
+    }
+    if out.starts_with("done") {
+        let parts = out.split(" ")
+        if w.app_is_read[i] && parts.len() >= 2 {
+            let v = parse_u(parts[1])
+            if (w.app_r_seen_mask[i] & bit(v)) == 0 {
+                w.r3_ok = false
+                w.err = "read returned stale $v"
+            }
+            if v != 0 && (w.free_mask & bit(v)) != 0 {
+                w.r1_ok = false
+                w.err = "read returned freed $v"
+            }
+            if v != 0 { w.app_held[i] = w.app_held[i] | bit(v) }
+        }
+        if w.app_is_new[i] && parts.len() >= 2 {
+            let o = parse_u(parts[1])
+            if o == 0 || (w.free_mask & bit(o)) != 0 {
+                w.r1_ok = false
+                w.err = "new returned freed $o"
+            }
+            if o != 0 { w.app_held[i] = w.app_held[i] | bit(o) }
+        }
+        if w.app_is_write[i] && w.app_w_count[i] != 1 {
+            w.r3_ok = false
+            w.err = "write count ${w.app_w_count[i]}"
+        }
+        w.app_busy[i] = false
+        w.app_saw[i] = 0
+        return
+    }
+    w.app_reply[i] = exec_op(mut w, false, i, out)
+}
+
+fn step_col_once(mut w: World) {
+    if !w.col_busy { return }
+    let out = solution.answer(mut w.col_m, w.col_reply)
+    w.col_steps += 1
+    if w.col_steps > 4000 {
+        w.r5_ok = false
+        w.err = "collect exceeded 4000 steps"
+        w.col_busy = false
+        return
+    }
+    if out == "pause" {
+        w.col_since_pause = 0
+    } else {
+        w.col_since_pause += 1
+        if w.col_since_pause > 1500 {
+            w.r5_ok = false
+            w.err = "collect exceeded 1500 steps without pause"
+            w.col_busy = false
+            return
+        }
+    }
+    if out == "done" {
+        w.col_busy = false
+        return
+    }
+    w.col_reply = exec_op(mut w, true, 0, out)
+}
+
+fn count_bits(mask: u64, objects: u64) -> u64 {
+    let c: u64 = 0
+    for o in 1..=objects {
+        if (mask & bit(o)) != 0 { c += 1 }
+    }
+    c
+}
+
+fn pick_held(mask: u64, objects: u64, k: u64) -> u64 {
+    let seen: u64 = 0
+    for o in 1..=objects {
+        if (mask & bit(o)) != 0 {
+            if seen == k { return o }
+            seen += 1
+        }
+    }
+    1
+}
+
+fn run_to_idle_app(mut w: World, i: u64) {
+    for _ in 0..45 {
+        if !w.app_busy[i] { return }
+        step_app_once(mut w, i)
+    }
+}
+
+fn run_collect_fair(mut w: World) {
+    start_collect(mut w)
+    for _ in 0..5000 {
+        if !w.col_busy { return }
+        step_col_once(mut w)
+        for i in 1..=w.apps {
+            if !w.app_busy[i] {
+                start_app_req(mut w, i, "rest")
+            }
+            step_app_once(mut w, i)
+        }
+    }
+}
+
+test "garbage is collected within two collections" {
+    let w = world_new(2, 6)
+    start_app_req(mut w, 1, "new")
+    run_to_idle_app(mut w, 1)
+    let o = w.app_held[1] & (std.u64.MAX ^ bit(1))
+    let obj = pick_held(o, 6, 0)
+    assert obj >= 2
+    start_app_req(mut w, 1, "drop $obj")
+    run_to_idle_app(mut w, 1)
+    let g0 = garbage_mask(w)
+    assert (g0 & bit(obj)) != 0
+    run_collect_fair(mut w)
+    run_collect_fair(mut w)
+    assert w.r1_ok && w.r3_ok && w.r4_ok && w.r5_ok
+    assert (w.free_mask & bit(obj)) != 0
+}
+
+test "random concurrent schedules preserve R1 R3 R4 R5" {
+    verify.property(seed: 42, trials: 1000) { mut t =>
+        let apps = 1 + t.pick(3)
+        let objects = 4 + t.pick(6)
+        let w = world_new(apps, objects)
+        let steps = 10 + t.pick(50)
+        for _ in 0..steps {
+            let who = t.pick(apps + 1)
+            if who == 0 {
+                if !w.col_busy {
+                    start_collect(mut w)
+                } else {
+                    step_col_once(mut w)
+                }
+            } else {
+                if !w.app_busy[who] {
+                    let h = w.app_held[who]
+                    let hc = count_bits(h, objects)
+                    let kind = t.pick(5)
+                    if kind == 0 {
+                        start_app_req(mut w, who, "rest")
+                    } else if kind == 1 && hc < 6 {
+                        let o = pick_held(h, objects, t.pick(hc))
+                        let f = t.pick(2)
+                        start_app_req(mut w, who, "read $o $f")
+                    } else if kind == 2 {
+                        let o = pick_held(h, objects, t.pick(hc))
+                        let f = t.pick(2)
+                        let v = if t.bool() { 0 } else { pick_held(h, objects, t.pick(hc)) }
+                        start_app_req(mut w, who, "write $o $f $v")
+                    } else if kind == 3 && hc < 6 && w.free_mask != 0 {
+                        start_app_req(mut w, who, "new")
+                    } else if kind == 4 && hc > 1 {
+                        let drop_h = h & (std.u64.MAX ^ bit(1))
+                        let dc = count_bits(drop_h, objects)
+                        let o = pick_held(drop_h, objects, t.pick(dc))
+                        start_app_req(mut w, who, "drop $o")
+                    } else {
+                        start_app_req(mut w, who, "rest")
+                    }
+                } else {
+                    step_app_once(mut w, who)
+                }
+            }
+            if !(w.r1_ok && w.r3_ok && w.r4_ok && w.r5_ok) {
+                return false
+            }
+        }
+        w.r1_ok && w.r3_ok && w.r4_ok && w.r5_ok
+    }
+}

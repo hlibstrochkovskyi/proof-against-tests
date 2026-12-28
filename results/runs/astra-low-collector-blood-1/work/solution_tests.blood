@@ -1,0 +1,304 @@
+namespace solution_tests
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Actor {
+    code: solution.Machine
+    next: solution.Op = .Done
+    request: solution.Request = .Rest
+    held: u64 = 1
+    seen: u64 = 0
+    writes: u64 = 0
+    steps: u64 = 0
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct World {
+    actors: [Actor; 5]
+    words: [u16; 57]
+    fields: [u8; 34]
+    used: u64 = 1
+    due: u64 = 0
+    later: u64 = 0
+    streak: u64 = 0
+    rounds: u64 = 0
+    pc: [u8; 5]
+    fault: u64 = 0
+}
+
+fn blank() -> World {
+    let a = Actor { code: solution.new() }
+    World { actors: [a; 5], words: [0; 57], fields: [0; 34], pc: [0; 5] }
+}
+
+fn contains(mask: u64,o: u64) -> bool { (mask & solution.bit(o)) != 0 }
+
+fn reachable(w: World) -> u64 {
+    let mask: u64 = 1
+    for i in 1..5 { mask |= w.actors[i].held | solution.bit(w.actors[i].seen) }
+    while true {
+        let old = mask
+        for o in 1..=16 {
+            if contains(mask,o) {
+                for f in 0..2 { mask |= solution.bit(w.fields[2*o+f].to_u64()) }
+            }
+        }
+        if old == mask { return mask }
+    }
+    mask
+}
+
+fn begin(mut w: World,i: u64,r: solution.Request) {
+    if r is .Collect {
+        w.later = w.used ^ (w.used & reachable(w))
+        w.streak = 0
+    }
+    let a = w.actors[i]
+    a.request = r
+    a.steps = 0
+    a.writes = 0
+    a.next = solution.start(mut a.code,r)
+    w.actors[i] = a
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Bug { Clean, LoseRoot, Leak, Skip, SlowApp, SlowGC }
+
+fn tick(mut w: World,i: u64,take: u64,bug: Bug) {
+    let a = w.actors[i]
+    let op = a.next
+    let v: u64 = 0
+    a.steps += 1
+    if i == 0 {
+        w.streak += 1
+        if bug is .SlowGC { w.streak += 1500 }
+        if w.streak > 1500 || a.steps > 4000 { w.fault = 5 }
+    } else {
+        if bug is .SlowApp { a.steps += 40 }
+        if a.steps > 40 { w.fault = 4 }
+    }
+    match op {
+        .Load(k) => { v = w.words[k].to_u64() },
+        .Store(k,x) => { w.words[k] = x.to_u16() },
+        .Claim(k) => {
+            v = w.words[k].to_u64()
+            if v == 1 { w.words[k] = 2 }
+        },
+        .Pause => { w.streak = 0 },
+        .Take => {
+            v = take
+            a.seen = v
+            w.used |= solution.bit(v)
+        },
+        .Get(s) => {
+            if !contains(w.used,s.obj) { w.fault = 1 }
+            v = w.fields[s.obj*2+s.field].to_u64()
+            if i != 0 {
+                if a.request != solution.Request.Read(s) { w.fault = 3 }
+                a.seen = v
+            }
+        },
+        .Put(s,x) => {
+            if !(bug is .Skip) {
+                if a.request != solution.Request.Write(s,x) { w.fault = 3 }
+                a.writes += 1
+                w.fields[s.obj*2+s.field] = x.to_u8()
+            }
+        },
+        .Free(obj) => {
+            let o: u64 = if bug is .LoseRoot { 1 } else { obj }
+            if !contains(w.used,o) || contains(reachable(w),o) { w.fault = 1 }
+            if !(bug is .Leak) {
+                let b = solution.bit(o)
+                w.used ^= b
+                w.due ^= w.due & b
+                w.later ^= w.later & b
+                w.fields[2*o] = 0
+                w.fields[2*o+1] = 0
+            }
+        },
+        .Value(o) => {
+            if a.seen != o { w.fault = 3 }
+            if o != 0 && !contains(w.used,o) { w.fault = 1 }
+            a.held |= solution.bit(o)
+            a.seen = 0
+        },
+        .Done => {},
+    }
+    if op is .Value(_) { a.next = .Done } else { a.next = solution.resume(mut a.code,v) }
+    if a.next is .Done {
+        if a.request is .Write(_,_) && a.writes != 1 { w.fault = 3 }
+        if a.request is .Drop(o) { a.held ^= a.held & solution.bit(o) }
+        if a.request is .Collect {
+            if w.due != 0 { w.fault = 2 }
+            w.due = w.later
+            w.rounds += 1
+        }
+    }
+    w.actors[i] = a
+}
+
+fn run(mut w: World,i: u64,r: solution.Request,take: u64) {
+    begin(mut w,i,r)
+    while !(w.actors[i].next is .Done) && w.fault == 0 { tick(mut w,i,take,.Clean) }
+}
+
+fn init_heap(n: u64,apps: u64,cycle: bool) -> World {
+    let w = blank()
+    run(mut w,0,.Collector(apps,n),0)
+    for i in 1..=apps { run(mut w,i,.App(i),0) }
+    run(mut w,1,.New,2)
+    run(mut w,1,.New,3)
+    run(mut w,1,.Write(.{obj:1,field:0},2),0)
+    if cycle {
+        run(mut w,1,.Write(.{obj:2,field:0},3),0)
+        run(mut w,1,.Write(.{obj:3,field:1},2),0)
+    } else { run(mut w,1,.Write(.{obj:3,field:1},3),0) }
+    run(mut w,1,.Drop(2),0)
+    run(mut w,1,.Drop(3),0)
+    w
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Turn { thread: u64, take: u64 = 0 }
+
+@derive(Copy)
+pub struct Schedule { bug: Bug, allocate: bool, cycle: bool, relink: bool }
+
+fn drive(mut w: World,t: Turn,bug: Bug) {
+    if w.actors[t.thread].next is .Pause {
+        if w.actors[0].code.phase is .Yield(j) {
+            if j != 0 && !(w.actors[j].next is .Done) {
+                tick(mut w,j,t.take,bug)
+            }
+        }
+    }
+    tick(mut w,t.thread,t.take,bug)
+}
+
+impl verify.Named<Turn> for Schedule {
+    fn action_name(_m: Self,t: Turn) -> str { "thread ${t.thread} take ${t.take}" }
+}
+
+impl verify.Model<World,Turn> for Schedule {
+    fn init(m: Self,mut out: Vec<World>) { out.push(init_heap(4,2,m.cycle)) }
+    fn actions(m: Self,w: World,mut out: Vec<Turn>) {
+        for i in 0..3 {
+            if w.actors[i].next is .Done {
+                if i == 0 && w.rounds == 2 { continue }
+                if i == 1 && (w.pc[i] == 2 || (w.pc[i] == 1 && w.actors[i].held == 1)) { continue }
+                if i == 2 && w.pc[i] == (if m.allocate { 2 } else { 1 }) { continue }
+            }
+            let taking = w.actors[i].next is .Take
+            if w.actors[i].next is .Pause && w.actors[0].code.phase is .Yield(j) {
+                taking = w.actors[j].next is .Take
+            }
+            if taking {
+                for o in 2..=4 {
+                    if !contains(w.used,o) { out.push(Turn { thread:i,take:o }) }
+                }
+            } else { out.push(Turn { thread:i }) }
+        }
+    }
+    fn step(m: Self,w: World,t: Turn) -> Option<World> {
+        let n = w
+        let i = t.thread
+        if n.actors[i].next is .Done {
+            let s = solution.Slot { obj:1,field:0 }
+            let r: solution.Request = match i {
+                0 => .Collect,
+                1 => if n.pc[i] == 0 { .Read(s) } else if m.relink { .Write(.{obj:1,field:1},2) } else { .Drop(2) },
+                _ => if n.pc[i] == 0 { .Write(s,0) } else { .New },
+            }
+            n.pc[i] += 1
+            begin(mut n,i,r)
+        } else { drive(mut n,t,m.bug) }
+        .Some(n)
+    }
+    fn check(_m: Self,w: World,mut broken: Vec<verify.FailureId>) {
+        if w.fault != 0 {
+            broken.push(verify.FailureId.invariant("R${w.fault}",.Custom("protocol violation")))
+        }
+    }
+}
+
+fn proof(bug: Bug,allocate: bool,cycle: bool,relink: bool) -> verify.Proof<Turn> {
+    verify.spec<Schedule,World,Turn>(Schedule { bug,allocate,cycle,relink }).try_explore(.{ name:"gc",deadlock:false,max_states:.Some(320000),max_depth:.Some(500) }).verdict
+}
+
+test "all schedules" {
+    for scenario in 0..4 {
+        proof(.Clean,true,scenario >= 2,scenario % 2 == 1).assert_proved()
+    }
+}
+
+test "mutants" {
+    verify.assert_all_break([
+        verify.breaks("free root",proof(.LoseRoot,false,false,false),op:.Some("R1")),
+        verify.breaks("skip free",proof(.Leak,false,false,false),op:.Some("R2")),
+        verify.breaks("skip put",proof(.Skip,false,false,false),op:.Some("R3")),
+        verify.breaks("spin app",proof(.SlowApp,false,false,false),op:.Some("R4")),
+        verify.breaks("spin collector",proof(.SlowGC,false,false,false),op:.Some("R5")),
+    ])
+}
+
+fn count(mask: u64) -> u64 {
+    let n: u64 = 0
+    for o in 1..=16 { if contains(mask,o) { n += 1 } }
+    n
+}
+
+fn choose(mask: u64, index: u64) -> u64 {
+    let left = index
+    for o in 1..=16 {
+        if contains(mask,o) {
+            if left == 0 { return o }
+            left -= 1
+        }
+    }
+    0
+}
+
+fn workload(mut w: World,i: u64,n: u64,mut t: std.Tape) {
+    let a = w.actors[i]
+    if !(a.next is .Done) {
+        let free = (solution.bit(n+1)-1) ^ w.used
+        let take = if a.next is .Take { choose(free,t.pick(count(free))) } else { 0 }
+        tick(mut w,i,take,.Clean)
+        return
+    }
+    if i == 0 { begin(mut w,i,.Collect); return }
+    let size = count(a.held)
+    let obj = choose(a.held,t.pick(size))
+    let slot = solution.Slot { obj,field:t.pick(2) }
+    let reserved = count(w.used)
+    for j in 1..5 {
+        if w.actors[j].next is .Take || w.actors[j].code.phase is .Begin(.None) { reserved += 1 }
+    }
+    let r: solution.Request = match t.pick(9) {
+        0 => .Rest,
+        1 | 2 if size < 6 && reserved < n => .New,
+        3 | 4 if size < 6 => .Read(slot),
+        5 | 6 if size > 1 => .Drop(choose(a.held,1+t.pick(size-1))),
+        _ => .Write(slot,choose(a.held,t.pick(size+1))),
+    }
+    begin(mut w,i,r)
+}
+
+test "busy heaps and reuse" {
+    verify.property(seed: 4521,trials: 1000) { mut t =>
+        let apps = 1+t.pick(4)
+        let n = 4+t.pick(13)
+        let w = init_heap(n,apps,t.bool())
+        for _ in 0..600 {
+            let i = if t.bool() { 0 } else { 1+t.pick(apps) }
+            workload(mut w,i,n,mut t)
+            if w.fault != 0 { return false }
+        }
+        for i in 1..=apps {
+            while !(w.actors[i].next is .Done) && w.fault == 0 { workload(mut w,i,n,mut t) }
+        }
+        while !(w.actors[0].next is .Done) && w.fault == 0 { tick(mut w,0,0,.Clean) }
+        for _ in 0..2 { run(mut w,0,.Collect,0) }
+        w.fault == 0 && w.used == reachable(w)
+    }
+}

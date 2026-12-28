@@ -1,0 +1,706 @@
+namespace solution
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum RoleKind {
+    Follower,
+    Candidate,
+    Leader,
+}
+
+@derive(Eq, Ord, Hash, Show)
+pub struct Entry {
+    pub term: u64,
+    pub value: str,
+}
+
+@derive(Eq, Ord, Hash, Show)
+pub struct Durable {
+    pub current_term: u64,
+    pub voted_for: u8,
+    pub log: Vec<Entry>,
+}
+
+@derive(Eq, Ord, Hash, Show)
+pub enum Msg {
+    RequestVote { term: u64, last_log_index: u64, last_log_term: u64 },
+    RequestVoteResp { term: u64, granted: bool },
+    AppendEntries {
+        term: u64,
+        prev_log_index: u64,
+        prev_log_term: u64,
+        leader_commit: u64,
+        entries: Vec<Entry>,
+    },
+    AppendEntriesResp {
+        term: u64,
+        success: bool,
+        match_index: u64,
+        conflict_index: u64,
+        conflict_term: u64,
+    },
+}
+
+@derive(Eq, Ord, Hash, Show)
+pub enum Request {
+    Start { me: u8, n: u8, durable: Durable },
+    Timeout,
+    Beat,
+    Recv { from: u8, msg: Msg },
+    Propose { value: str },
+}
+
+@derive(Eq, Ord, Hash, Show)
+pub enum Action {
+    Send { to: u8, msg: Msg },
+    Persist { durable: Durable },
+    Commit { value: str },
+    Accept,
+    Refuse,
+}
+
+@derive(Eq, Ord, Hash)
+pub enum Role {
+    Follower,
+    Candidate { votes: u8 },
+    Leader { next_index: Vec<u64>, match_index: Vec<u64> },
+}
+
+@derive(Eq, Ord, Hash)
+pub struct Machine {
+    pub me: u8,
+    pub n: u8,
+    pub durable: Durable,
+    pub role: Role,
+    pub commit_index: u64,
+}
+
+pub fn empty_durable() -> Durable {
+    Durable { current_term: 0, voted_for: 0, log: [] }
+}
+
+pub fn new() -> Machine {
+    Machine {
+        me: 0,
+        n: 0,
+        durable: empty_durable(),
+        role: .Follower,
+        commit_index: 0,
+    }
+}
+
+pub fn clone_entry(e: Entry) -> Entry {
+    Entry { term: e.term, value: e.value.clone() }
+}
+
+pub fn clone_entries(xs: Vec<Entry>) -> Vec<Entry> {
+    let out: Vec<Entry> = Vec.with_capacity(xs.len())
+    for i in 0..xs.len() {
+        out.push(clone_entry(xs[i]))
+    }
+    out
+}
+
+pub fn clone_durable(d: Durable) -> Durable {
+    Durable {
+        current_term: d.current_term,
+        voted_for: d.voted_for,
+        log: clone_entries(d.log),
+    }
+}
+
+fn last_log_index(m: Machine) -> u64 {
+    m.durable.log.len()
+}
+
+fn last_log_term(m: Machine) -> u64 {
+    let len = m.durable.log.len()
+    if len == 0 { 0 } else { m.durable.log[len - 1].term }
+}
+
+fn log_term_at(m: Machine, idx: u64) -> u64 {
+    if idx == 0 || idx > m.durable.log.len() { 0 } else { m.durable.log[idx - 1].term }
+}
+
+fn bit_for(id: u8) -> u8 {
+    if id == 0 || id > 8 { 0 } else { 1u8 << (id - 1) }
+}
+
+fn popcount_u8(x: u8) -> u8 {
+    let v = x
+    let c: u8 = 0
+    for _ in 0..8 {
+        if (v & 1) != 0 { c += 1 }
+        v = v >> 1
+    }
+    c
+}
+
+fn make_append_entries(m: Machine, next_idx: u64) -> Msg {
+    let len = m.durable.log.len()
+    let ni = if next_idx < 1 { 1 } else if next_idx > len + 1 { len + 1 } else { next_idx }
+    let prev_idx = ni - 1
+    let prev_term = log_term_at(m, prev_idx)
+    let entries: Vec<Entry> = []
+    let max_batch: u64 = 200
+    let end = if len - prev_idx > max_batch { prev_idx + max_batch } else { len }
+    for idx in ni..=end {
+        entries.push(clone_entry(m.durable.log[idx - 1]))
+    }
+    .AppendEntries {
+        term: m.durable.current_term,
+        prev_log_index: prev_idx,
+        prev_log_term: prev_term,
+        leader_commit: m.commit_index,
+        entries,
+    }
+}
+
+fn send_ae_to_all(m: Machine, next_index: Vec<u64>, mut out: Vec<Action>) {
+    for peer in 1u8..=m.n {
+        if peer == m.me { continue }
+        let ni = next_index[(peer - 1).to_u64()]
+        out.push(.Send { to: peer, msg: make_append_entries(m, ni) })
+    }
+}
+
+fn send_rv_to_all(m: Machine, votes: u8, mut out: Vec<Action>) {
+    let lli = last_log_index(m)
+    let llt = last_log_term(m)
+    for peer in 1u8..=m.n {
+        if peer == m.me { continue }
+        if (votes & bit_for(peer)) != 0 { continue }
+        out.push(.Send {
+            to: peer,
+            msg: .RequestVote {
+                term: m.durable.current_term,
+                last_log_index: lli,
+                last_log_term: llt,
+            },
+        })
+    }
+}
+
+fn advance_commit_to(mut m: Machine, target: u64, mut out: Vec<Action>) {
+    let clamped = if target > m.durable.log.len() { m.durable.log.len() } else { target }
+    if clamped <= m.commit_index { return }
+    for idx in (m.commit_index + 1)..=clamped {
+        out.push(.Commit { value: m.durable.log[idx - 1].value.clone() })
+    }
+    m.commit_index = clamped
+}
+
+fn maybe_step_down(mut m: Machine, term: u64) -> bool {
+    if term > m.durable.current_term {
+        m.durable.current_term = term
+        m.durable.voted_for = 0
+        m.role = .Follower
+        return true
+    }
+    false
+}
+
+fn handle_request_vote(
+    mut m: Machine,
+    from: u8,
+    term: u64,
+    cand_last_idx: u64,
+    cand_last_term: u64,
+    mut out: Vec<Action>,
+) {
+    let dirty = maybe_step_down(mut m, term)
+    if term < m.durable.current_term {
+        out.push(.Send {
+            to: from,
+            msg: .RequestVoteResp { term: m.durable.current_term, granted: false },
+        })
+        return
+    }
+    let my_last_idx = last_log_index(m)
+    let my_last_term = last_log_term(m)
+    let up_to_date = (cand_last_term > my_last_term)
+        || (cand_last_term == my_last_term && cand_last_idx >= my_last_idx)
+    let can_vote = m.durable.voted_for == 0 || m.durable.voted_for == from
+    let granted = can_vote && up_to_date
+    if granted && m.durable.voted_for != from {
+        m.durable.voted_for = from
+        dirty = true
+    }
+    if dirty {
+        out.push(.Persist { durable: clone_durable(m.durable) })
+    }
+    out.push(.Send {
+        to: from,
+        msg: .RequestVoteResp { term: m.durable.current_term, granted },
+    })
+}
+
+fn handle_request_vote_resp(
+    mut m: Machine,
+    from: u8,
+    term: u64,
+    granted: bool,
+    mut out: Vec<Action>,
+) {
+    let dirty = maybe_step_down(mut m, term)
+    if dirty {
+        out.push(.Persist { durable: clone_durable(m.durable) })
+        return
+    }
+    if term < m.durable.current_term { return }
+    if !granted { return }
+    let votes = match m.role {
+        .Candidate { votes } => votes | bit_for(from),
+        _ => { return },
+    }
+    if popcount_u8(votes) * 2 > m.n {
+        let len = m.durable.log.len()
+        let ni: Vec<u64> = Vec.with_capacity(m.n.to_u64())
+        let mi: Vec<u64> = Vec.with_capacity(m.n.to_u64())
+        for peer in 1u8..=m.n {
+            ni.push(len + 1)
+            mi.push(if peer == m.me { len } else { 0 })
+        }
+        m.role = .Leader { next_index: ni, match_index: mi }
+        match m.role {
+            .Leader { next_index, .. } => { send_ae_to_all(m, next_index, mut out) },
+            _ => {},
+        }
+    } else {
+        m.role = .Candidate { votes }
+    }
+}
+
+fn truncate_log(mut log: Vec<Entry>, new_len: u64) {
+    while log.len() > new_len {
+        let _ = log.pop() catch { NotFound { .. } => Entry { term: 0, value: "" } }
+    }
+}
+
+fn handle_append_entries(
+    mut m: Machine,
+    from: u8,
+    term: u64,
+    prev_log_index: u64,
+    prev_log_term: u64,
+    leader_commit: u64,
+    entries: Vec<Entry>,
+    mut out: Vec<Action>,
+) {
+    let dirty = maybe_step_down(mut m, term)
+    if term < m.durable.current_term {
+        out.push(.Send {
+            to: from,
+            msg: .AppendEntriesResp {
+                term: m.durable.current_term,
+                success: false,
+                match_index: 0,
+                conflict_index: 0,
+                conflict_term: 0,
+            },
+        })
+        return
+    }
+    if m.role is .Candidate { .. } {
+        m.role = .Follower
+    }
+    if prev_log_index > m.durable.log.len() {
+        if dirty { out.push(.Persist { durable: clone_durable(m.durable) }) }
+        out.push(.Send {
+            to: from,
+            msg: .AppendEntriesResp {
+                term: m.durable.current_term,
+                success: false,
+                match_index: 0,
+                conflict_index: m.durable.log.len() + 1,
+                conflict_term: 0,
+            },
+        })
+        return
+    }
+    if prev_log_index > 0 && m.durable.log[prev_log_index - 1].term != prev_log_term {
+        let ct = m.durable.log[prev_log_index - 1].term
+        let ci = prev_log_index
+        while ci > 1 && m.durable.log[ci - 2].term == ct {
+            ci -= 1
+        }
+        if dirty { out.push(.Persist { durable: clone_durable(m.durable) }) }
+        out.push(.Send {
+            to: from,
+            msg: .AppendEntriesResp {
+                term: m.durable.current_term,
+                success: false,
+                match_index: 0,
+                conflict_index: ci,
+                conflict_term: ct,
+            },
+        })
+        return
+    }
+    for i in 0..entries.len() {
+        let idx = prev_log_index + 1 + i
+        if idx <= m.durable.log.len() {
+            if m.durable.log[idx - 1].term != entries[i].term {
+                truncate_log(mut m.durable.log, idx - 1)
+                m.durable.log.push(clone_entry(entries[i]))
+                dirty = true
+            }
+        } else {
+            m.durable.log.push(clone_entry(entries[i]))
+            dirty = true
+        }
+    }
+    if dirty {
+        out.push(.Persist { durable: clone_durable(m.durable) })
+    }
+    let last_new = prev_log_index + entries.len()
+    if leader_commit > m.commit_index {
+        let target = if leader_commit < last_new { leader_commit } else { last_new }
+        advance_commit_to(mut m, target, mut out)
+    }
+    out.push(.Send {
+        to: from,
+        msg: .AppendEntriesResp {
+            term: m.durable.current_term,
+            success: true,
+            match_index: last_new,
+            conflict_index: 0,
+            conflict_term: 0,
+        },
+    })
+}
+
+fn find_last_index_of_term(log: Vec<Entry>, term: u64) -> u64 {
+    let i = log.len()
+    while i > 0 {
+        if log[i - 1].term == term { return i }
+        i -= 1
+    }
+    0
+}
+
+fn handle_append_entries_resp(
+    mut m: Machine,
+    from: u8,
+    term: u64,
+    success: bool,
+    match_idx: u64,
+    conflict_index: u64,
+    conflict_term: u64,
+    mut out: Vec<Action>,
+) {
+    let dirty = maybe_step_down(mut m, term)
+    if dirty {
+        out.push(.Persist { durable: clone_durable(m.durable) })
+        return
+    }
+    if term < m.durable.current_term { return }
+    if from == 0 || from > m.n || from == m.me { return }
+    let peer_i = (from - 1).to_u64()
+    let ni: Vec<u64> = []
+    let mi: Vec<u64> = []
+    match m.role {
+        .Leader { next_index, match_index } => {
+            for i in 0..next_index.len() { ni.push(next_index[i]) }
+            for i in 0..match_index.len() { mi.push(match_index[i]) }
+        },
+        _ => { return },
+    }
+    if success {
+        if match_idx > mi[peer_i] {
+            mi[peer_i] = match_idx
+            ni[peer_i] = match_idx + 1
+        }
+        let new_commit = m.commit_index
+        let idx = m.durable.log.len()
+        while idx > m.commit_index {
+            if m.durable.log[idx - 1].term == m.durable.current_term {
+                let count: u8 = 0
+                for p in 1u8..=m.n {
+                    let matched = if p == m.me { m.durable.log.len() } else { mi[(p - 1).to_u64()] }
+                    if matched >= idx { count += 1 }
+                }
+                if count * 2 > m.n {
+                    new_commit = idx
+                    break
+                }
+            }
+            idx -= 1
+        }
+        m.role = .Leader { next_index: ni, match_index: mi }
+        if new_commit > m.commit_index {
+            advance_commit_to(mut m, new_commit, mut out)
+            match m.role {
+                .Leader { next_index, .. } => { send_ae_to_all(m, next_index, mut out) },
+                _ => {},
+            }
+        }
+    } else {
+        if conflict_index == 0 { return }
+        let target = if conflict_term == 0 {
+            conflict_index
+        } else {
+            let last = find_last_index_of_term(m.durable.log, conflict_term)
+            if last > 0 { last + 1 } else { conflict_index }
+        }
+        let floor = mi[peer_i] + 1
+        let ceil = m.durable.log.len() + 1
+        let clamped = if target < floor { floor } else if target > ceil { ceil } else { target }
+        ni[peer_i] = clamped
+        let send_ni = clamped
+        m.role = .Leader { next_index: ni, match_index: mi }
+        out.push(.Send { to: from, msg: make_append_entries(m, send_ni) })
+    }
+}
+
+pub fn step(mut m: Machine, req: Request) -> Vec<Action> {
+    let out: Vec<Action> = []
+    match req {
+        .Start { me, n, durable } => {
+            m.me = me
+            m.n = n
+            m.durable = clone_durable(durable)
+            m.role = .Follower
+            m.commit_index = 0
+        },
+        .Timeout => {
+            m.durable.current_term += 1
+            m.durable.voted_for = m.me
+            let votes = bit_for(m.me)
+            m.role = .Candidate { votes }
+            out.push(.Persist { durable: clone_durable(m.durable) })
+            send_rv_to_all(m, votes, mut out)
+        },
+        .Beat => {
+            match m.role {
+                .Leader { next_index, .. } => { send_ae_to_all(m, next_index, mut out) },
+                .Candidate { votes } => { send_rv_to_all(m, votes, mut out) },
+                .Follower => {},
+            }
+        },
+        .Recv { from, msg } => {
+            match msg {
+                .RequestVote { term, last_log_index, last_log_term } => {
+                    handle_request_vote(mut m, from, term, last_log_index, last_log_term, mut out)
+                },
+                .RequestVoteResp { term, granted } => {
+                    handle_request_vote_resp(mut m, from, term, granted, mut out)
+                },
+                .AppendEntries { term, prev_log_index, prev_log_term, leader_commit, entries } => {
+                    handle_append_entries(mut m, from, term, prev_log_index, prev_log_term, leader_commit, entries, mut out)
+                },
+                .AppendEntriesResp { term, success, match_index, conflict_index, conflict_term } => {
+                    handle_append_entries_resp(mut m, from, term, success, match_index, conflict_index, conflict_term, mut out)
+                },
+            }
+        },
+        .Propose { value } => {
+            match m.role {
+                .Leader { next_index, .. } => {
+                    m.durable.log.push(Entry { term: m.durable.current_term, value: value.clone() })
+                    out.push(.Accept)
+                    out.push(.Persist { durable: clone_durable(m.durable) })
+                    send_ae_to_all(m, next_index, mut out)
+                },
+                _ => {
+                    out.push(.Refuse)
+                },
+            }
+        },
+    }
+    out
+}
+
+fn parse_u64_or_zero(s: str) -> u64 {
+    std.num.parse_u64(s) catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+}
+
+fn parse_u8_or_zero(s: str) -> u8 {
+    let v = parse_u64_or_zero(s)
+    if v > 255 { 0 } else { v.to_u8() }
+}
+
+fn parse_entries(s: str) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    if s.is_empty() { return out }
+    let parts = s.split(",")
+    for i in 0..parts.len() {
+        let p = parts[i]
+        if p.is_empty() { continue }
+        let kv = p.split(".")
+        if kv.len() >= 2 {
+            out.push(Entry { term: parse_u64_or_zero(kv[0]), value: kv[1].clone() })
+        }
+    }
+    out
+}
+
+pub fn decode_durable(blob: str) -> Durable {
+    if blob == "-" || blob.is_empty() { return empty_durable() }
+    let parts = blob.split(":")
+    if parts.len() < 2 { return empty_durable() }
+    let current_term = parse_u64_or_zero(parts[0])
+    let voted_for = parse_u8_or_zero(parts[1])
+    let log = if parts.len() >= 3 { parse_entries(parts[2]) } else { [] }
+    Durable { current_term, voted_for, log }
+}
+
+pub fn encode_entries(entries: Vec<Entry>, mut buf: str) {
+    for i in 0..entries.len() {
+        if i > 0 { buf.push(",") }
+        std.text.push_u64(mut buf, entries[i].term)
+        buf.push(".")
+        buf.push(entries[i].value)
+    }
+}
+
+pub fn encode_durable(d: Durable) -> str {
+    let buf = ""
+    std.text.push_u64(mut buf, d.current_term)
+    buf.push(":")
+    std.text.push_u64(mut buf, d.voted_for.to_u64())
+    buf.push(":")
+    encode_entries(d.log, mut buf)
+    buf
+}
+
+pub fn encode_msg(msg: Msg) -> str {
+    let buf = ""
+    match msg {
+        .RequestVote { term, last_log_index, last_log_term } => {
+            buf.push("RV:")
+            std.text.push_u64(mut buf, term)
+            buf.push(":")
+            std.text.push_u64(mut buf, last_log_index)
+            buf.push(":")
+            std.text.push_u64(mut buf, last_log_term)
+        },
+        .RequestVoteResp { term, granted } => {
+            buf.push("RVR:")
+            std.text.push_u64(mut buf, term)
+            buf.push(if granted { ":1" } else { ":0" })
+        },
+        .AppendEntries { term, prev_log_index, prev_log_term, leader_commit, entries } => {
+            buf.push("AE:")
+            std.text.push_u64(mut buf, term)
+            buf.push(":")
+            std.text.push_u64(mut buf, prev_log_index)
+            buf.push(":")
+            std.text.push_u64(mut buf, prev_log_term)
+            buf.push(":")
+            std.text.push_u64(mut buf, leader_commit)
+            buf.push(":")
+            encode_entries(entries, mut buf)
+        },
+        .AppendEntriesResp { term, success, match_index, conflict_index, conflict_term } => {
+            buf.push("AER:")
+            std.text.push_u64(mut buf, term)
+            buf.push(if success { ":1:" } else { ":0:" })
+            std.text.push_u64(mut buf, match_index)
+            buf.push(":")
+            std.text.push_u64(mut buf, conflict_index)
+            buf.push(":")
+            std.text.push_u64(mut buf, conflict_term)
+        },
+    }
+    buf
+}
+
+pub fn decode_msg(payload: str) -> Option<Msg> {
+    let parts = payload.split(":")
+    if parts.is_empty() { return .None }
+    let kind = parts[0]
+    if kind == "RV" && parts.len() >= 4 {
+        return .Some(.RequestVote {
+            term: parse_u64_or_zero(parts[1]),
+            last_log_index: parse_u64_or_zero(parts[2]),
+            last_log_term: parse_u64_or_zero(parts[3]),
+        })
+    }
+    if kind == "RVR" && parts.len() >= 3 {
+        return .Some(.RequestVoteResp {
+            term: parse_u64_or_zero(parts[1]),
+            granted: parts[2] == "1",
+        })
+    }
+    if kind == "AE" && parts.len() >= 5 {
+        let entries = if parts.len() >= 6 { parse_entries(parts[5]) } else { [] }
+        return .Some(.AppendEntries {
+            term: parse_u64_or_zero(parts[1]),
+            prev_log_index: parse_u64_or_zero(parts[2]),
+            prev_log_term: parse_u64_or_zero(parts[3]),
+            leader_commit: parse_u64_or_zero(parts[4]),
+            entries,
+        })
+    }
+    if kind == "AER" && parts.len() >= 6 {
+        return .Some(.AppendEntriesResp {
+            term: parse_u64_or_zero(parts[1]),
+            success: parts[2] == "1",
+            match_index: parse_u64_or_zero(parts[3]),
+            conflict_index: parse_u64_or_zero(parts[4]),
+            conflict_term: parse_u64_or_zero(parts[5]),
+        })
+    }
+    .None
+}
+
+pub fn parse_request(line: str) -> Option<Request> {
+    let parts = line.split(" ")
+    if parts.is_empty() { return .None }
+    let cmd = parts[0]
+    if cmd == "start" && parts.len() >= 4 {
+        return .Some(.Start {
+            me: parse_u8_or_zero(parts[1]),
+            n: parse_u8_or_zero(parts[2]),
+            durable: decode_durable(parts[3]),
+        })
+    }
+    if cmd == "timeout" {
+        return .Some(.Timeout)
+    }
+    if cmd == "beat" {
+        return .Some(.Beat)
+    }
+    if cmd == "recv" && parts.len() >= 3 {
+        let from = parse_u8_or_zero(parts[1])
+        let .Some(msg) = decode_msg(parts[2]) else { return .None }
+        return .Some(.Recv { from, msg })
+    }
+    if cmd == "propose" && parts.len() >= 2 {
+        return .Some(.Propose { value: parts[1].clone() })
+    }
+    .None
+}
+
+pub fn format_actions(actions: Vec<Action>) -> str {
+    if actions.is_empty() { return "-" }
+    let out = ""
+    for i in 0..actions.len() {
+        if i > 0 { out.push(";") }
+        match actions[i] {
+            .Send { to, msg } => {
+                out.push("send ")
+                std.text.push_u64(mut out, to.to_u64())
+                out.push(" ")
+                out.push(encode_msg(msg))
+            },
+            .Persist { durable } => {
+                out.push("persist ")
+                out.push(encode_durable(durable))
+            },
+            .Commit { value } => {
+                out.push("commit ")
+                out.push(value)
+            },
+            .Accept => { out.push("accept") },
+            .Refuse => { out.push("refuse") },
+        }
+    }
+    out
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    let .Some(req) = parse_request(line) else { return "-" }
+    let actions = step(mut m, req)
+    format_actions(actions)
+}

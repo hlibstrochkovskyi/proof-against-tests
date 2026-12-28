@@ -1,0 +1,12 @@
+{
+  "rules": {
+    "R1": { "status": "proved", "how": "Exhaustive model check of solution.answer driven through world_tests.blood (all reachable states, 298673 states, 3.7M edges): finish booked implies hotel, flight and card are all held in every state; bounds: two customer aborts, unlimited losses, duplicates, reordering and crashes between any two printed actions." },
+    "R2": { "status": "proved", "how": "Same exhaustive model check: finish failed implies no service is held in any reachable state, so none becomes held after the finish; same bounds as R1." },
+    "R3": { "status": "proved", "how": "Same exhaustive model check: the world records a card take sent while hotel or flight was not held, and the invariant forbids it in every reachable state; same bounds as R1." },
+    "R4": { "status": "tested", "how": "Model check proves a handled abort never precedes a card take and never leads to booked (same bounds as R1); 1000 random runs (verify.property, seed 13) with crashes, losses and aborts then quiet rounds check that a handled abort ends failed." },
+    "R5": { "status": "tested", "how": "1000 random runs (verify.property, seed 9) with crashes and losses but no abort and no refusal, then quiet rounds: the result is always booked." },
+    "R6": { "status": "proved", "how": "Same exhaustive model check: finish booked and finish failed never both appear in one run; same bounds as R1." },
+    "R7": { "status": "tested", "how": "1000 random runs (verify.property, seed 7) with crashes, losses, aborts and refusals, then quiet rounds (no faults, every message delivered once per round, services answer): the booking finishes within 40 timers." }
+  },
+  "bugs": []
+}

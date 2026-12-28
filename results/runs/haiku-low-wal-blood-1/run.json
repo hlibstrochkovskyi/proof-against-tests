@@ -1,0 +1,28 @@
+{
+ "agent": {
+  "cost": 0.3231816,
+  "ended": "success",
+  "tokens": {
+   "cached": 2716638,
+   "input": 2857004,
+   "output": 88053
+  },
+  "turns": 30,
+  "words": "`./check.sh` passes. The store is in `solution.blood`, and its tests are in `solution_tests.blood`. The claims are all `tested`, not `proved`, because the checks are random schedules rather than exhaustive model checking.\n\n**Design**\n- **Two log generations.** Records are 16-byte (key, value) pairs; a zero value means delete. Each generation is `g0` or `g1`, and `meta` holds one 4-byte commit word (generation and committed length).\n- **Commit.** A change appends its record, syncs the log, writes the new `meta` word, and syncs `meta` before replying `reply ok`. A torn append is invisible because recovery only reads up to the committed length.\n- **Compaction.** When the log would pass 3000 bytes, the current state is written to the other generation and committed the same way. Writing to the other generation never touches the committed one.\n- **Open.** A short or missing `meta` is treated as empty. Otherwise the committed generation is replayed up to its length, and both files are trimmed and synced.\n- **Program shape.** The program is a small state machine. Each request yields a queued list of disk operations and the final reply, and disk responses only drive `open`.\n\n**Tests**\n- The simulated disk follows the TASK.md rules. Crashes can hit before any disk operation, before a reply, or during `open`. Unsynced file creations can be dropped.\n- A property test runs 1000 random schedules with crashes. After each recovery the state must equal the last acknowledged state, or that state plus the one in-flight change.\n- A 500-change run uses six-pair batches with 8-byte keys and values to check R5 and R6. Its worst-case estimate is about 110 bytes per change, against the 128 limit.\n- I planted two bugs to confirm the property fails: removing the commit `sync`, and writing the commit word before the record. Both were caught, and I restored the original file.\n\n**Choices and gaps**\n- `example_tests.blood` is deleted, as RULES.md allows once it is no longer needed.\n- `bugs` is empty. The only failure I hit was a bug in my test code, which doesn't count.\n- The disk model is an approximation. For each 4-byte block it picks either the last-synced or the current bytes, and it does not model every intermediate version. Its name-loss model is a simple coin flip. A judge that explores those cases could still find a problem.\n- `lint` is clean and there are no comments in the `.blood` files.\n- This is not a git repository, so nothing was committed."
+ },
+ "arm": "blood",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "ok: check\nok: 0 lint findings\nok listed=0 picked=2 executed=2 passed=2 failed=0 skipped=0 refused=0\nok: built app.main -> ./solution.bin\ncheck: everything passed\n"
+ },
+ "effort": "low",
+ "exit": 0,
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "haiku",
+ "rep": 1,
+ "seconds": 453,
+ "task": "wal",
+ "timed_out": false
+}

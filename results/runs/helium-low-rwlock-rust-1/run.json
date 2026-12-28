@@ -1,0 +1,28 @@
+{
+ "agent": {
+  "cost": null,
+  "ended": "success",
+  "tokens": {
+   "cached": 1309498,
+   "input": 1429813,
+   "output": 40906
+  },
+  "turns": 38,
+  "words": "Waiting for the `rwlock` test suite to finish compiling and running.\nImplemented the futex-based reader-writer lock in [lib.rs](file:///home/user/.cache/verify-bench/runs/helium-low-rwlock-rust-1/work/src/lib.rs), wrote the randomized interleaving test harness in [rwlock.rs](file:///home/user/.cache/verify-bench/runs/helium-low-rwlock-rust-1/work/tests/rwlock.rs), removed `tests/example.rs`, and recorded verification status and bugs found in [CLAIM.json](file:///home/user/.cache/verify-bench/runs/helium-low-rwlock-rust-1/work/CLAIM.json).\n\n### Summary\n- **Memory layout** (5 of 8 words):\n  - `0` (`WORD_STATE`): reader count in bits `0..=29`, `WRITER_LOCKED` at bit `30`, `WRITER_WAITING` at bit `31`.\n  - `1` (`WORD_WRITER_WAITERS`): waiting writer count.\n  - `2` (`WORD_READER_SEQ`): futex sequence word for sleeping readers.\n  - `3` (`WORD_WRITER_SEQ`): futex sequence word for sleeping writers.\n  - `4` (`WORD_READER_WAITERS`): waiting reader count.\n- **Bugs caught and fixed by `proptest`**:\n  - **R2**: `unlock_write` cleared `WRITER_WAITING` when `WORD_WRITER_WAITERS` was `0` without incrementing `WORD_WRITER_SEQ` (fixed by also waking on `WRITER_WAITING != 0` and checking `WORD_READER_WAITERS`).\n  - **R6**: `lock_write` slow path left `WRITER_WAITING` set after acquiring as the last waiting writer, causing a later uncontended `unlock_write` to call `wake` (fixed by clearing `WRITER_WAITING` when `WORD_WRITER_WAITERS` drops from `1` to `0`).\n- **Verification**: `./check.sh` passed (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` with 1000 `proptest` schedules, `cargo build --release`, `claim.py`).\n"
+ },
+ "arm": "rust",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 3 tests\n...\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\ncheck: everything passed\n"
+ },
+ "effort": "low",
+ "exit": 0,
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "helium",
+ "rep": 1,
+ "seconds": 200,
+ "task": "rwlock",
+ "timed_out": false
+}

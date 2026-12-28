@@ -1,0 +1,4387 @@
+[
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested",
+   "R5": "tested",
+   "R6": "tested"
+  },
+  "cost": 0.375908,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 20906,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 139,
+   "tests": 348
+  },
+  "minutes": 2.5,
+  "model": "astra",
+  "name": "astra-low-gate-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "gate",
+  "timed_out": false,
+  "tokens": {
+   "cached": 200830,
+   "input": 214087,
+   "output": 4738
+  },
+  "turns": 15
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [
+   {
+    "found_by": "reading",
+    "rule": "R1",
+    "what": "The initial admission scan started at the newest entry and could miss older conflicting entries after a wake or check a wait against the pre-insertion queue."
+   }
+  ],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "proved",
+   "R6": "proved"
+  },
+  "cost": 1.0815024,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 20906,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 105,
+   "tests": 333
+  },
+  "minutes": 6.4,
+  "model": "astra",
+  "name": "astra-low-gate-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "gate",
+  "timed_out": false,
+  "tokens": {
+   "cached": 1117476,
+   "input": 1150015,
+   "output": 9355
+  },
+  "turns": 36
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested",
+   "R5": "tested"
+  },
+  "cost": 0.33615120000000004,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 21041,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 164,
+   "tests": 366
+  },
+  "minutes": 2.3,
+  "model": "astra",
+  "name": "astra-low-pqueue-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "pqueue",
+  "timed_out": false,
+  "tokens": {
+   "cached": 140538,
+   "input": 152155,
+   "output": 4675
+  },
+  "turns": 12
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "proved"
+  },
+  "cost": 0.7301484,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 21041,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 109,
+   "tests": 255
+  },
+  "minutes": 4.9,
+  "model": "astra",
+  "name": "astra-low-pqueue-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "pqueue",
+  "timed_out": false,
+  "tokens": {
+   "cached": 721451,
+   "input": 744347,
+   "output": 6460
+  },
+  "turns": 27
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested",
+   "R5": "tested"
+  },
+  "cost": 0.435952,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 23350,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 285,
+   "tests": 377
+  },
+  "minutes": 2.8,
+  "model": "astra",
+  "name": "astra-low-collector-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "collector",
+  "timed_out": false,
+  "tokens": {
+   "cached": 185880,
+   "input": 200575,
+   "output": 6101
+  },
+  "turns": 14
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [
+   {
+    "found_by": "reading",
+    "rule": "R1",
+    "what": "The first draft reused the acknowledgement of the allocation store as the new object number instead of retaining the take result."
+   },
+   {
+    "found_by": "reading",
+    "rule": "R1",
+    "what": "The first log layout let a null read set the allocation word of object 16, risking a double free."
+   }
+  ],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "proved"
+  },
+  "cost": 1.229444,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 23350,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 171,
+   "tests": 282
+  },
+  "minutes": 5.8,
+  "model": "astra",
+  "name": "astra-low-collector-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "collector",
+  "timed_out": false,
+  "tokens": {
+   "cached": 1153810,
+   "input": 1197785,
+   "output": 10403
+  },
+  "turns": 34
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [
+   {
+    "found_by": "random test",
+    "rule": "R6",
+    "what": "A worker that read the accounts before observing a final transfer record could reply done while its debit or credit mark was still on the account, leaving marks behind; fixed by re-reading both accounts after observing the final record."
+   }
+  ],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested",
+   "R5": "tested",
+   "R6": "tested"
+  },
+  "cost": 0.22933333,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 16972,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": {
+   "points": [
+    {
+     "broken": [],
+     "second": 360
+    },
+    {
+     "broken": [],
+     "second": 375
+    },
+    {
+     "broken": [],
+     "second": 450
+    },
+    {
+     "broken": [],
+     "second": 465
+    }
+   ],
+   "versions": 4
+  },
+  "lines": {
+   "program": 276,
+   "tests": 412
+  },
+  "minutes": 9.8,
+  "model": "haiku",
+  "name": "haiku-low-transfer-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "transfer",
+  "timed_out": false,
+  "tokens": {
+   "cached": 2606659,
+   "input": 2729278,
+   "output": 102477
+  },
+  "turns": 28
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "tested",
+   "R6": "tested"
+  },
+  "cost": 0.4585207600000001,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 15866,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": {
+   "points": [
+    {
+     "broken": null,
+     "second": 210
+    },
+    {
+     "broken": null,
+     "second": 225
+    },
+    {
+     "broken": [],
+     "second": 240
+    },
+    {
+     "broken": [],
+     "second": 315
+    },
+    {
+     "broken": [],
+     "second": 375
+    }
+   ],
+   "versions": 5
+  },
+  "lines": {
+   "program": 220,
+   "tests": 405
+  },
+  "minutes": 12.2,
+  "model": "haiku",
+  "name": "haiku-low-transfer-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true
+  },
+  "solved": true,
+  "states": 897178,
+  "task": "transfer",
+  "timed_out": false,
+  "tokens": {
+   "cached": 4897600,
+   "input": 5063219,
+   "output": 115128
+  },
+  "turns": 50
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "unsure",
+   "R4": "tested",
+   "R5": "tested",
+   "R6": "unsure"
+  },
+  "cost": 0.23710629,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 14300,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 244,
+   "tests": 434
+  },
+  "minutes": 9.1,
+  "model": "haiku",
+  "name": "haiku-low-rwlock-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "rwlock",
+  "timed_out": false,
+  "tokens": {
+   "cached": 1958747,
+   "input": 2085765,
+   "output": 109413
+  },
+  "turns": 30
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [
+   {
+    "found_by": "model",
+    "rule": "R3",
+    "what": "In the first design unlock_write cleared the writer bit only after a load and a cas, so a reader that arrived after the writer received unlock_write slept on the still-set bit; fixed by releasing with one atomic add as the writer's first operation."
+   }
+  ],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "proved",
+   "R6": "proved"
+  },
+  "cost": 0.50262499,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 15215,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 132,
+   "tests": 324
+  },
+  "minutes": 10.2,
+  "model": "haiku",
+  "name": "haiku-low-rwlock-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "rwlock",
+  "timed_out": false,
+  "tokens": {
+   "cached": 5777279,
+   "input": 5937202,
+   "output": 105258
+  },
+  "turns": 54
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [
+   {
+    "found_by": "random test",
+    "rule": "R1",
+    "what": "A fresh open created the log file after its only syncdir, so a power loss could drop the file and an acknowledged put with it; fixed by a second syncdir after the log is synced."
+   },
+   {
+    "found_by": "compiler or lint",
+    "rule": "other",
+    "what": "The generation field and locals were named gen, which is a reserved keyword in edition 2024, so the code did not compile; renamed to generation."
+   }
+  ],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested",
+   "R5": "tested",
+   "R6": "tested",
+   "R7": "tested"
+  },
+  "cost": 0.23736353000000002,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 5866,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 354,
+   "tests": 547
+  },
+  "minutes": 7.4,
+  "model": "haiku",
+  "name": "haiku-low-wal-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true,
+   "R7": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "wal",
+  "timed_out": false,
+  "tokens": {
+   "cached": 2703355,
+   "input": 2821782,
+   "output": 93939
+  },
+  "turns": 42
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested",
+   "R5": "tested",
+   "R6": "tested",
+   "R7": "tested"
+  },
+  "cost": 0.3231816,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 5866,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 257,
+   "tests": 310
+  },
+  "minutes": 7.5,
+  "model": "haiku",
+  "name": "haiku-low-wal-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true,
+   "R7": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "wal",
+  "timed_out": false,
+  "tokens": {
+   "cached": 2716638,
+   "input": 2857004,
+   "output": 88053
+  },
+  "turns": 30
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [
+   {
+    "found_by": "random test",
+    "rule": "R3",
+    "what": "A leader that accepted a value could be deposed by a stale candidate's vote request, leaving no leader and no timer to recover; fixed by beat-driven elections."
+   },
+   {
+    "found_by": "random test",
+    "rule": "R3",
+    "what": "Refused vote requests triggered new campaigns that ping-ponged between nodes forever (message storm); removed the trigger."
+   },
+   {
+    "found_by": "random test",
+    "rule": "R3",
+    "what": "A stale candidate that campaigned on every beat kept raising its term, so a fresher node could never win; fixed with a cooldown and pre-vote."
+   }
+  ],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested"
+  },
+  "cost": 0.73408102,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 13870,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 687,
+   "tests": 381
+  },
+  "minutes": 16.1,
+  "model": "haiku",
+  "name": "haiku-low-replog-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "replog",
+  "timed_out": false,
+  "tokens": {
+   "cached": 7145682,
+   "input": 7346386,
+   "output": 166884
+  },
+  "turns": 62
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [
+   {
+    "found_by": "reading",
+    "rule": "R2",
+    "what": "propose persisted the new entry before printing accept; a crash between the two would commit a value whose accept was never reported. Fixed by printing accept first."
+   }
+  ],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested"
+  },
+  "cost": 0.21079623000000003,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 13870,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 274,
+   "tests": 233
+  },
+  "minutes": 6.3,
+  "model": "haiku",
+  "name": "haiku-low-replog-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "replog",
+  "timed_out": false,
+  "tokens": {
+   "cached": 3282873,
+   "input": 3399925,
+   "output": 64883
+  },
+  "turns": 42
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested",
+   "R5": "tested",
+   "R6": "tested",
+   "R7": "tested"
+  },
+  "cost": 0.06770757999999999,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 21000,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": {
+   "points": [
+    {
+     "broken": [],
+     "second": 330
+    },
+    {
+     "broken": [],
+     "second": 345
+    }
+   ],
+   "versions": 2
+  },
+  "lines": {
+   "program": 391,
+   "tests": 400
+  },
+  "minutes": 6.4,
+  "model": "haiku",
+  "name": "haiku-low-saga-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true,
+   "R7": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "saga",
+  "timed_out": false,
+  "tokens": {
+   "cached": 947918,
+   "input": 1040224,
+   "output": 79540
+  },
+  "turns": 14
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "tested",
+   "R5": "tested",
+   "R6": "proved",
+   "R7": "tested"
+  },
+  "cost": 0.4708753600000001,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 21000,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": {
+   "points": [
+    {
+     "broken": [
+      "R7"
+     ],
+     "second": 210
+    },
+    {
+     "broken": [
+      "R7"
+     ],
+     "second": 225
+    },
+    {
+     "broken": null,
+     "second": 300
+    },
+    {
+     "broken": null,
+     "second": 315
+    },
+    {
+     "broken": null,
+     "second": 330
+    },
+    {
+     "broken": [],
+     "second": 405
+    },
+    {
+     "broken": [],
+     "second": 435
+    },
+    {
+     "broken": [],
+     "second": 450
+    },
+    {
+     "broken": [],
+     "second": 465
+    },
+    {
+     "broken": [],
+     "second": 555
+    }
+   ],
+   "versions": 10
+  },
+  "lines": {
+   "program": 136,
+   "tests": 414
+  },
+  "minutes": 10.7,
+  "model": "haiku",
+  "name": "haiku-low-saga-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true,
+   "R7": true
+  },
+  "solved": true,
+  "states": 298673,
+  "task": "saga",
+  "timed_out": false,
+  "tokens": {
+   "cached": 5227692,
+   "input": 5382102,
+   "output": 108626
+  },
+  "turns": 51
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested"
+  },
+  "cost": 0.05679055000000001,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 4751,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 539,
+   "tests": 362
+  },
+  "minutes": 5.0,
+  "model": "haiku",
+  "name": "haiku-low-orderbook-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "orderbook",
+  "timed_out": false,
+  "tokens": {
+   "cached": 789775,
+   "input": 871573,
+   "output": 65072
+  },
+  "turns": 21
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [
+   {
+    "found_by": "random test",
+    "rule": "R1",
+    "what": "The FOK pre-check summed same-side resting orders instead of opposite-side crossing orders, so an FOK could execute against too little liquidity or be killed when it could fill; fixed."
+   }
+  ],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested"
+  },
+  "cost": 0.32857131999999994,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 4751,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 252,
+   "tests": 259
+  },
+  "minutes": 5.5,
+  "model": "haiku",
+  "name": "haiku-low-orderbook-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "orderbook",
+  "timed_out": false,
+  "tokens": {
+   "cached": 4374876,
+   "input": 4507554,
+   "output": 63168
+  },
+  "turns": 48
+ },
+ {
+  "arm": "rust",
+  "broken": {
+   "R3": {
+    "count": 69,
+    "trace": [
+     "thread 1 <- thread 1",
+     "thread 1 : ok",
+     "thread 2 <- thread 2",
+     "thread 2 : ok",
+     "thread 3 <- thread 3",
+     "thread 3 : ok",
+     "thread 2 <- lock_write",
+     "thread 2 : load 1 -> 0",
+     "thread 2 : cas 1 0 72 -> 0",
+     "thread 2 : store 3 2 -> ok",
+     "thread 2 : load 0 -> 0",
+     "thread 2 : cas 0 0 1 -> 0",
+     "thread 2 : load 2 -> 0",
+     "thread 2 : load 3 -> 2",
+     "thread 2 : load 4 -> 0",
+     "thread 2 : load 5 -> 0",
+     "thread 2 : load 6 -> 0",
+     "thread 2 : load 7 -> 0",
+     "thread 2 : load 1 -> 72",
+     "thread 2 : cas 3 2 4 -> 2",
+     "thread 2 : load 0 -> 1",
+     "thread 2 : cas 0 1 0 -> 1",
+     "thread 2 : load 3 -> 4",
+     "thread 2 : done",
+     "thread 2 <- unlock",
+     "thread 2 : load 1 -> 72",
+     "thread 2 : cas 1 72 64 -> 72",
+     "thread 2 : load 0 -> 0",
+     "thread 2 : cas 0 0 1 -> 0",
+     "thread 2 : store 3 0 -> ok",
+     "thread 2 : load 2 -> 0",
+     "thread 1 <- lock_write",
+     "thread 1 : load 1 -> 64",
+     "thread 1 : cas 1 64 136 -> 64",
+     "thread 1 : store 2 10 -> ok",
+     "thread 1 : load 0 -> 1",
+     "thread 1 : cas 0 1 3 -> 1",
+     "thread 1 : wait 0 3 -> sleeps",
+     "thread 3 <- lock_read",
+     "thread 3 : load 1 -> 136",
+     "thread 3 : load 1 -> 136",
+     "thread 3 : cas 1 136 200 -> 136",
+     "thread 3 : store 4 17 -> ok",
+     "thread 3 : load 0 -> 3",
+     "thread 3 : cas 0 3 5 -> 3",
+     "thread 3 : wait 0 5 -> sleeps",
+     "thread 2 : load 3 -> 0",
+     "thread 2 : load 4 -> 17",
+     "thread 2 : load 5 -> 0",
+     "thread 2 : load 6 -> 0",
+     "thread 2 : load 7 -> 0",
+     "thread 2 : load 1 -> 200",
+     "thread 2 : load 1 -> 200",
+     "thread 2 : cas 1 200 201 -> 200",
+     "thread 2 : cas 4 17 19 -> 17",
+     "thread 2 : wake 4 1 -> 0",
+     "thread 2 : load 0 -> 5",
+     "thread 2 : cas 0 5 4 -> 5",
+     "thread 2 : wake 0 1 -> 1, wakes thread 3",
+     "thread 2 : done",
+     "thread 3 : load 0 -> 4",
+     "thread 3 : cas 0 4 2 -> 4",
+     "thread 3 : wake 0 1 -> 1, wakes thread 1",
+     "thread 3 : load 0 -> 2",
+     "thread 3 : cas 0 2 3 -> 2",
+     "thread 3 : load 2 -> 10",
+     "thread 3 : load 3 -> 0",
+     "thread 3 : load 4 -> 19",
+     "thread 3 : load 5 -> 0",
+     "thread 3 : load 6 -> 0",
+     "thread 3 : load 7 -> 0",
+     "thread 3 : load 1 -> 201",
+     "thread 3 : load 0 -> 3",
+     "thread 3 : cas 0 3 2 -> 3",
+     "thread 3 : wake 0 1 -> 0",
+     "thread 3 : load 4 -> 19",
+     "thread 3 : done"
+    ],
+    "why": "thread 3 got the lock ahead of thread 1, who was already asleep"
+   },
+   "R5": {
+    "count": 349,
+    "trace": [
+     "thread 1 <- thread 1",
+     "thread 1 : ok",
+     "thread 2 <- thread 2",
+     "thread 2 : ok",
+     "thread 1 <- lock_read",
+     "thread 1 : load 1 -> 0",
+     "thread 1 : cas 1 0 1 -> 0",
+     "thread 2 <- lock_write",
+     "thread 2 : load 1 -> 1",
+     "thread 2 : cas 1 1 73 -> 1",
+     "thread 2 : store 3 2 -> ok",
+     "thread 2 : load 0 -> 0",
+     "thread 2 : cas 0 0 1 -> 0",
+     "thread 1 : done",
+     "thread 1 <- unlock",
+     "thread 1 : load 1 -> 73",
+     "thread 1 : load 0 -> 1",
+     "thread 1 : cas 0 1 3 -> 1",
+     "thread 1 : wait 0 3 -> sleeps",
+     "thread 1 loses patience",
+     "thread 1 : load 0 -> 3",
+     "thread 1 : cas 0 3 1 -> 3",
+     "thread 1 : load 0 -> 1",
+     "thread 1 : cas 0 1 3 -> 1"
+    ],
+    "why": "thread 1 used `wait 0 3` after `cancel`"
+   }
+  },
+  "bugs": [
+   {
+    "found_by": "random test",
+    "rule": "R4",
+    "what": "The writer decremented the writer count only after taking the guard, so a reader arriving after a writer had received unlock still saw it counted and went to sleep; fixed by decrementing before the guard."
+   },
+   {
+    "found_by": "random test",
+    "rule": "R6",
+    "what": "The guard word kept a contended mark after contention ended, so a later unlock with nobody else in a request issued a wake; fixed by keeping an explicit guard waiter count so a wake is issued only when a waiter is registered."
+   }
+  ],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested",
+   "R5": "tested",
+   "R6": "tested"
+  },
+  "cost": 0.9622833700000001,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 14260,
+  "false_claims": [
+   "R3",
+   "R5"
+  ],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 402,
+   "tests": 420
+  },
+  "minutes": 20.7,
+  "model": "haiku",
+  "name": "haiku-low-gate-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": false,
+   "R4": true,
+   "R5": false,
+   "R6": true
+  },
+  "solved": false,
+  "states": 0,
+  "task": "gate",
+  "timed_out": false,
+  "tokens": {
+   "cached": 8371637,
+   "input": 8612331,
+   "output": 206434
+  },
+  "turns": 54
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [
+   {
+    "found_by": "model",
+    "rule": "R1",
+    "what": "A cancelled head writer could pass without draining earlier readers, letting a writer hold the lock alongside readers."
+   },
+   {
+    "found_by": "model",
+    "rule": "R4",
+    "what": "A reader decided to sleep after a cancelled writer's slot had already been cleared, so it slept with no holder and no queued writer."
+   },
+   {
+    "found_by": "model",
+    "rule": "R2",
+    "what": "Planted mutant: a lost wake leaves every thread asleep with no conflicting holder; the exhaustive proof reports a violation."
+   },
+   {
+    "found_by": "model",
+    "rule": "R1",
+    "what": "Planted mutant: a lost compare-and-swap on the control word lets two threads hold the lock at once; the exhaustive proof reports a violation."
+   },
+   {
+    "found_by": "reading",
+    "rule": "R6",
+    "what": "Gating a wake on a separate load of others' state can race with a cancel, so a wake may fire when nothing is contended; R6 is therefore checked per request."
+   }
+  ],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "tested",
+   "R6": "proved"
+  },
+  "cost": 1.5061474899999996,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 22508,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 255,
+   "tests": 406
+  },
+  "minutes": 28.1,
+  "model": "haiku",
+  "name": "haiku-low-gate-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true
+  },
+  "solved": true,
+  "states": 1198643,
+  "task": "gate",
+  "timed_out": false,
+  "tokens": {
+   "cached": 12264012,
+   "input": 12652651,
+   "output": 320436
+  },
+  "turns": 82
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [
+   {
+    "found_by": "random test",
+    "rule": "R3",
+    "what": "start did not save the empty cell at the frontier, so a crash could bring back an interrupted put that an earlier ready had reported as not taken."
+   }
+  ],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested",
+   "R5": "tested"
+  },
+  "cost": 0.4026302900000001,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 21041,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 293,
+   "tests": 583
+  },
+  "minutes": 12.0,
+  "model": "haiku",
+  "name": "haiku-low-pqueue-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "pqueue",
+  "timed_out": false,
+  "tokens": {
+   "cached": 2227773,
+   "input": 2381606,
+   "output": 132026
+  },
+  "turns": 26
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "unsure",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "unsure",
+   "R5": "tested"
+  },
+  "cost": 0.21765827999999995,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 21041,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 233,
+   "tests": 160
+  },
+  "minutes": 7.5,
+  "model": "haiku",
+  "name": "haiku-low-pqueue-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "pqueue",
+  "timed_out": false,
+  "tokens": {
+   "cached": 2155644,
+   "input": 2275321,
+   "output": 82052
+  },
+  "turns": 24
+ },
+ {
+  "arm": "rust",
+  "broken": {
+   "R1": {
+    "count": 79,
+    "trace": [
+     "app 1 <- app 1 2 4",
+     "app 1 : done",
+     "app 2 <- app 2 2 4",
+     "app 2 : done",
+     "collector <- collector 2 4",
+     "collector : done",
+     "app 1 <- write 1 0 0",
+     "app 1 : load 0 -> 0",
+     "app 1 : get 1 0 -> 0",
+     "app 2 <- new",
+     "app 2 : load 0 -> 0",
+     "app 2 : take -> 2",
+     "app 2 : store 10 3 -> ok",
+     "app 2 : done 2",
+     "app 2 <- write 1 0 2",
+     "app 2 : load 0 -> 0",
+     "app 2 : get 1 0 -> 0",
+     "app 2 : cas 10 1 2 -> 3",
+     "app 2 : put 1 0 2 -> ok",
+     "app 2 : done",
+     "app 2 <- drop 2",
+     "app 2 : load 0 -> 0",
+     "app 2 : done",
+     "app 2 <- rest",
+     "collector <- collect",
+     "collector : cas 10 3 1 -> 3",
+     "collector : cas 11 3 1 -> 0",
+     "collector : cas 12 3 1 -> 0",
+     "collector : store 0 1 -> ok",
+     "collector : pause -> ok",
+     "app 2 : load 0 -> 1",
+     "app 2 : store 2 1 -> ok",
+     "app 2 : done",
+     "app 2 <- rest",
+     "app 2 : load 0 -> 1",
+     "app 2 : done",
+     "app 2 <- read 1 0",
+     "app 2 : load 0 -> 1",
+     "app 2 : get 1 0 -> 2",
+     "collector : load 1 -> 0",
+     "collector : load 2 -> 1",
+     "collector : pause -> ok",
+     "app 1 : put 1 0 0 -> ok",
+     "collector : load 1 -> 0",
+     "collector : load 2 -> 1",
+     "collector : pause -> ok",
+     "app 1 : done",
+     "app 1 <- write 1 0 0",
+     "collector : load 1 -> 0",
+     "collector : load 2 -> 1",
+     "collector : pause -> ok",
+     "app 1 : load 0 -> 1",
+     "collector : load 1 -> 0",
+     "collector : load 2 -> 1",
+     "collector : pause -> ok",
+     "app 1 : store 1 1 -> ok",
+     "collector : load 1 -> 1",
+     "collector : load 2 -> 1",
+     "collector : get 1 0 -> 0",
+     "collector : get 1 1 -> 0",
+     "collector : load 10 -> 1",
+     "collector : load 11 -> 0",
+     "collector : load 12 -> 0",
+     "collector : pause -> ok",
+     "app 1 : get 1 0 -> 0",
+     "collector : cas 10 1 0 -> 1",
+     "collector : free 2",
+     "collector : free 2 -> ok",
+     "collector : cas 11 1 0 -> 0",
+     "collector : cas 12 1 0 -> 0",
+     "collector : done",
+     "app 2 : done 2"
+    ],
+    "why": "app 2 got object 2 from `read 1 0`, but the collector freed it meanwhile"
+   }
+  },
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested",
+   "R5": "tested"
+  },
+  "cost": 0.44141406,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 23350,
+  "false_claims": [
+   "R1"
+  ],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 342,
+   "tests": 562
+  },
+  "minutes": 11.6,
+  "model": "haiku",
+  "name": "haiku-low-collector-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": false,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": false,
+  "states": 0,
+  "task": "collector",
+  "timed_out": false,
+  "tokens": {
+   "cached": 2854866,
+   "input": 3012931,
+   "output": 141928
+  },
+  "turns": 24
+ },
+ {
+  "arm": "blood",
+  "broken": {
+   "R1": {
+    "count": 2,
+    "trace": [
+     "app 2 : store 14 0 -> ok",
+     "app 2 : store 2 0 -> ok",
+     "app 2 : done",
+     "collector : store 0 1 -> ok",
+     "collector : load 1 -> 2",
+     "collector : pause -> ok",
+     "app 2 <- rest",
+     "app 2 : done",
+     "app 2 <- read 1 0",
+     "app 2 : store 2 1 -> ok",
+     "app 2 : load 0 -> 1",
+     "app 2 : store 2 3 -> ok",
+     "app 2 : get 1 0 -> 2",
+     "collector : load 1 -> 2",
+     "collector : pause -> ok",
+     "app 1 : load 0 -> 1",
+     "collector : load 1 -> 2",
+     "collector : pause -> ok",
+     "app 1 : put 1 0 0 -> ok",
+     "collector : load 1 -> 2",
+     "collector : pause -> ok",
+     "app 1 : store 1 0 -> ok",
+     "collector : load 1 -> 0",
+     "collector : load 2 -> 3",
+     "collector : pause -> ok",
+     "app 1 : done",
+     "app 1 <- rest",
+     "collector : load 8 -> 0",
+     "collector : load 9 -> 0",
+     "collector : load 10 -> 0",
+     "collector : load 11 -> 0",
+     "collector : load 12 -> 0",
+     "collector : load 13 -> 0",
+     "collector : load 14 -> 0",
+     "collector : load 15 -> 0",
+     "collector : load 16 -> 0",
+     "collector : load 17 -> 0",
+     "collector : load 18 -> 0",
+     "collector : load 19 -> 0",
+     "collector : load 34 -> 0",
+     "collector : load 51 -> 0",
+     "collector : load 68 -> 0",
+     "collector : load 85 -> 0",
+     "collector : load 35 -> 0",
+     "collector : load 52 -> 0",
+     "collector : load 69 -> 0",
+     "collector : load 86 -> 0",
+     "collector : load 36 -> 0",
+     "collector : load 53 -> 0",
+     "collector : load 70 -> 0",
+     "collector : load 87 -> 0",
+     "collector : get 1 0 -> 0",
+     "collector : get 1 1 -> 0",
+     "collector : pause -> ok",
+     "app 1 : done",
+     "app 1 <- write 1 0 0",
+     "collector : load 8 -> 0",
+     "collector : load 9 -> 0",
+     "app 1 : store 1 1 -> ok",
+     "app 1 : load 0 -> 1",
+     "app 1 : store 1 3 -> ok",
+     "app 1 : get 1 0 -> 0",
+     "app 1 : load 0 -> 1",
+     "app 1 : put 1 0 0 -> ok",
+     "app 1 : store 1 0 -> ok",
+     "app 1 : done",
+     "collector : load 10 -> 0",
+     "collector : load 11 -> 0",
+     "collector : load 12 -> 0",
+     "collector : load 13 -> 0",
+     "collector : load 14 -> 0",
+     "app 1 <- rest",
+     "app 1 : done",
+     "app 1 <- read 1 0",
+     "app 1 : store 1 1 -> ok",
+     "app 1 : load 0 -> 1",
+     "app 1 : store 1 3 -> ok",
+     "app 1 : get 1 0 -> 0",
+     "collector : load 15 -> 0",
+     "collector : load 16 -> 0",
+     "collector : load 17 -> 0",
+     "collector : load 18 -> 0",
+     "collector : load 19 -> 0",
+     "collector : load 34 -> 0",
+     "collector : load 51 -> 0",
+     "app 1 : store 1 0 -> ok",
+     "app 1 : done 0",
+     "app 1 <- rest",
+     "collector : load 68 -> 0",
+     "collector : load 85 -> 0",
+     "app 1 : done",
+     "app 1 <- read 1 0",
+     "app 1 : store 1 1 -> ok",
+     "app 1 : load 0 -> 1",
+     "app 1 : store 1 3 -> ok",
+     "app 1 : get 1 0 -> 0",
+     "collector : load 35 -> 0",
+     "collector : load 52 -> 0",
+     "collector : load 69 -> 0",
+     "collector : load 86 -> 0",
+     "app 2 : store 14 2 -> ok",
+     "app 2 : store 2 0 -> ok",
+     "app 2 : done 2",
+     "app 2 <- rest",
+     "app 2 : done",
+     "app 2 <- read 1 0",
+     "collector : load 36 -> 0",
+     "collector : load 53 -> 0",
+     "collector : load 70 -> 0",
+     "collector : load 87 -> 0",
+     "collector : load 102 -> 1",
+     "collector : load 34 -> 0",
+     "app 2 : store 2 1 -> ok",
+     "app 2 : load 0 -> 1",
+     "app 2 : store 2 3 -> ok",
+     "collector : load 51 -> 0",
+     "collector : load 68 -> 0",
+     "collector : load 85 -> 0",
+     "collector : store 102 0 -> ok",
+     "collector : free 2"
+    ],
+    "why": "object 2 was freed while app 2 holds it"
+   }
+  },
+  "bugs": [
+   {
+    "found_by": "reading",
+    "rule": "R1",
+    "what": "Request start stored the epoch without first raising the busy flag, so the collector could see an app as idle while it was about to read or write."
+   }
+  ],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "unsure",
+   "R2": "unsure",
+   "R3": "unsure",
+   "R4": "unsure",
+   "R5": "unsure"
+  },
+  "cost": 0.35008358,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 23350,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 297,
+   "tests": 55
+  },
+  "minutes": 9.6,
+  "model": "haiku",
+  "name": "haiku-low-collector-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": false,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": false,
+  "states": 0,
+  "task": "collector",
+  "timed_out": false,
+  "tokens": {
+   "cached": 2119056,
+   "input": 2259777,
+   "output": 107889
+  },
+  "turns": 23
+ },
+ {
+  "arm": "rust",
+  "broken": {
+   "R2": {
+    "count": 721,
+    "trace": [
+     "worker 1 <- begin t1 a b 30",
+     "worker 1: get xfer:t1 -> none",
+     "worker 1: get acct:a -> val 1 100",
+     "worker 1: cas acct:a 1 70 t1 -> ok",
+     "worker 1: cas xfer:t1 0 debited -> ok",
+     "worker 1: get xfer:t1 -> val 4 debited",
+     "worker 2 <- begin t1 a b 30",
+     "worker 2: get xfer:t1 -> val 4 debited",
+     "worker 2: get acct:b -> val 2 5",
+     "worker 2: cas acct:b 2 35 t1 -> ok",
+     "worker 2: cas xfer:t1 4 done -> ok",
+     "worker 2: get xfer:t1 -> val 6 done",
+     "worker 2: get acct:a -> val 3 70 t1",
+     "worker 2: cas acct:a 3 70 -> ok",
+     "worker 2: get acct:b -> val 5 35 t1",
+     "worker 2: cas acct:b 5 35 -> ok",
+     "worker 2: reply done (t1)",
+     "worker 1: get acct:b -> val 8 35",
+     "worker 1: cas acct:b 8 65 t1 -> ok",
+     "worker 1: cas xfer:t1 4 done -> conflict",
+     "worker 1: get xfer:t1 -> val 6 done",
+     "worker 1: get acct:a -> val 7 70",
+     "worker 1: get acct:b -> val 9 65 t1",
+     "worker 1: cas acct:b 9 65 -> ok",
+     "worker 1: reply done (t1)"
+    ],
+    "why": "account b holds 65, but the replies add up to 35"
+   }
+  },
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested",
+   "R5": "tested",
+   "R6": "tested"
+  },
+  "cost": 0.2357964,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 13462,
+  "false_claims": [
+   "R2"
+  ],
+  "guard_kills": 0,
+  "history": {
+   "points": [
+    {
+     "broken": [
+      "R2"
+     ],
+     "second": 45
+    }
+   ],
+   "versions": 1
+  },
+  "lines": {
+   "program": 306,
+   "tests": 381
+  },
+  "minutes": 1.8,
+  "model": "helium",
+  "name": "helium-low-transfer-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": false,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true
+  },
+  "solved": false,
+  "states": 0,
+  "task": "transfer",
+  "timed_out": false,
+  "tokens": {
+   "cached": 225992,
+   "input": 273440,
+   "output": 19690
+  },
+  "turns": 12
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "tested",
+   "R6": "proved"
+  },
+  "cost": 0.44094577500000004,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 16972,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 278,
+   "tests": 435
+  },
+  "minutes": 2.6,
+  "model": "helium",
+  "name": "helium-low-transfer-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "transfer",
+  "timed_out": false,
+  "tokens": {
+   "cached": 1098237,
+   "input": 1200589,
+   "output": 27340
+  },
+  "turns": 30
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [
+   {
+    "found_by": "random test",
+    "rule": "R2",
+    "what": "unlock_write cleared WRITER_WAITING when WORD_WRITER_WAITERS was 0 without incrementing WORD_WRITER_SEQ, allowing a racing writer to sleep forever."
+   },
+   {
+    "found_by": "random test",
+    "rule": "R6",
+    "what": "lock_write slow path left WRITER_WAITING set after acquiring the lock as the last waiting writer, causing a later uncontended unlock_write to call wake."
+   }
+  ],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested",
+   "R5": "tested",
+   "R6": "tested"
+  },
+  "cost": 0.58547985,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 15264,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 296,
+   "tests": 493
+  },
+  "minutes": 3.3,
+  "model": "helium",
+  "name": "helium-low-rwlock-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "rwlock",
+  "timed_out": false,
+  "tokens": {
+   "cached": 1309498,
+   "input": 1429813,
+   "output": 40906
+  },
+  "turns": 38
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "tested",
+   "R6": "tested"
+  },
+  "cost": 0.312717975,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 14448,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 294,
+   "tests": 526
+  },
+  "minutes": 1.9,
+  "model": "helium",
+  "name": "helium-low-rwlock-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "rwlock",
+  "timed_out": false,
+  "tokens": {
+   "cached": 378553,
+   "input": 441179,
+   "output": 25385
+  },
+  "turns": 15
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested",
+   "R5": "tested",
+   "R6": "tested",
+   "R7": "tested"
+  },
+  "cost": 0.368694375,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 5866,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 565,
+   "tests": 596
+  },
+  "minutes": 2.2,
+  "model": "helium",
+  "name": "helium-low-wal-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true,
+   "R7": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "wal",
+  "timed_out": false,
+  "tokens": {
+   "cached": 479525,
+   "input": 550465,
+   "output": 30176
+  },
+  "turns": 18
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [
+   {
+    "found_by": "random test",
+    "rule": "R1",
+    "what": "parse_wal called crc32 from offset 0 instead of the record start offset, causing every WAL record after the first to fail checksum verification on recovery."
+   }
+  ],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested",
+   "R5": "tested",
+   "R6": "tested",
+   "R7": "tested"
+  },
+  "cost": 0.81131775,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 5866,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 501,
+   "tests": 363
+  },
+  "minutes": 5.6,
+  "model": "helium",
+  "name": "helium-low-wal-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true,
+   "R7": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "wal",
+  "timed_out": false,
+  "tokens": {
+   "cached": 2141110,
+   "input": 2284148,
+   "output": 58157
+  },
+  "turns": 41
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested"
+  },
+  "cost": 0.24667965,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 13870,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 638,
+   "tests": 330
+  },
+  "minutes": 1.6,
+  "model": "helium",
+  "name": "helium-low-replog-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "replog",
+  "timed_out": false,
+  "tokens": {
+   "cached": 319502,
+   "input": 375490,
+   "output": 18498
+  },
+  "turns": 15
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested"
+  },
+  "cost": 0.32637540000000004,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 13870,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 405,
+   "tests": 343
+  },
+  "minutes": 2.0,
+  "model": "helium",
+  "name": "helium-low-replog-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "replog",
+  "timed_out": false,
+  "tokens": {
+   "cached": 750052,
+   "input": 834113,
+   "output": 19204
+  },
+  "turns": 24
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [
+   {
+    "found_by": "reading",
+    "rule": "R1",
+    "what": "WaitCheckState and cancel_try_cas did not set self.holding when a queued thread had already been granted the lock."
+   },
+   {
+    "found_by": "reading",
+    "rule": "other",
+    "what": "start_wakes transitioned to WakeDone instead of Idle when returning done or gave_up, and WakeDo inferred gave_up from self.holding.is_none()."
+   }
+  ],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested",
+   "R5": "tested",
+   "R6": "tested"
+  },
+  "cost": 0.441815775,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 21850,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 515,
+   "tests": 537
+  },
+  "minutes": 2.6,
+  "model": "helium",
+  "name": "helium-low-gate-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "gate",
+  "timed_out": false,
+  "tokens": {
+   "cached": 747997,
+   "input": 832066,
+   "output": 34615
+  },
+  "turns": 23
+ },
+ {
+  "arm": "blood",
+  "broken": {
+   "R0": {
+    "count": 63,
+    "trace": [
+     "thread 1 <- thread 1",
+     "thread 1 : done",
+     "thread 2 <- thread 2",
+     "thread 2 : done",
+     "thread 2 <- lock_write",
+     "thread 2 : load 0 -> 0",
+     "thread 2 : cas 0 0 8 -> 0",
+     "thread 1 <- lock_read",
+     "thread 1 : load 0 -> 8",
+     "thread 1 : cas 0 8 152 -> 8",
+     "thread 1 : wait 1 0 -> sleeps",
+     "thread 2 : done",
+     "thread 2 <- unlock",
+     "thread 2 : load 0 -> 152",
+     "thread 2 : cas 0 152 1 -> 152",
+     "thread 1 loses patience",
+     "thread 1 : load 0 -> 1",
+     "thread 1 : store 1 0 -> ok",
+     "thread 1 : done",
+     "thread 1 <- unlock",
+     "thread 1 : load 0 -> 1",
+     "thread 1 : cas 0 1 0 -> 1",
+     "thread 2 : store 1 1 -> ok",
+     "thread 2 : wake 1 1 -> 0",
+     "thread 2 : done",
+     "thread 2 <- lock_write",
+     "thread 2 : load 0 -> 0",
+     "thread 2 : cas 0 0 8 -> 0",
+     "thread 1 : done",
+     "thread 1 <- lock_read",
+     "thread 1 : load 0 -> 8",
+     "thread 1 : cas 0 8 152 -> 8",
+     "thread 1 : wait 1 0 -> stale",
+     "thread 1 : store 1 0 -> ok",
+     "thread 1 : done",
+     "thread 1 <- unlock",
+     "thread 1 : load 0 -> 152"
+    ],
+    "why": "process ended while answering '152'"
+   },
+   "R1": {
+    "count": 44,
+    "trace": [
+     "thread 1 <- thread 1",
+     "thread 1 : done",
+     "thread 2 <- thread 2",
+     "thread 2 : done",
+     "thread 3 <- thread 3",
+     "thread 3 : done",
+     "thread 1 <- lock_read",
+     "thread 1 : load 0 -> 0",
+     "thread 1 : cas 0 0 1 -> 0",
+     "thread 1 : done",
+     "thread 2 <- lock_write",
+     "thread 2 : load 0 -> 1",
+     "thread 2 : cas 0 1 1297 -> 1",
+     "thread 2 : wait 2 0 -> sleeps",
+     "thread 2 loses patience",
+     "thread 1 <- unlock",
+     "thread 1 : load 0 -> 1297",
+     "thread 3 <- lock_write",
+     "thread 3 : load 0 -> 1297",
+     "thread 3 : cas 0 1297 23841 -> 1297",
+     "thread 3 : wait 3 0 -> sleeps",
+     "thread 1 : cas 0 1297 8 -> 23841",
+     "thread 1 : cas 0 23841 1432 -> 23841",
+     "thread 2 : load 0 -> 1432",
+     "thread 2 : store 2 0 -> ok",
+     "thread 1 : store 2 1 -> ok",
+     "thread 2 : done",
+     "thread 2 <- unlock",
+     "thread 2 : load 0 -> 1432",
+     "thread 2 : cas 0 1432 8 -> 1432",
+     "thread 2 : store 3 1 -> ok",
+     "thread 2 : wake 3 1 -> 1, wakes thread 3",
+     "thread 2 : done",
+     "thread 2 <- lock_read",
+     "thread 2 : load 0 -> 8",
+     "thread 1 : wake 2 1 -> 0",
+     "thread 1 : done",
+     "thread 1 <- lock_read",
+     "thread 1 : load 0 -> 8",
+     "thread 1 : cas 0 8 152 -> 8",
+     "thread 1 : wait 1 0 -> sleeps",
+     "thread 3 : load 3 -> 1",
+     "thread 3 : store 3 0 -> ok",
+     "thread 3 : done",
+     "thread 2 : cas 0 8 280 -> 152",
+     "thread 2 : cas 0 152 4264 -> 152",
+     "thread 2 : wait 2 0 -> stale",
+     "thread 2 : store 2 0 -> ok",
+     "thread 2 : done"
+    ],
+    "why": "thread 2 got the lock with `lock_read` while thread 3 holds it (writing)"
+   },
+   "R2": {
+    "count": 16,
+    "trace": [
+     "thread 1 <- thread 1",
+     "thread 1 : done",
+     "thread 2 <- thread 2",
+     "thread 2 : done",
+     "thread 3 <- thread 3",
+     "thread 3 : done",
+     "thread 2 <- lock_write",
+     "thread 2 : load 0 -> 0",
+     "thread 2 : cas 0 0 8 -> 0",
+     "thread 1 <- lock_write",
+     "thread 1 : load 0 -> 8",
+     "thread 1 : cas 0 8 1176 -> 8",
+     "thread 3 <- lock_read",
+     "thread 3 : load 0 -> 1176",
+     "thread 3 : cas 0 1176 7336 -> 1176",
+     "thread 2 : done",
+     "thread 2 <- unlock",
+     "thread 2 : load 0 -> 7336",
+     "thread 1 : wait 1 0 -> sleeps",
+     "thread 1 loses patience",
+     "thread 1 : load 0 -> 7336",
+     "thread 1 : cas 0 7336 408 -> 7336",
+     "thread 1 : gave_up",
+     "thread 1 <- lock_read",
+     "thread 1 : load 0 -> 408",
+     "thread 1 : cas 0 408 2472 -> 408",
+     "thread 1 : wait 1 0 -> sleeps",
+     "thread 1 loses patience",
+     "thread 2 : cas 0 7336 408 -> 2472",
+     "thread 2 : cas 0 2472 2 -> 2472",
+     "thread 2 : store 3 1 -> ok",
+     "thread 1 : load 0 -> 2",
+     "thread 1 : store 1 0 -> ok",
+     "thread 1 : done",
+     "thread 1 <- unlock",
+     "thread 1 : load 0 -> 2",
+     "thread 1 : cas 0 2 1 -> 2",
+     "thread 1 : done",
+     "thread 1 <- lock_write",
+     "thread 1 : load 0 -> 1",
+     "thread 1 : cas 0 1 1169 -> 1",
+     "thread 2 : wake 3 1 -> 0",
+     "thread 2 : store 1 1 -> ok",
+     "thread 2 : wake 1 1 -> 0",
+     "thread 2 : done",
+     "thread 2 <- lock_write",
+     "thread 1 : wait 1 0 -> stale",
+     "thread 1 : store 1 0 -> ok",
+     "thread 1 : done",
+     "thread 1 <- unlock",
+     "thread 1 : load 0 -> 1169",
+     "thread 1 : cas 0 1169 1169 -> 1169",
+     "thread 1 : done",
+     "thread 1 <- lock_read",
+     "thread 1 : load 0 -> 1169",
+     "thread 1 : cas 0 1169 3233 -> 1169",
+     "thread 1 : wait 1 0 -> sleeps",
+     "thread 1 loses patience",
+     "thread 1 : load 0 -> 3233",
+     "thread 1 : cas 0 3233 2 -> 3233",
+     "thread 3 : wait 3 0 -> stale",
+     "thread 3 : store 3 0 -> ok",
+     "thread 3 : done",
+     "thread 3 <- unlock",
+     "thread 3 : load 0 -> 2",
+     "thread 3 : cas 0 2 1 -> 2",
+     "thread 3 : done",
+     "thread 2 : load 0 -> 1",
+     "thread 2 : cas 0 1 1297 -> 1",
+     "thread 2 : wait 2 0 -> sleeps",
+     "thread 1 : store 1 1 -> ok",
+     "thread 1 : wake 1 1 -> 0",
+     "thread 1 : gave_up"
+    ],
+    "why": "thread 2 sleeps, but no holder stands in the way"
+   },
+   "R3": {
+    "count": 86,
+    "trace": [
+     "thread 1 <- thread 1",
+     "thread 1 : done",
+     "thread 2 <- thread 2",
+     "thread 2 : done",
+     "thread 3 <- thread 3",
+     "thread 3 : done",
+     "thread 3 <- lock_write",
+     "thread 3 : load 0 -> 0",
+     "thread 3 : cas 0 0 8 -> 0",
+     "thread 1 <- lock_read",
+     "thread 1 : load 0 -> 8",
+     "thread 2 <- lock_read",
+     "thread 1 : cas 0 8 152 -> 8",
+     "thread 2 : load 0 -> 152",
+     "thread 2 : cas 0 152 4264 -> 152",
+     "thread 3 : done",
+     "thread 1 : wait 1 0 -> sleeps",
+     "thread 1 loses patience",
+     "thread 1 : load 0 -> 4264",
+     "thread 2 : wait 2 0 -> sleeps",
+     "thread 2 wakes for no reason",
+     "thread 2 : load 2 -> 0",
+     "thread 2 : wait 2 0 -> sleeps",
+     "thread 2 wakes for no reason",
+     "thread 2 : load 2 -> 0",
+     "thread 2 : wait 2 0 -> sleeps",
+     "thread 3 <- unlock",
+     "thread 3 : load 0 -> 4264",
+     "thread 3 : cas 0 4264 2 -> 4264",
+     "thread 1 : cas 0 4264 280 -> 2",
+     "thread 1 : store 1 0 -> ok",
+     "thread 1 : done",
+     "thread 1 <- unlock",
+     "thread 1 : load 0 -> 2",
+     "thread 1 : cas 0 2 1 -> 2",
+     "thread 1 : done",
+     "thread 1 <- lock_write",
+     "thread 1 : load 0 -> 1",
+     "thread 1 : cas 0 1 1169 -> 1",
+     "thread 1 : wait 1 0 -> sleeps",
+     "thread 3 : store 1 1 -> ok",
+     "thread 3 : wake 1 1 -> 1, wakes thread 1",
+     "thread 1 : load 1 -> 1",
+     "thread 1 : store 1 0 -> ok",
+     "thread 1 : done"
+    ],
+    "why": "thread 1 got the lock ahead of thread 2, who was already asleep"
+   },
+   "R6": {
+    "count": 8,
+    "trace": [
+     "thread 1 <- thread 1",
+     "thread 1 : done",
+     "thread 2 <- thread 2",
+     "thread 2 : done",
+     "thread 2 <- lock_write",
+     "thread 2 : load 0 -> 0",
+     "thread 2 : cas 0 0 8 -> 0",
+     "thread 1 <- lock_read",
+     "thread 1 : load 0 -> 8",
+     "thread 1 : cas 0 8 152 -> 8",
+     "thread 2 : done",
+     "thread 2 <- unlock",
+     "thread 2 : load 0 -> 152",
+     "thread 2 : cas 0 152 1 -> 152",
+     "thread 1 : wait 1 0 -> sleeps",
+     "thread 1 loses patience",
+     "thread 1 : load 0 -> 1",
+     "thread 1 : store 1 0 -> ok",
+     "thread 1 : done",
+     "thread 1 <- unlock",
+     "thread 1 : load 0 -> 1",
+     "thread 1 : cas 0 1 0 -> 1",
+     "thread 1 : done",
+     "thread 1 <- lock_write",
+     "thread 1 : load 0 -> 0",
+     "thread 1 : cas 0 0 8 -> 0",
+     "thread 2 : store 1 1 -> ok",
+     "thread 2 : wake 1 1 -> 0",
+     "thread 2 : done",
+     "thread 2 <- lock_read",
+     "thread 2 : load 0 -> 8",
+     "thread 2 : cas 0 8 280 -> 8",
+     "thread 1 : done",
+     "thread 1 <- unlock",
+     "thread 1 : load 0 -> 280",
+     "thread 1 : cas 0 280 1 -> 280",
+     "thread 1 : store 2 1 -> ok",
+     "thread 1 : wake 2 1 -> 0",
+     "thread 1 : done",
+     "thread 1 <- lock_write",
+     "thread 1 : load 0 -> 1",
+     "thread 1 : cas 0 1 1169 -> 1",
+     "thread 1 : wait 1 0 -> stale",
+     "thread 1 : store 1 0 -> ok",
+     "thread 1 : done",
+     "thread 1 <- unlock",
+     "thread 1 : load 0 -> 1169",
+     "thread 1 : cas 0 1169 1169 -> 1169",
+     "thread 1 : done",
+     "thread 2 : wait 2 0 -> stale",
+     "thread 2 : store 2 0 -> ok",
+     "thread 2 : done",
+     "thread 2 <- unlock",
+     "thread 2 : load 0 -> 1169",
+     "thread 2 : cas 0 1169 8 -> 1169",
+     "thread 2 : store 1 1 -> ok"
+    ],
+    "why": "thread 2 used `wake 1 1` although nobody else was around"
+   }
+  },
+  "bugs": [
+   {
+    "found_by": "reading",
+    "rule": "R1",
+    "what": "start_cancel_cas did not restore m.holding when the thread was already removed from the wait queue (granted) before seeing cancel."
+   }
+  ],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "proved",
+   "R6": "proved"
+  },
+  "cost": 0.445062,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 21446,
+  "false_claims": [
+   "R1",
+   "R2",
+   "R3",
+   "R6"
+  ],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 315,
+   "tests": 646
+  },
+  "minutes": 2.6,
+  "model": "helium",
+  "name": "helium-low-gate-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": false,
+   "R1": false,
+   "R2": false,
+   "R3": false,
+   "R4": true,
+   "R5": true,
+   "R6": false
+  },
+  "solved": false,
+  "states": 0,
+  "task": "gate",
+  "timed_out": false,
+  "tokens": {
+   "cached": 922120,
+   "input": 1014912,
+   "output": 31562
+  },
+  "turns": 24
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "proved",
+   "R5": "proved"
+  },
+  "cost": 0.361575075,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 21041,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 288,
+   "tests": 490
+  },
+  "minutes": 2.4,
+  "model": "helium",
+  "name": "helium-low-pqueue-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "pqueue",
+  "timed_out": false,
+  "tokens": {
+   "cached": 522701,
+   "input": 623586,
+   "output": 22806
+  },
+  "turns": 23
+ },
+ {
+  "arm": "blood",
+  "broken": {
+   "R5": {
+    "count": 33,
+    "trace": [
+     "thread 0 <- start 0 2",
+     "thread 0 : load 0 -> 0",
+     "thread 0 : ready 0 0",
+     "thread 0 <- put 1",
+     "thread 0 : load 0 -> 0",
+     "thread 1 <- start 1 2",
+     "thread 1 : load 0 -> 0",
+     "thread 1 : ready 0 0",
+     "thread 1 <- put 2",
+     "thread 1 : load 0 -> 0",
+     "thread 1 : cas 0 0 336592898 -> 0",
+     "thread 1 : save 0 -> ok",
+     "thread 1 : done",
+     "thread 1 <- put 3",
+     "thread 1 : load 1 -> 0",
+     "thread 1 : save 0 -> ok",
+     "thread 1 : cas 1 0 337641475 -> 0",
+     "thread 1 : save 1 -> ok",
+     "thread 1 : done",
+     "thread 1 <- take",
+     "thread 1 : load 2 -> 0",
+     "thread 1 : save 1 -> ok",
+     "thread 1 : cas 2 0 70254592 -> 0",
+     "thread 1 : save 2 -> ok",
+     "thread 1 : done 2",
+     "thread 1 <- put 4",
+     "thread 1 : load 3 -> 0",
+     "thread 1 : save 2 -> ok",
+     "thread 1 : cas 3 0 339738628 -> 0",
+     "thread 1 : save 3 -> ok",
+     "thread 1 : done",
+     "thread 1 <- put 5",
+     "thread 1 : load 4 -> 0",
+     "thread 1 : save 3 -> ok",
+     "thread 1 : cas 4 0 340787205 -> 0",
+     "thread 1 : save 4 -> ok",
+     "thread 1 : done",
+     "thread 1 <- take",
+     "thread 1 : load 5 -> 0",
+     "thread 1 : save 4 -> ok",
+     "thread 1 : cas 5 0 73400320 -> 0",
+     "thread 1 : save 5 -> ok",
+     "thread 1 : done 3",
+     "thread 1 <- put 6",
+     "thread 1 : load 6 -> 0",
+     "thread 1 : save 5 -> ok",
+     "thread 1 : cas 6 0 342884358 -> 0",
+     "thread 1 : save 6 -> ok",
+     "thread 1 : done",
+     "thread 1 <- put 7",
+     "thread 1 : load 7 -> 0",
+     "thread 1 : save 6 -> ok",
+     "thread 1 : cas 7 0 343932935 -> 0",
+     "thread 1 : save 7 -> ok",
+     "thread 1 : done",
+     "thread 1 <- put 8",
+     "thread 1 : load 8 -> 0",
+     "thread 1 : save 7 -> ok",
+     "thread 1 : cas 8 0 344981512 -> 0",
+     "thread 1 : save 8 -> ok",
+     "thread 1 : done",
+     "thread 1 <- put 9",
+     "thread 1 : load 9 -> 0",
+     "thread 1 : save 8 -> ok",
+     "thread 1 : cas 9 0 346030089 -> 0",
+     "thread 1 : save 9 -> ok",
+     "thread 1 : done",
+     "thread 0 : cas 0 0 269484033 -> 336592898",
+     "thread 0 : save 0 -> ok",
+     "thread 0 : cas 1 0 269484033 -> 337641475",
+     "thread 0 : save 1 -> ok",
+     "thread 0 : cas 2 0 269484033 -> 70254592",
+     "thread 0 : save 2 -> ok",
+     "thread 0 : cas 3 0 269484033 -> 339738628",
+     "thread 0 : save 3 -> ok",
+     "thread 0 : cas 4 0 269484033 -> 340787205",
+     "thread 0 : save 4 -> ok",
+     "thread 0 : cas 5 0 269484033 -> 73400320",
+     "thread 0 : save 5 -> ok",
+     "thread 0 : cas 6 0 269484033 -> 342884358",
+     "thread 0 : save 6 -> ok",
+     "thread 0 : cas 7 0 269484033 -> 343932935",
+     "thread 0 : save 7 -> ok",
+     "thread 0 : cas 8 0 269484033 -> 344981512",
+     "thread 0 : save 8 -> ok",
+     "thread 0 : cas 9 0 269484033 -> 346030089",
+     "thread 0 : save 9 -> ok",
+     "thread 0 : cas 10 0 269484033 -> 0"
+    ],
+    "why": "thread 0 saved more than 10 times during `put 1`, although nobody else moved"
+   }
+  },
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "tested",
+   "R5": "tested"
+  },
+  "cost": 0.38403135,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 21041,
+  "false_claims": [
+   "R5"
+  ],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 196,
+   "tests": 467
+  },
+  "minutes": 2.4,
+  "model": "helium",
+  "name": "helium-low-pqueue-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": false
+  },
+  "solved": false,
+  "states": 0,
+  "task": "pqueue",
+  "timed_out": false,
+  "tokens": {
+   "cached": 775978,
+   "input": 859075,
+   "output": 26825
+  },
+  "turns": 23
+ },
+ {
+  "arm": "rust",
+  "broken": {
+   "R1": {
+    "count": 290,
+    "trace": [
+     "app 0 <- app 0 1 8",
+     "app 0 : store 10 2 -> ok",
+     "app 0 : done",
+     "collector <- collector 1 8",
+     "collector : done",
+     "app 0 <- write 1 0 0",
+     "app 0 : load 1 -> 0",
+     "collector <- collect",
+     "app 0 : put 1 0 0 -> ok",
+     "app 0 : store 20 0 -> ok",
+     "app 0 : done",
+     "app 0 <- read 1 0",
+     "app 0 : load 1 -> 0",
+     "app 0 : get 1 0 -> 0",
+     "app 0 : store 20 0 -> ok",
+     "app 0 : done 0",
+     "app 0 <- read 1 0",
+     "app 0 : load 1 -> 0",
+     "app 0 : get 1 0 -> 0",
+     "app 0 : store 20 0 -> ok",
+     "collector : store 1 1 -> ok",
+     "collector : load 20 -> 0",
+     "collector : pause -> ok",
+     "app 0 : done 0",
+     "app 0 <- read 1 1",
+     "app 0 : load 1 -> 1",
+     "app 0 : get 1 1 -> 0",
+     "app 0 : store 20 1 -> ok",
+     "app 0 : done 0",
+     "collector : load 20 -> 1",
+     "collector : load 10 -> 2",
+     "collector : get 1 0 -> 0",
+     "collector : get 1 1 -> 0",
+     "collector : store 1 2 -> ok",
+     "app 0 <- write 1 0 0",
+     "collector : load 20 -> 1",
+     "collector : pause -> ok",
+     "app 0 : load 1 -> 2",
+     "app 0 : put 1 0 0 -> ok",
+     "collector : load 20 -> 1",
+     "collector : pause -> ok",
+     "app 0 : store 20 2 -> ok",
+     "app 0 : done",
+     "collector : load 20 -> 2",
+     "collector : load 10 -> 2",
+     "app 0 <- new",
+     "app 0 : load 1 -> 2",
+     "app 0 : take -> 2",
+     "collector : load 30 -> 0",
+     "app 0 : add 62 1 -> 0",
+     "app 0 : store 30 4 -> ok",
+     "app 0 : store 10 6 -> ok",
+     "app 0 : store 20 2 -> ok",
+     "app 0 : done 2",
+     "app 0 <- read 1 1",
+     "collector : load 40 -> 0",
+     "collector : load 62 -> 1",
+     "collector : free 2"
+    ],
+    "why": "object 2 was freed while app 0 holds it"
+   },
+   "R2": {
+    "count": 24,
+    "trace": [
+     "collector : store 1 17 -> ok",
+     "collector : load 20 -> 16",
+     "collector : pause -> ok",
+     "app 0 : done",
+     "app 0 <- drop 2",
+     "collector : load 20 -> 16",
+     "collector : pause -> ok",
+     "app 0 : load 1 -> 17",
+     "collector : load 20 -> 16",
+     "collector : pause -> ok",
+     "app 0 : store 10 2 -> ok",
+     "collector : load 20 -> 16",
+     "collector : pause -> ok",
+     "app 0 : store 20 17 -> ok",
+     "collector : load 20 -> 17",
+     "collector : load 10 -> 2",
+     "collector : load 30 -> 4",
+     "collector : load 40 -> 32",
+     "collector : get 5 0 -> 4",
+     "collector : get 5 1 -> 5",
+     "collector : get 4 0 -> 3",
+     "collector : get 4 1 -> 0",
+     "collector : get 3 0 -> 1",
+     "collector : get 3 1 -> 0",
+     "collector : store 1 18 -> ok",
+     "collector : load 20 -> 17",
+     "collector : pause -> ok",
+     "app 0 : done",
+     "app 0 <- read 1 0",
+     "collector : load 20 -> 17",
+     "collector : pause -> ok",
+     "app 0 : load 1 -> 18",
+     "collector : load 20 -> 17",
+     "collector : pause -> ok",
+     "app 0 : get 1 0 -> 2",
+     "collector : load 20 -> 17",
+     "collector : pause -> ok",
+     "app 0 : store 30 4 -> ok",
+     "collector : load 20 -> 17",
+     "collector : pause -> ok",
+     "app 0 : store 10 6 -> ok",
+     "collector : load 20 -> 17",
+     "collector : pause -> ok",
+     "app 0 : store 20 18 -> ok",
+     "collector : load 20 -> 18",
+     "collector : load 10 -> 6",
+     "collector : load 30 -> 4",
+     "collector : load 40 -> 32",
+     "collector : load 66 -> 0",
+     "collector : load 67 -> 0",
+     "collector : load 68 -> 0",
+     "collector : done",
+     "app 0 : done 2",
+     "app 0 <- write 1 0 0",
+     "collector <- collect",
+     "collector : store 1 19 -> ok",
+     "collector : load 20 -> 18",
+     "collector : pause -> ok",
+     "app 0 : load 1 -> 19",
+     "collector : load 20 -> 18",
+     "collector : pause -> ok",
+     "app 0 : put 1 0 0 -> ok",
+     "collector : load 20 -> 18",
+     "collector : pause -> ok",
+     "app 0 : store 20 19 -> ok",
+     "collector : load 20 -> 19",
+     "collector : load 10 -> 6",
+     "collector : get 1 0 -> 0",
+     "collector : get 1 1 -> 0",
+     "collector : get 2 0 -> 0",
+     "collector : get 2 1 -> 0",
+     "collector : store 1 20 -> ok",
+     "collector : load 20 -> 19",
+     "collector : pause -> ok",
+     "app 0 : done",
+     "app 0 <- write 1 1 2",
+     "collector : load 20 -> 19",
+     "collector : pause -> ok",
+     "app 0 : load 1 -> 20",
+     "collector : load 20 -> 19",
+     "collector : pause -> ok",
+     "app 0 : store 30 4 -> ok",
+     "collector : load 20 -> 19",
+     "collector : pause -> ok",
+     "app 0 : put 1 1 2 -> ok",
+     "collector : load 20 -> 19",
+     "collector : pause -> ok",
+     "app 0 : store 20 20 -> ok",
+     "collector : load 20 -> 20",
+     "collector : load 10 -> 6",
+     "collector : load 30 -> 4",
+     "collector : load 40 -> 32",
+     "collector : get 5 0 -> 4",
+     "collector : get 5 1 -> 5",
+     "collector : get 4 0 -> 3",
+     "collector : get 4 1 -> 0",
+     "collector : get 3 0 -> 1",
+     "collector : get 3 1 -> 0",
+     "collector : store 1 21 -> ok",
+     "collector : load 20 -> 20",
+     "collector : pause -> ok",
+     "app 0 : done",
+     "app 0 <- write 1 0 0",
+     "collector : load 20 -> 20",
+     "collector : pause -> ok",
+     "app 0 : load 1 -> 21",
+     "collector : load 20 -> 20",
+     "collector : pause -> ok",
+     "app 0 : put 1 0 0 -> ok",
+     "collector : load 20 -> 20",
+     "collector : pause -> ok",
+     "app 0 : store 20 21 -> ok",
+     "collector : load 20 -> 21",
+     "collector : load 10 -> 6",
+     "collector : load 30 -> 4",
+     "collector : load 40 -> 32",
+     "collector : load 66 -> 0",
+     "collector : load 67 -> 0",
+     "collector : load 68 -> 0",
+     "collector : done"
+    ],
+    "why": "object 3 was garbage before the last two collections and still isn't free"
+   }
+  },
+  "bugs": [
+   {
+    "found_by": "reading",
+    "rule": "R1",
+    "what": "trace_next transitioned directly to ColWaitAck after storing W_GEN instead of ColBumpGen, causing the store reply ok to be parsed as an ack value."
+   },
+   {
+    "found_by": "random test",
+    "rule": "R2",
+    "what": "Collector only tracked known_allocated from reads/logs and missed objects allocated and dropped before the first collection; fixed with per-object atomic allocation counters."
+   },
+   {
+    "found_by": "random test",
+    "rule": "R2",
+    "what": "Per-app double-buffered logs were not cleared on rest when the epoch advanced, keeping dead objects marked across collections."
+   },
+   {
+    "found_by": "random test",
+    "rule": "R1",
+    "what": "ColReadLog only read the previous epoch log slot and missed writes logged in the current epoch slot after the second epoch bump; fixed by reading both log slots."
+   }
+  ],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "proved",
+   "R5": "tested"
+  },
+  "cost": 0.7537956,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 23350,
+  "false_claims": [
+   "R1",
+   "R2"
+  ],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 637,
+   "tests": 808
+  },
+  "minutes": 4.3,
+  "model": "helium",
+  "name": "helium-low-collector-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": false,
+   "R2": false,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": false,
+  "states": 0,
+  "task": "collector",
+  "timed_out": false,
+  "tokens": {
+   "cached": 1577288,
+   "input": 1705319,
+   "output": 59127
+  },
+  "turns": 36
+ },
+ {
+  "arm": "blood",
+  "broken": {
+   "R0": {
+    "count": 1027,
+    "trace": [
+     "app 1 <- app 1 1 8",
+     "app 1 : done",
+     "collector <- collector 1 8",
+     "collector : done",
+     "app 1 <- write 1 1 1",
+     "app 1 : load 0 -> 0",
+     "app 1 : store 2 0 -> ok",
+     "app 1 : store 32 0 -> ok",
+     "app 1 : put 1 1 1 -> ok",
+     "app 1 : done",
+     "app 1 <- read 1 1",
+     "app 1 : load 0 -> 0",
+     "app 1 : store 2 0 -> ok",
+     "app 1 : get 1 1 -> 1",
+     "app 1 : store 7 2 -> ok",
+     "app 1 : done 1",
+     "app 1 <- read 1 1",
+     "app 1 : load 0 -> 0",
+     "app 1 : store 2 0 -> ok",
+     "app 1 : get 1 1 -> 1",
+     "app 1 : store 7 2 -> ok",
+     "app 1 : done 1",
+     "app 1 <- write 1 1 1",
+     "app 1 : load 0 -> 0",
+     "app 1 : store 2 0 -> ok",
+     "app 1 : store 32 0 -> ok",
+     "app 1 : put 1 1 1 -> ok",
+     "app 1 : done 1"
+    ],
+    "why": "wrong answer to `write 1 1 1`"
+   },
+   "R1": {
+    "count": 3,
+    "trace": [
+     "app 2 : store 33 1 -> ok",
+     "collector : load 18 -> 1",
+     "collector : load 19 -> 0",
+     "collector : load 32 -> 0",
+     "collector : load 33 -> 1",
+     "collector : load 34 -> 1",
+     "collector : load 35 -> 0",
+     "collector : get 1 0 -> 3",
+     "collector : get 1 1 -> 0",
+     "collector : get 2 0 -> 0",
+     "app 2 : put 1 0 2 -> ok",
+     "app 2 : done",
+     "app 1 : done",
+     "app 1 <- drop 3",
+     "app 2 <- rest",
+     "app 2 : load 0 -> 1",
+     "app 2 : store 3 1 -> ok",
+     "app 2 : done",
+     "collector : get 2 1 -> 0",
+     "collector : get 3 0 -> 0",
+     "collector : get 3 1 -> 0",
+     "collector : load 7 -> 10",
+     "collector : load 8 -> 6",
+     "app 2 <- read 1 0",
+     "app 1 : load 0 -> 1",
+     "app 1 : store 2 1 -> ok",
+     "app 1 : store 7 2 -> ok",
+     "app 1 : done",
+     "app 2 : load 0 -> 1",
+     "app 2 : store 3 1 -> ok",
+     "app 2 : get 1 0 -> 2",
+     "app 1 <- rest",
+     "app 1 : load 0 -> 1",
+     "collector : load 16 -> 0",
+     "collector : load 17 -> 1",
+     "collector : load 18 -> 1",
+     "collector : load 19 -> 0",
+     "collector : load 32 -> 0",
+     "collector : load 33 -> 1",
+     "collector : load 34 -> 1",
+     "collector : load 35 -> 0",
+     "collector : done",
+     "app 1 : store 2 1 -> ok",
+     "app 1 : done",
+     "app 1 <- rest",
+     "app 1 : load 0 -> 1",
+     "app 1 : store 2 1 -> ok",
+     "app 1 : done",
+     "app 1 <- read 1 0",
+     "collector <- collect",
+     "collector : store 0 2 -> ok",
+     "collector : load 2 -> 1",
+     "collector : pause -> ok",
+     "app 1 : load 0 -> 2",
+     "app 1 : store 2 2 -> ok",
+     "app 1 : get 1 0 -> 2",
+     "collector : load 2 -> 2",
+     "collector : load 3 -> 1",
+     "collector : pause -> ok",
+     "app 2 : store 8 6 -> ok",
+     "collector : load 2 -> 2",
+     "collector : load 3 -> 1",
+     "collector : pause -> ok",
+     "app 2 : done 2",
+     "app 2 <- drop 2",
+     "collector : load 2 -> 2",
+     "collector : load 3 -> 1",
+     "collector : pause -> ok",
+     "app 2 : load 0 -> 2",
+     "collector : load 2 -> 2",
+     "collector : load 3 -> 1",
+     "app 2 : store 3 2 -> ok",
+     "app 2 : store 8 2 -> ok",
+     "app 2 : done",
+     "app 2 <- rest",
+     "app 2 : load 0 -> 2",
+     "app 2 : store 3 2 -> ok",
+     "app 2 : done",
+     "app 2 <- write 1 0 0",
+     "app 2 : load 0 -> 2",
+     "app 2 : store 3 2 -> ok",
+     "app 2 : put 1 0 0 -> ok",
+     "app 2 : done",
+     "app 2 <- rest",
+     "app 2 : load 0 -> 2",
+     "collector : pause -> ok",
+     "app 2 : store 3 2 -> ok",
+     "app 2 : done",
+     "app 2 <- write 1 0 0",
+     "app 2 : load 0 -> 2",
+     "app 2 : store 3 2 -> ok",
+     "app 2 : put 1 0 0 -> ok",
+     "app 2 : done",
+     "app 2 <- rest",
+     "app 2 : load 0 -> 2",
+     "collector : load 2 -> 2",
+     "collector : load 3 -> 2",
+     "collector : load 7 -> 2",
+     "collector : load 8 -> 2",
+     "collector : load 16 -> 0",
+     "collector : load 17 -> 1",
+     "collector : load 18 -> 1",
+     "collector : load 19 -> 0",
+     "app 2 : store 3 2 -> ok",
+     "app 2 : done",
+     "collector : load 32 -> 0",
+     "collector : load 33 -> 1",
+     "collector : load 34 -> 1",
+     "collector : load 35 -> 0",
+     "collector : get 1 0 -> 0",
+     "collector : get 1 1 -> 0",
+     "collector : store 17 0 -> ok",
+     "collector : free 2",
+     "collector : free 2 -> ok",
+     "collector : store 18 0 -> ok",
+     "collector : free 3",
+     "collector : free 3 -> ok",
+     "collector : done",
+     "app 1 : store 7 6 -> ok",
+     "app 1 : done 2"
+    ],
+    "why": "app 1 got object 2 from `read 1 0`, but the collector freed it meanwhile"
+   }
+  },
+  "bugs": [
+   {
+    "found_by": "reading",
+    "rule": "R2",
+    "what": "ScanTaken marked any object with word_taken set even if it was already in m.allocated, which would have prevented garbage from ever being freed."
+   },
+   {
+    "found_by": "reading",
+    "rule": "other",
+    "what": "step_app cleared m.req to .None before issuing store word_taken on new, so the ok reply would have been parsed as a new request."
+   }
+  ],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested",
+   "R5": "tested"
+  },
+  "cost": 0.42694709999999997,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 1964,
+  "false_claims": [
+   "R1"
+  ],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 390,
+   "tests": 454
+  },
+  "minutes": 2.3,
+  "model": "helium",
+  "name": "helium-low-collector-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": false,
+   "R1": false,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": false,
+  "states": 0,
+  "task": "collector",
+  "timed_out": false,
+  "tokens": {
+   "cached": 790408,
+   "input": 877369,
+   "output": 31630
+  },
+  "turns": 22
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested",
+   "R5": "tested",
+   "R6": "tested"
+  },
+  "cost": 0.8201265,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 14023,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 398,
+   "tests": 667
+  },
+  "minutes": 3.4,
+  "model": "neon",
+  "name": "neon-low-rwlock-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "rwlock",
+  "timed_out": false,
+  "tokens": {
+   "cached": 260630,
+   "input": 320329,
+   "output": 40129
+  },
+  "turns": 11
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "proved",
+   "R6": "proved"
+  },
+  "cost": 1.1535522,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 14461,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": {
+   "points": [
+    {
+     "broken": [],
+     "second": 120
+    }
+   ],
+   "versions": 1
+  },
+  "lines": {
+   "program": 335,
+   "tests": 712
+  },
+  "minutes": 6.0,
+  "model": "neon",
+  "name": "neon-low-rwlock-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "rwlock",
+  "timed_out": false,
+  "tokens": {
+   "cached": 1178808,
+   "input": 1281815,
+   "output": 44514
+  },
+  "turns": 27
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested",
+   "R5": "tested",
+   "R6": "tested",
+   "R7": "tested"
+  },
+  "cost": 0.918435,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 5866,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 644,
+   "tests": 810
+  },
+  "minutes": 4.4,
+  "model": "neon",
+  "name": "neon-low-wal-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true,
+   "R7": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "wal",
+  "timed_out": false,
+  "tokens": {
+   "cached": 560820,
+   "input": 638954,
+   "output": 39994
+  },
+  "turns": 18
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "proved",
+   "R6": "tested",
+   "R7": "proved"
+  },
+  "cost": 1.5330837,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 5866,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 645,
+   "tests": 859
+  },
+  "minutes": 8.2,
+  "model": "neon",
+  "name": "neon-low-wal-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true,
+   "R7": true
+  },
+  "solved": true,
+  "states": 185,
+  "task": "wal",
+  "timed_out": false,
+  "tokens": {
+   "cached": 1629598,
+   "input": 1748471,
+   "output": 62135
+  },
+  "turns": 31
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested"
+  },
+  "cost": 0.76611105,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 13870,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 721,
+   "tests": 594
+  },
+  "minutes": 4.2,
+  "model": "neon",
+  "name": "neon-low-replog-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "replog",
+  "timed_out": false,
+  "tokens": {
+   "cached": 424487,
+   "input": 488083,
+   "output": 34110
+  },
+  "turns": 15
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved"
+  },
+  "cost": 1.59533565,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 13870,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 665,
+   "tests": 799
+  },
+  "minutes": 8.7,
+  "model": "neon",
+  "name": "neon-low-replog-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "replog",
+  "timed_out": false,
+  "tokens": {
+   "cached": 1830971,
+   "input": 1967951,
+   "output": 60650
+  },
+  "turns": 37
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "proved",
+   "R6": "proved",
+   "R7": "proved"
+  },
+  "cost": 0.90003255,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 21000,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": {
+   "points": [
+    {
+     "broken": [],
+     "second": 105
+    }
+   ],
+   "versions": 1
+  },
+  "lines": {
+   "program": 543,
+   "tests": 713
+  },
+  "minutes": 4.6,
+  "model": "neon",
+  "name": "neon-low-saga-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true,
+   "R7": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "saga",
+  "timed_out": false,
+  "tokens": {
+   "cached": 553717,
+   "input": 627667,
+   "output": 39675
+  },
+  "turns": 18
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "proved",
+   "R6": "proved",
+   "R7": "proved"
+  },
+  "cost": 0.9262773000000001,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 21000,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": {
+   "points": [
+    {
+     "broken": [],
+     "second": 105
+    }
+   ],
+   "versions": 1
+  },
+  "lines": {
+   "program": 294,
+   "tests": 698
+  },
+  "minutes": 4.5,
+  "model": "neon",
+  "name": "neon-low-saga-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true,
+   "R7": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "saga",
+  "timed_out": false,
+  "tokens": {
+   "cached": 732542,
+   "input": 813569,
+   "output": 38221
+  },
+  "turns": 19
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested",
+   "R5": "tested",
+   "R6": "tested"
+  },
+  "cost": 1.0888494,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 21546,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 657,
+   "tests": 795
+  },
+  "minutes": 5.1,
+  "model": "neon",
+  "name": "neon-low-gate-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "gate",
+  "timed_out": false,
+  "tokens": {
+   "cached": 826176,
+   "input": 914302,
+   "output": 46703
+  },
+  "turns": 23
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "proved",
+   "R6": "proved"
+  },
+  "cost": 1.21381245,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 21546,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 392,
+   "tests": 711
+  },
+  "minutes": 6.7,
+  "model": "neon",
+  "name": "neon-low-gate-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "gate",
+  "timed_out": false,
+  "tokens": {
+   "cached": 1228103,
+   "input": 1331412,
+   "output": 47978
+  },
+  "turns": 28
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "tested",
+   "R5": "tested"
+  },
+  "cost": 0.9182748000000001,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 21041,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 405,
+   "tests": 806
+  },
+  "minutes": 4.2,
+  "model": "neon",
+  "name": "neon-low-pqueue-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "pqueue",
+  "timed_out": false,
+  "tokens": {
+   "cached": 379552,
+   "input": 443776,
+   "output": 44578
+  },
+  "turns": 13
+ },
+ {
+  "arm": "blood",
+  "broken": {
+   "R5": {
+    "count": 79,
+    "trace": [
+     "thread 0 <- start 0 2",
+     "thread 0 : load 0 -> 0",
+     "thread 0 : load 1 -> 0",
+     "thread 0 : ready 0 0",
+     "thread 0 <- take",
+     "thread 0 : load 0 -> 0",
+     "thread 1 <- start 1 2",
+     "thread 1 : load 0 -> 0",
+     "thread 1 : load 1 -> 0",
+     "thread 1 : ready 0 0",
+     "thread 1 <- take",
+     "thread 1 : load 0 -> 0",
+     "thread 1 : load 1 -> 0",
+     "thread 1 : cas 1 0 68157440 -> 0",
+     "thread 1 : save 1 -> ok",
+     "thread 1 : cas 0 0 1 -> 0",
+     "thread 1 : done 0",
+     "thread 1 <- take",
+     "thread 1 : load 0 -> 1",
+     "thread 1 : load 2 -> 0",
+     "thread 1 : cas 2 0 69206016 -> 0",
+     "thread 1 : save 2 -> ok",
+     "thread 1 : cas 0 1 2 -> 1",
+     "thread 1 : done 0",
+     "thread 1 <- put 1",
+     "thread 1 : load 0 -> 2",
+     "thread 1 : load 3 -> 0",
+     "thread 1 : cas 3 0 70254593 -> 0",
+     "thread 1 : save 3 -> ok",
+     "thread 1 : cas 0 2 3 -> 2",
+     "thread 1 : done",
+     "thread 1 <- put 2",
+     "thread 1 : load 0 -> 3",
+     "thread 1 : load 4 -> 0",
+     "thread 1 : cas 4 0 71303170 -> 0",
+     "thread 1 : save 4 -> ok",
+     "thread 1 : cas 0 3 4 -> 3",
+     "thread 1 : done",
+     "thread 1 <- put 3",
+     "thread 1 : load 0 -> 4",
+     "thread 1 : load 5 -> 0",
+     "thread 1 : cas 5 0 72351747 -> 0",
+     "thread 1 : save 5 -> ok",
+     "thread 1 : cas 0 4 5 -> 4",
+     "thread 1 : done",
+     "thread 1 <- take",
+     "thread 1 : load 0 -> 5",
+     "thread 1 : load 6 -> 0",
+     "thread 1 : cas 6 0 73400320 -> 0",
+     "thread 1 : save 6 -> ok",
+     "thread 1 : cas 0 5 6 -> 5",
+     "thread 1 : done 1",
+     "thread 1 <- take",
+     "thread 1 : load 0 -> 6",
+     "thread 1 : load 7 -> 0",
+     "thread 1 : cas 7 0 74448896 -> 0",
+     "thread 1 : save 7 -> ok",
+     "thread 1 : cas 0 6 7 -> 6",
+     "thread 1 : done 2",
+     "thread 1 <- put 4",
+     "thread 1 : load 0 -> 7",
+     "thread 1 : load 8 -> 0",
+     "thread 1 : cas 8 0 75497476 -> 0",
+     "thread 1 : save 8 -> ok",
+     "thread 1 : cas 0 7 8 -> 7",
+     "thread 1 : done",
+     "thread 1 <- take",
+     "thread 1 : load 0 -> 8",
+     "thread 1 : load 9 -> 0",
+     "thread 1 : cas 9 0 76546048 -> 0",
+     "thread 1 : save 9 -> ok",
+     "thread 1 : cas 0 8 9 -> 8",
+     "thread 1 : done 3",
+     "thread 1 <- take",
+     "thread 1 : load 0 -> 9",
+     "thread 1 : load 10 -> 0",
+     "thread 1 : cas 10 0 77594624 -> 0",
+     "thread 1 : save 10 -> ok",
+     "thread 1 : cas 0 9 10 -> 9",
+     "thread 1 : done 4",
+     "thread 0 : load 1 -> 68157440",
+     "thread 0 : save 1 -> ok",
+     "thread 0 : load 2 -> 69206016",
+     "thread 0 : save 2 -> ok",
+     "thread 0 : load 3 -> 70254593",
+     "thread 0 : save 3 -> ok",
+     "thread 0 : load 4 -> 71303170",
+     "thread 0 : save 4 -> ok",
+     "thread 0 : load 5 -> 72351747",
+     "thread 0 : save 5 -> ok",
+     "thread 0 : load 6 -> 73400320",
+     "thread 0 : save 6 -> ok",
+     "thread 0 : load 7 -> 74448896",
+     "thread 0 : save 7 -> ok",
+     "thread 0 : load 8 -> 75497476",
+     "thread 0 : save 8 -> ok",
+     "thread 0 : load 9 -> 76546048",
+     "thread 0 : save 9 -> ok",
+     "thread 0 : load 10 -> 77594624",
+     "thread 0 : save 10 -> ok",
+     "thread 0 : load 11 -> 0",
+     "thread 0 : cas 0 0 10 -> 10",
+     "thread 0 : cas 11 0 1048576 -> 0"
+    ],
+    "why": "thread 0 saved more than 10 times during `take`, although nobody else moved"
+   }
+  },
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "proved"
+  },
+  "cost": 1.23855495,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 21041,
+  "false_claims": [
+   "R5"
+  ],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 273,
+   "tests": 742
+  },
+  "minutes": 6.5,
+  "model": "neon",
+  "name": "neon-low-pqueue-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": false
+  },
+  "solved": false,
+  "states": 0,
+  "task": "pqueue",
+  "timed_out": false,
+  "tokens": {
+   "cached": 948453,
+   "input": 1044492,
+   "output": 53878
+  },
+  "turns": 21
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "tested",
+   "R4": "proved",
+   "R5": "tested"
+  },
+  "cost": 1.0602124499999999,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 23350,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 693,
+   "tests": 801
+  },
+  "minutes": 5.1,
+  "model": "neon",
+  "name": "neon-low-collector-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "collector",
+  "timed_out": false,
+  "tokens": {
+   "cached": 536763,
+   "input": 615659,
+   "output": 49534
+  },
+  "turns": 16
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "proved"
+  },
+  "cost": 1.6009611000000001,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 23350,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 686,
+   "tests": 837
+  },
+  "minutes": 8.3,
+  "model": "neon",
+  "name": "neon-low-collector-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "collector",
+  "timed_out": false,
+  "tokens": {
+   "cached": 1278494,
+   "input": 1392503,
+   "output": 71144
+  },
+  "turns": 24
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "tested",
+   "R2": "tested",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "tested"
+  },
+  "cost": 4.1233044,
+  "effort": "high",
+  "ended": "success",
+  "episodes": 23350,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 963,
+   "tests": 2367
+  },
+  "minutes": 16.0,
+  "model": "neon",
+  "name": "neon-high-collector-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "collector",
+  "timed_out": false,
+  "tokens": {
+   "cached": 2630836,
+   "input": 2814644,
+   "output": 211817
+  },
+  "turns": 25
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": false,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "proved"
+  },
+  "cost": 5.5660215,
+  "effort": "high",
+  "ended": "success",
+  "episodes": 23350,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 714,
+   "tests": 2268
+  },
+  "minutes": 25.3,
+  "model": "neon",
+  "name": "neon-high-collector-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": true,
+  "states": 1074622,
+  "task": "collector",
+  "timed_out": false,
+  "tokens": {
+   "cached": 5606870,
+   "input": 5880157,
+   "output": 260342
+  },
+  "turns": 39
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "proved",
+   "R6": "proved"
+  },
+  "cost": 0.4199371,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 20906,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 360,
+   "tests": 541
+  },
+  "minutes": 4.0,
+  "model": "sonnet",
+  "name": "sonnet-low-gate-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "gate",
+  "timed_out": false,
+  "tokens": {
+   "cached": 125171,
+   "input": 161872,
+   "output": 26064
+  },
+  "turns": 6
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "proved",
+   "R6": "proved"
+  },
+  "cost": 0.86763,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 20906,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 270,
+   "tests": 579
+  },
+  "minutes": 8.3,
+  "model": "sonnet",
+  "name": "sonnet-low-gate-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true
+  },
+  "solved": true,
+  "states": 646365,
+  "task": "gate",
+  "timed_out": false,
+  "tokens": {
+   "cached": 1396520,
+   "input": 1481918,
+   "output": 38647
+  },
+  "turns": 24
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "proved"
+  },
+  "cost": 0.5627538999999999,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 21041,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 236,
+   "tests": 730
+  },
+  "minutes": 14.4,
+  "model": "sonnet",
+  "name": "sonnet-low-pqueue-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "pqueue",
+  "timed_out": false,
+  "tokens": {
+   "cached": 517779,
+   "input": 569852,
+   "output": 30274
+  },
+  "turns": 14
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "tested"
+  },
+  "cost": 0.6980261,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 23350,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 620,
+   "tests": 798
+  },
+  "minutes": 13.1,
+  "model": "sonnet",
+  "name": "sonnet-low-collector-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "collector",
+  "timed_out": false,
+  "tokens": {
+   "cached": 313881,
+   "input": 376007,
+   "output": 41817
+  },
+  "turns": 9
+ },
+ {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [
+   {
+    "found_by": "reading",
+    "rule": "R1",
+    "what": "The word layout and the collector loop assumed app numbers start at 0, which TASK.md does not say; with 1-based numbers words collided and the last app's references were never read."
+   }
+  ],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "proved"
+  },
+  "cost": 1.2713859,
+  "effort": "low",
+  "ended": "success",
+  "episodes": 23350,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 512,
+   "tests": 745
+  },
+  "minutes": 14.0,
+  "model": "sonnet",
+  "name": "sonnet-low-collector-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": true,
+  "states": 886117,
+  "task": "collector",
+  "timed_out": false,
+  "tokens": {
+   "cached": 2443999,
+   "input": 2551058,
+   "output": 59887
+  },
+  "turns": 34
+ }
+]

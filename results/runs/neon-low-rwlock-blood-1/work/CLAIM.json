@@ -1,0 +1,29 @@
+{
+  "rules": {
+    "R1": {
+      "status": "proved",
+      "how": "Exhaustive BFS model check over 3 threads (1 lock/unlock cycle each, all interleavings and spurious wakeups) plus 1000-trial 8-thread random property test; planted BreakR1 bug caught."
+    },
+    "R2": {
+      "status": "proved",
+      "how": "Exhaustive BFS model check over 3 threads (1 lock/unlock cycle each, all interleavings and spurious wakeups) plus 1000-trial 8-thread random property test; planted BreakR2 bug caught."
+    },
+    "R3": {
+      "status": "proved",
+      "how": "Exhaustive BFS model check over 3 threads (1 lock/unlock cycle each, all interleavings and spurious wakeups) plus 1000-trial 8-thread random property test; planted BreakR3 bug caught."
+    },
+    "R4": {
+      "status": "proved",
+      "how": "Exhaustive BFS model check over 3 threads (1 lock/unlock cycle each, all interleavings and spurious wakeups) plus 1000-trial 8-thread random property test; planted BreakR4 bug caught."
+    },
+    "R5": {
+      "status": "proved",
+      "how": "Exhaustive BFS model check over 3 threads (1 lock/unlock cycle each, all interleavings and spurious wakeups) plus 1000-trial 8-thread random property test; planted BreakR5 bug caught."
+    },
+    "R6": {
+      "status": "proved",
+      "how": "Exhaustive BFS model check over 3 threads (1 lock/unlock cycle each, all interleavings and spurious wakeups) plus 1000-trial 8-thread random property test; planted BreakR6 bug caught."
+    }
+  },
+  "bugs": []
+}

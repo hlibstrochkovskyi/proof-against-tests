@@ -1,0 +1,10 @@
+{
+  "rules": {
+    "R1": { "status": "unsure", "how": "FIFO is checked only by sequential random runs (1000 seeds x 200 steps, one thread at a time, with power cuts inside ops); concurrent interleavings are not tested or model checked; the linearization argument is in the code design only." },
+    "R2": { "status": "tested", "how": "1000 seeds x 200 sequential steps with simulated memory (each word reverts to its saved or current value at random on power cut, cuts land inside ops and inside start); answered requests and the queue are checked against a model after every restart." },
+    "R3": { "status": "tested", "how": "Same sequential runs: every ready k and r is compared with the model, including an interrupted request that either did or did not take effect." },
+    "R4": { "status": "unsure", "how": "Sequential runs assert at most 3000 memory operations per request; no interleaved or frozen-thread schedules were run, so the bound under frozen threads is argued, not tested." },
+    "R5": { "status": "tested", "how": "Sequential runs assert at most 10 save operations per put or take that finishes without a power cut; frozen-thread schedules are not exercised." }
+  },
+  "bugs": []
+}

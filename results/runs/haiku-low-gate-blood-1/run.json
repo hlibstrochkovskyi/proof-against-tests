@@ -1,0 +1,28 @@
+{
+ "agent": {
+  "cost": 1.5061474899999996,
+  "ended": "success",
+  "tokens": {
+   "cached": 12264012,
+   "input": 12652651,
+   "output": 320436
+  },
+  "turns": 82,
+  "words": "`./check.sh` passes end to end: check, lint, release tests (9/9), build, and `claim.py`. I have not committed anything.\n\n**What was wrong at the end of the last session:** the random tests at 4 and 6 threads failed. The cause was in my test world, not the lock. `World` had only three thread fields, so threads 3 and up all aliased to one slot. I added fields for threads 3\u20135, and the random runs then passed.\n\n**Verification**\n- Exhaustive `Proved` at 2 threads: 1 request each and 2 requests each, with cancels and spurious wakeups. Both pass.\n- Planted bugs are caught by the exhaustive search: a lost wake violates R2 and a lost CAS violates R1. The lost-CAS mutant is also caught by random schedules at 3 threads.\n- Random schedules pass with 1000 trials each at 2\u00d72, 3\u00d72, 4\u00d72 and 6\u00d71.\n\n**Limits to report**\n- Exhaustive proofs cover only 2 threads. Three to six threads are checked by random sampling only, so R1\u2013R4 and R6 are proved only at that bound. `CLAIM.json` says so.\n- R5 is `tested`, not proved. The random simulator fails any thread that runs more than 60 consecutive steps, but this is not exhaustive.\n- Random sampling does not catch the lost-wake mutant. The exhaustive 2-thread search does.\n\n**Interpretations I chose**\n- R4 is checked at the memory level, plus a live queued writer request. A reader may sleep only while a writer holds the lock or is queued.\n- R6 is checked per request. Wakes are gated on another thread being inside or holding the lock. There is a small race between that check and a concurrent cancel, which I could not remove.\n- A wake releases all sleepers on the word, up to the count given.\n- The `thread <i>` line is answered with `done`.\n\n**Other changes**\n- Deleted the scratch files `lock_probe.blood` and `lock_dbg.blood`, and the given `example_tests.blood`, as RULES.md asks.\n- Lint required `priv fn` on test-only helpers and the `Copy` derives on the enums. Two `large_copy_struct` advice messages remain on `Th` and `World`. They are advisory and do not fail the check.\n- `CLAIM.json` lists the five bugs found during the work and the test that found each one."
+ },
+ "arm": "blood",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "ok: check\nlock_world.blood:13:1: advice lint[large_copy_struct] (lock_world.Th): `@derive(Copy)` struct `lock_world.Th` is 112 bytes (limit 64 bytes) | fix: remove `Copy` from `@derive(...)` so values move instead of copying implicitly (parameters borrow by default), or allow `large_copy_struct` in blood-lint.json\nlock_world.blood:25:1: advice lint[large_copy_struct] (lock_world.World): `@derive(Copy)` struct `lock_world.World` is 744 bytes (limit 64 bytes) | fix: remove `Copy` from `@derive(...)` so values move instead of copying implicitly (parameters borrow by default), or allow `large_copy_struct` in blood-lint.json\nok listed=0 picked=9 executed=9 passed=9 failed=0 skipped=0 refused=0\nok: built app.main -> ./solution.bin\ncheck: everything passed\n"
+ },
+ "effort": "low",
+ "exit": 0,
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "haiku",
+ "rep": 1,
+ "seconds": 1686,
+ "task": "gate",
+ "timed_out": false
+}

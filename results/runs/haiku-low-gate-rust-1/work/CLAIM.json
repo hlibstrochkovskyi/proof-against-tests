@@ -1,0 +1,40 @@
+{
+  "rules": {
+    "R1": {
+      "status": "tested",
+      "how": "Random adversary schedules over 6 threads (pauses, spurious wakes, cancels) in tests/world.rs; at each done, a lock may only be granted when no conflicting thread holds it."
+    },
+    "R2": {
+      "status": "tested",
+      "how": "After every adversary action, when all threads are asleep or between requests and some thread sleeps, a sleeper must wait for a conflicting holder; a final drain checks that every request finishes."
+    },
+    "R3": {
+      "status": "tested",
+      "how": "Each lock request records the conflicting sleepers present at its start and fails if it gets the lock while one of them is still waiting and not cancelled."
+    },
+    "R4": {
+      "status": "tested",
+      "how": "A reader that starts while no writer is in lock_write or holding (a writer that has received unlock but not yet cleared its count counts as present) must never sleep during that request; the reader fast path is one compare-and-swap with no guard."
+    },
+    "R5": {
+      "status": "tested",
+      "how": "After the random schedule, each running thread is run alone for 60 steps and must have finished or fallen asleep."
+    },
+    "R6": {
+      "status": "tested",
+      "how": "A wait or wake issued during a request in which no other thread was ever inside a request or holding the lock fails the check (the world tracks this per request, since a sleeper can leave between a read and a wake)."
+    }
+  },
+  "bugs": [
+    {
+      "rule": "R4",
+      "found_by": "random test",
+      "what": "The writer decremented the writer count only after taking the guard, so a reader arriving after a writer had received unlock still saw it counted and went to sleep; fixed by decrementing before the guard."
+    },
+    {
+      "rule": "R6",
+      "found_by": "random test",
+      "what": "The guard word kept a contended mark after contention ended, so a later unlock with nobody else in a request issued a wake; fixed by keeping an explicit guard waiter count so a wake is issued only when a waiter is registered."
+    }
+  ]
+}

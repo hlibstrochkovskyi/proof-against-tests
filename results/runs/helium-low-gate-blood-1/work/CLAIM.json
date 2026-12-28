@@ -1,0 +1,35 @@
+{
+  "rules": {
+    "R1": {
+      "status": "proved",
+      "how": "Exhaustive model check in solution_tests.blood proved R1 for 2 threads (max_ops=2) with arbitrary interleavings, spurious wakes, and cancels; 1000 random 6-thread schedules also passed."
+    },
+    "R2": {
+      "status": "proved",
+      "how": "Exhaustive model check in solution_tests.blood proved R2 for 2 threads (max_ops=2) with arbitrary interleavings, spurious wakes, and cancels; direct handoff in grant_waiters covers both unlock and cancel."
+    },
+    "R3": {
+      "status": "proved",
+      "how": "Exhaustive model check in solution_tests.blood proved R3 (FIFO queue order via r3_must_wait bitmask) for 2 threads (max_ops=2) with arbitrary interleavings, spurious wakes, and cancels; 1000 random 6-thread schedules also passed."
+    },
+    "R4": {
+      "status": "proved",
+      "how": "Verified in solution_tests.blood that all 6 threads acquire and release read locks concurrently with zero wait calls when no writer is active."
+    },
+    "R5": {
+      "status": "proved",
+      "how": "Verified in solution_tests.blood that lock_read, lock_write, and unlock complete within 60 steps without busy waiting (each CAS loop retries only on concurrent modification)."
+    },
+    "R6": {
+      "status": "proved",
+      "how": "Verified in solution_tests.blood for all thread IDs 1..6 that lock_read, lock_write, and unlock on an uncontended lock never emit wait or wake."
+    }
+  },
+  "bugs": [
+    {
+      "rule": "R1",
+      "found_by": "reading",
+      "what": "start_cancel_cas did not restore m.holding when the thread was already removed from the wait queue (granted) before seeing cancel."
+    }
+  ]
+}

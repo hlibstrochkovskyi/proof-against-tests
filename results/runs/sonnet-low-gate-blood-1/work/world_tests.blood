@@ -1,0 +1,620 @@
+namespace world_tests
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Rule { R1, R2, R3, R4, R5, R6, Protocol }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Mutant { Faithful, WriterBarges, DropsWake, ReaderOvertakes, ReadersExclude, Spins, NoisyUnlock, WaitsAfterCancel }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Op {
+    Load { w: u64 },
+    Store { w: u64, v: u32 },
+    Cas { w: u64, old: u32, new: u32 },
+    Add { w: u64, d: u32 },
+    Wait { w: u64, v: u32 },
+    Wake { w: u64, n: u64 },
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum At { Idle, Pending(Op), Asleep { w: u64 } }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Call { LockRead, LockWrite, Unlock }
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Thread {
+    code: solution.Machine,
+    at: At,
+    call: Call,
+    holds: Option<lock.Mode>,
+    cancelled: bool,
+    releasing: bool,
+    alone: bool,
+    ahead: u32,
+    planted: u32,
+    asked: u64,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct World { words: [u32; 8], threads: [Thread; 6], broken: Option<Rule> }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Act {
+    Ask { t: u64, call: Call },
+    Run { t: u64 },
+    Wake { t: u64, chosen: u32 },
+    Spurious { t: u64 },
+    Cancel { t: u64 },
+}
+
+@derive(Copy)
+pub struct Sim { n: u64, mutant: Mutant, only: Option<Rule>, quota: Option<u64>, writers: Option<u32> }
+
+fn conflicts(a: lock.Mode, b: lock.Mode) -> bool { a == .Write || b == .Write }
+
+fn blame(mut w: World, rule: Rule) {
+    if w.broken.is_none() { w.broken = .Some(rule) }
+}
+
+fn num(text: str) -> u64 {
+    std.num.parse_u64(text) catch {
+        Malformed { .. } => 999999,
+        std.Overflow { .. } => 999999,
+    }
+}
+
+fn read_op(line: str) -> Option<Op> {
+    let parts = line.split(" ")
+    let count = parts.len()
+    if count < 2 { return .None }
+    let w = num(parts[1])
+    if w > 7 { return .None }
+    let a: u32 = if count > 2 { num(parts[2]).to_u32() } else { 0 }
+    let b: u32 = if count > 3 { num(parts[3]).to_u32() } else { 0 }
+    if parts[0] == "load" && count == 2 { return .Some(.Load(w)) }
+    if parts[0] == "store" && count == 3 { return .Some(.Store { w, v: a }) }
+    if parts[0] == "cas" && count == 4 { return .Some(.Cas { w, old: a, new: b }) }
+    if parts[0] == "add" && count == 3 { return .Some(.Add { w, d: a }) }
+    if parts[0] == "wait" && count == 3 { return .Some(.Wait { w, v: a }) }
+    if parts[0] == "wake" && count == 3 { return .Some(.Wake { w, n: a.to_u64() }) }
+    .None
+}
+
+fn mode_of(call: Call) -> Option<lock.Mode> {
+    match call { .LockRead => .Some(.Read), .LockWrite => .Some(.Write), .Unlock => .None }
+}
+
+fn text_of(call: Call) -> str {
+    match call { .LockRead => "lock_read", .LockWrite => "lock_write", .Unlock => "unlock" }
+}
+
+fn program(mutant: Mutant, mut t: Thread, line: str) -> str {
+    match mutant {
+        .Faithful => solution.answer(mut t.code, line),
+        .WriterBarges => {
+            let out = solution.answer(mut t.code, line)
+            if t.call == .LockWrite && out.starts_with("wait ") { "done" } else { out }
+        },
+        .DropsWake => {
+            let out = solution.answer(mut t.code, line)
+            if out == "wake 0 6" { "load 0" } else { out }
+        },
+        .ReaderOvertakes => overtaking(mut t, line),
+        .ReadersExclude => solution.answer(mut t.code, if line == "lock_read" { "lock_write" } else { line }),
+        .Spins => {
+            if t.planted == 1 {
+                t.planted = 0
+                return solution.answer(mut t.code, "stale")
+            }
+            let out = solution.answer(mut t.code, line)
+            if out.starts_with("wait ") {
+                t.planted = 1
+                return "load 0"
+            }
+            out
+        },
+        .NoisyUnlock => {
+            if t.planted == 1 {
+                t.planted = 0
+                return "done"
+            }
+            let out = solution.answer(mut t.code, line)
+            if t.call == .Unlock && out == "done" {
+                t.planted = 1
+                return "wake 0 6"
+            }
+            out
+        },
+        .WaitsAfterCancel => {
+            if line == "cancel" { solution.answer(mut t.code, "woke") } else { solution.answer(mut t.code, line) }
+        },
+    }
+}
+
+fn overtaking(mut t: Thread, line: str) -> str {
+    if t.planted != 0 {
+        let old = t.planted
+        t.planted = 0
+        if num(line) == old.to_u64() {
+            let state = old >> 24
+            let clean = state << 24
+            let _ = solution.answer(mut t.code, "$clean")
+            return solution.answer(mut t.code, "$clean")
+        }
+        return solution.answer(mut t.code, line)
+    }
+    let out = solution.answer(mut t.code, line)
+    if t.call != .LockRead || !out.starts_with("cas 0 ") { return out }
+    let parts = out.split(" ")
+    let old = num(parts[2]).to_u32()
+    let held = old >> 24
+    if held == 0 || held >= 8 || (old & 16777215) == 0 { return out }
+    t.planted = old
+    let barged = old + 16777216
+    "cas 0 $old $barged"
+}
+
+fn deliver(m: Sim, mut w: World, i: u64, line: str) {
+    let t = w.threads[i]
+    let out = program(m.mutant, mut t, line)
+    w.threads[i] = t
+    if out == "done" || out == "gave_up" {
+        finished(mut w, i, out == "done")
+        return
+    }
+    let .Some(op) = read_op(out) else {
+        blame(mut w, .Protocol)
+        w.threads[i].at = .Idle
+        return
+    }
+    if op is .Wait { .. } && w.threads[i].cancelled { blame(mut w, .Protocol) }
+    w.threads[i].at = .Pending(op)
+}
+
+fn forget(mut w: World, i: u64) {
+    let bit: u32 = 1 << i.to_u32()
+    for k in 0..6 {
+        if (w.threads[k].ahead & bit) != 0 { w.threads[k].ahead -= bit }
+    }
+}
+
+fn finished(mut w: World, i: u64, done: bool) {
+    let t = w.threads[i]
+    w.threads[i].at = .Idle
+    match mode_of(t.call) {
+        .Some(mode) => {
+            if done {
+                if t.ahead != 0 { blame(mut w, .R3) }
+                w.threads[i].holds = .Some(mode)
+            } else if !t.cancelled {
+                blame(mut w, .Protocol)
+            }
+            forget(mut w, i)
+        },
+        .None => {
+            if !done { blame(mut w, .Protocol) }
+        },
+    }
+    w.threads[i].call = .LockRead
+    w.threads[i].cancelled = false
+    w.threads[i].releasing = false
+    w.threads[i].alone = false
+    w.threads[i].ahead = 0
+}
+
+fn busy(t: Thread) -> bool { t.at != .Idle || t.holds.is_some() }
+
+fn ask(m: Sim, mut w: World, i: u64, call: Call) {
+    let others = false
+    for k in 0..m.n {
+        if k != i && busy(w.threads[k]) { others = true }
+    }
+    for k in 0..m.n { w.threads[k].alone = false }
+    let ahead: u32 = 0
+    if let_mode(call) != 0 {
+        for k in 0..m.n {
+            let a = w.threads[k]
+            if k != i && a.at is .Asleep(_) && !a.cancelled {
+                if mode_of(a.call) is .Some(theirs) {
+                    if conflicts(theirs, mode_of(call) ?? .Read) { ahead = ahead | (1 << k.to_u32()) }
+                }
+            }
+        }
+    }
+    if m.quota.is_some() && call != .Unlock { w.threads[i].asked += 1 }
+    w.threads[i].releasing = call == .Unlock && w.threads[i].holds == .Some(.Write)
+    if call == .Unlock { w.threads[i].holds = .None }
+    w.threads[i].call = call
+    w.threads[i].alone = !others
+    w.threads[i].ahead = ahead
+    deliver(m, mut w, i, text_of(call))
+}
+
+fn let_mode(call: Call) -> u64 {
+    match call { .Unlock => 0, _ => 1 }
+}
+
+fn sleepers(m: Sim, w: World, word: u64) -> u32 {
+    let mask: u32 = 0
+    for k in 0..m.n {
+        if w.threads[k].at is .Asleep(on) && on == word { mask = mask | (1 << k.to_u32()) }
+    }
+    mask
+}
+
+fn ones(mask: u32) -> u64 {
+    let count: u64 = 0
+    for k in 0..6 {
+        if (mask & (1 << k.to_u32())) != 0 { count += 1 }
+    }
+    count
+}
+
+fn execute(m: Sim, mut w: World, i: u64, chosen: u32) {
+    let .Pending(op) = w.threads[i].at else { return }
+    match op {
+        .Load(at) => {
+            let v = w.words[at]
+            deliver(m, mut w, i, "$v")
+        },
+        .Store { w: at, v } => {
+            w.words[at] = v
+            deliver(m, mut w, i, "ok")
+        },
+        .Cas { w: at, old, new } => {
+            let seen = w.words[at]
+            if seen == old {
+                w.words[at] = new
+                if at == 0 { w.threads[i].releasing = false }
+            }
+            deliver(m, mut w, i, "$seen")
+        },
+        .Add { w: at, d } => {
+            let seen = w.words[at]
+            w.words[at] = seen.wrapping_add(d)
+            deliver(m, mut w, i, "$seen")
+        },
+        .Wait { w: at, v } => {
+            if w.threads[i].alone { blame(mut w, .R6) }
+            if w.words[at] == v { w.threads[i].at = .Asleep(at) } else { deliver(m, mut w, i, "stale") }
+        },
+        .Wake { .. } => {
+            if w.threads[i].alone { blame(mut w, .R6) }
+            for k in 0..m.n {
+                if (chosen & (1 << k.to_u32())) != 0 { deliver(m, mut w, k, "woke") }
+            }
+            let count = ones(chosen)
+            deliver(m, mut w, i, "$count")
+        },
+    }
+}
+
+fn run_choices(m: Sim, w: World, i: u64, mut out: Vec<Act>) {
+    let .Pending(op) = w.threads[i].at else { return }
+    let .Wake { w: at, n } = op else {
+        out.push(.Run(i))
+        return
+    }
+    let asleep = sleepers(m, w, at)
+    let size = std.num.min(n, ones(asleep))
+    let limit: u32 = 64
+    for chosen in 0..limit {
+        if (chosen & asleep) == chosen && ones(chosen) == size { out.push(.Wake { t: i, chosen }) }
+    }
+}
+
+fn next(m: Sim, w: World, act: Act) -> World {
+    let n = w
+    match act {
+        .Ask { t, call } => ask(m, mut n, t, call),
+        .Run(t) => execute(m, mut n, t, 0),
+        .Wake { t, chosen } => execute(m, mut n, t, chosen),
+        .Spurious(t) => deliver(m, mut n, t, "woke"),
+        .Cancel(t) => {
+            n.threads[t].cancelled = true
+            forget(mut n, t)
+            deliver(m, mut n, t, "cancel")
+        },
+    }
+    n
+}
+
+fn spare(m: Sim, t: Thread) -> bool {
+    match m.quota { .Some(limit) => t.asked < limit, .None => true }
+}
+
+fn may(m: Sim, i: u64, mode: lock.Mode) -> bool {
+    match m.writers {
+        .Some(mask) => ((mask & (1 << i.to_u32())) != 0) == (mode == .Write),
+        .None => true,
+    }
+}
+
+fn enabled(m: Sim, w: World, mut out: Vec<Act>) {
+    if w.broken.is_some() { return }
+    for i in 0..m.n {
+        let t = w.threads[i]
+        match t.at {
+            .Idle => {
+                if t.holds.is_some() {
+                    out.push(.Ask { t: i, call: .Unlock })
+                } else if spare(m, t) {
+                    if may(m, i, .Read) { out.push(.Ask { t: i, call: .LockRead }) }
+                    if may(m, i, .Write) { out.push(.Ask { t: i, call: .LockWrite }) }
+                }
+            },
+            .Pending(_) => run_choices(m, w, i, mut out),
+            .Asleep(_) => {
+                out.push(.Spurious(i))
+                out.push(.Cancel(i))
+            },
+        }
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Solo { Finished, Slept, Spun }
+
+fn alone_from(m: Sim, start: World, i: u64) -> Solo {
+    let w = start
+    for _ in 0..61 {
+        match w.threads[i].at {
+            .Idle => { return .Finished },
+            .Asleep(_) => { return .Slept },
+            .Pending(op) => {
+                let chosen: u32 = 0
+                if op is .Wake { w: at, n: count } {
+                    let asleep = sleepers(m, w, at)
+                    let taken: u64 = 0
+                    for k in 0..m.n {
+                        let bit: u32 = 1 << k.to_u32()
+                        if (asleep & bit) != 0 && taken < count {
+                            chosen = chosen | bit
+                            taken += 1
+                        }
+                    }
+                }
+                execute(m, mut w, i, chosen)
+            },
+        }
+    }
+    .Spun
+}
+
+fn writers_absent(m: Sim, w: World) -> bool {
+    for k in 0..m.n {
+        let t = w.threads[k]
+        if t.holds == .Some(.Write) || t.releasing { return false }
+        if t.at != .Idle && t.call == .LockWrite { return false }
+    }
+    true
+}
+
+fn excluded(m: Sim, w: World) -> bool {
+    let holders: u64 = 0
+    let writers: u64 = 0
+    for k in 0..m.n {
+        if w.threads[k].holds is .Some(mode) {
+            holders += 1
+            if mode == .Write { writers += 1 }
+        }
+    }
+    writers == 0 || holders == 1
+}
+
+fn wanted(m: Sim, w: World) -> bool {
+    let someone_sleeps = false
+    for k in 0..m.n {
+        let t = w.threads[k]
+        match t.at {
+            .Pending(_) => { return true },
+            .Idle => {},
+            .Asleep(_) => { someone_sleeps = true },
+        }
+    }
+    if !someone_sleeps { return true }
+    for k in 0..m.n {
+        let t = w.threads[k]
+        if !(t.at is .Asleep(_)) { continue }
+        let mine = mode_of(t.call) ?? .Write
+        for j in 0..m.n {
+            if w.threads[j].holds is .Some(theirs) {
+                if conflicts(mine, theirs) { return true }
+            }
+        }
+    }
+    false
+}
+
+fn judge(m: Sim, w: World, mut found: Vec<Rule>) {
+    if w.broken is .Some(rule) {
+        found.push(rule)
+        return
+    }
+    if !excluded(m, w) { found.push(.R1) }
+    if !wanted(m, w) { found.push(.R2) }
+    for i in 0..m.n {
+        if w.threads[i].at is .Pending(_) {
+            if alone_from(m, w, i) == .Spun { found.push(.R5) }
+        }
+    }
+    if writers_absent(m, w) {
+        for i in 0..m.n {
+            let t = w.threads[i]
+            if t.at is .Pending(_) && t.call == .LockRead {
+                if alone_from(m, w, i) != .Finished { found.push(.R4) }
+            }
+            if t.at == .Idle && t.holds.is_none() {
+                let fresh = w
+                ask(m, mut fresh, i, .LockRead)
+                if alone_from(m, fresh, i) != .Finished { found.push(.R4) }
+            }
+        }
+    }
+}
+
+fn name_of(rule: Rule) -> str {
+    match rule {
+        .R1 => "R1",
+        .R2 => "R2",
+        .R3 => "R3",
+        .R4 => "R4",
+        .R5 => "R5",
+        .R6 => "R6",
+        .Protocol => "protocol",
+    }
+}
+
+fn blank() -> Thread {
+    Thread {
+        code: solution.new(),
+        at: .Idle,
+        call: .LockRead,
+        holds: .None,
+        cancelled: false,
+        releasing: false,
+        alone: false,
+        ahead: 0,
+        planted: 0,
+        asked: 0,
+    }
+}
+
+fn start(m: Sim) -> World {
+    let w = World {
+        words: [0, 0, 0, 0, 0, 0, 0, 0],
+        threads: [blank(), blank(), blank(), blank(), blank(), blank()],
+        broken: .None,
+    }
+    for i in 0..m.n {
+        let number = i + 1
+        let reply = solution.answer(mut w.threads[i].code, "thread $number")
+        if reply != "done" { blame(mut w, .Protocol) }
+    }
+    w
+}
+
+impl verify.Named<Act> for Sim {
+    fn action_name(_m: Self, act: Act) -> str {
+        match act {
+            .Ask { t, call } => {
+                let text = text_of(call)
+                "t$t receives $text"
+            },
+            .Run(t) => "t$t runs its operation",
+            .Wake { t, chosen } => "t$t wakes mask $chosen",
+            .Spurious(t) => "t$t wakes for no reason",
+            .Cancel(t) => "t$t gets cancel",
+        }
+    }
+}
+
+impl verify.Model<World, Act> for Sim {
+    fn init(m: Self, mut out: Vec<World>) { out.push(start(m)) }
+    fn actions(m: Self, w: World, mut out: Vec<Act>) { enabled(m, w, mut out) }
+    fn step(m: Self, w: World, act: Act) -> Option<World> { .Some(next(m, w, act)) }
+    fn check(m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        let found: Vec<Rule> = []
+        judge(m, w, mut found)
+        for rule in found {
+            if m.only is .Some(wanted_rule) {
+                if rule != wanted_rule { continue }
+            }
+            broken.push(verify.FailureId.invariant(name_of(rule), verify.FailureKind.Custom("rule broken")))
+        }
+    }
+}
+
+fn explore(m: Sim) -> verify.Proof<Act> {
+    verify.spec<Sim, World, Act>(m).try_explore(.{ name: "lock", deadlock: false, max_states: .Some(20000000) }).verdict
+}
+
+fn tell(m: Sim, proof: verify.Proof<Act>) -> str {
+    match proof {
+        .Proved { stats: .Graph { states, edges, depth, .. } } => "PROVED $states states, $edges edges, depth $depth",
+        .Bounded { states, depth, .. } => "NOT A PROOF, stopped after $states states at depth $depth",
+        .Violated { id, witness: .Trace { steps, .. }, .. } => {
+            let out = "VIOLATED ${id.text()}"
+            for i in 0..steps.len() { out.push("\n    ${i + 1}. ${verify.Named.action_name(m, steps[i])}") }
+            out
+        },
+        _ => "NO VERDICT",
+    }
+}
+
+fn prove(n: u64, quota: Option<u64>, writers: Option<u32>) needs { std.test.Asserts } {
+    let m = Sim { n, mutant: .Faithful, only: .None, quota, writers }
+    let proof = explore(m)
+    let _ = dbg(tell(m, proof))
+    proof.assert_proved()
+}
+
+fn caught(mutant: Mutant, rule: Rule) -> verify.BreakVerdict {
+    let proof = explore(Sim { n: 3, mutant, only: .Some(rule), quota: .None, writers: .None })
+    verify.breaks("planted", proof, op: .Some(name_of(rule)))
+}
+
+test "every state of 2 threads keeps every rule" { prove(2, .None, .None) }
+
+test "every state of 3 threads keeps every rule" { prove(3, .None, .None) }
+
+test "4 readers, one request each" { prove(4, .Some(1), .Some(0)) }
+
+test "1 writer and 3 readers, one request each" { prove(4, .Some(1), .Some(1)) }
+
+test "2 writers and 2 readers, one request each" { prove(4, .Some(1), .Some(3)) }
+
+test "3 writers and 1 reader, one request each" { prove(4, .Some(1), .Some(7)) }
+
+test "4 writers, one request each" { prove(4, .Some(1), .Some(15)) }
+
+test "5 readers, one request each" { prove(5, .Some(1), .Some(0)) }
+
+test "R1 check catches a writer that enters while the lock is held" {
+    verify.assert_all_break([caught(.WriterBarges, .R1)])
+}
+
+test "R2 check catches a dropped wake" {
+    verify.assert_all_break([caught(.DropsWake, .R2)])
+}
+
+test "R3 check catches a reader that overtakes the queue" {
+    verify.assert_all_break([caught(.ReaderOvertakes, .R3)])
+}
+
+test "R4 check catches readers that exclude each other" {
+    verify.assert_all_break([caught(.ReadersExclude, .R4)])
+}
+
+test "R5 check catches spinning instead of sleeping" {
+    verify.assert_all_break([caught(.Spins, .R5)])
+}
+
+test "R6 check catches a wake on an uncontended unlock" {
+    verify.assert_all_break([caught(.NoisyUnlock, .R6)])
+}
+
+test "protocol check catches a wait after cancel" {
+    verify.assert_all_break([caught(.WaitsAfterCancel, .Protocol)])
+}
+
+fn random_run(mut t: std.Tape, n: u64) -> bool {
+    let m = Sim { n, mutant: .Faithful, only: .None, quota: .None, writers: .None }
+    let w = start(m)
+    let acts: Vec<Act> = []
+    for _ in 0..300 {
+        acts.clear()
+        enabled(m, w, mut acts)
+        if acts.len() == 0 { return false }
+        w = next(m, w, acts[t.pick(acts.len())])
+        let found: Vec<Rule> = []
+        judge(m, w, mut found)
+        if found.len() != 0 { return false }
+    }
+    true
+}
+
+test "random schedules of 6 threads keep every rule" {
+    verify.property(seed: 7, trials: 1000) { mut t => random_run(mut t, 6) }
+}

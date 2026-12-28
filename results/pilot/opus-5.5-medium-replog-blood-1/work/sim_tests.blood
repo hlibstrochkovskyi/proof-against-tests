@@ -1,0 +1,225 @@
+namespace solution
+
+priv fn kind_of(a: Act) -> u64 {
+    match a {
+        .Timeout { .. } => 0,
+        .Beat { .. } => 1,
+        .Deliver { .. } => 2,
+        .Propose { .. } => 3,
+        .Crash(_) => 4,
+    }
+}
+
+priv fn cut_of(a: Act) -> Cut {
+    match a {
+        .Timeout { cut, .. } => cut,
+        .Beat { cut, .. } => cut,
+        .Deliver { cut, .. } => cut,
+        .Propose { cut, .. } => cut,
+        .Crash(_) => .Never,
+    }
+}
+
+pub fn chaos(b: Bounds, mut t: std.Tape, steps: u64) -> World {
+    let w = world_new(b)
+    let weights: Vec<u64> = []
+    for _ in 0..5 { weights.push(t.pick(4)) }
+    let cut_rate = t.pick(4)
+    let acts: Vec<Act> = []
+    let pool: Vec<Act> = []
+    for _ in 0..steps {
+        acts.clear()
+        world_actions(b, w, mut acts)
+        let cutting = cut_rate > 0 && t.pick(8) < cut_rate
+        pool.clear()
+        let total: u64 = 0
+        for k in 0..5 { total += weights[k] }
+        if total == 0 { break }
+        let roll = t.pick(total)
+        let kind: u64 = loop (k: u64 = 0, acc: u64 = 0) {
+            if k == 4 || roll < acc + weights[k] { break k }
+            continue(k + 1, acc + weights[k])
+        }
+        for a in acts {
+            if kind_of(a) == kind && (cut_of(a) is .Never) != cutting { pool.push(a) }
+        }
+        if pool.is_empty() {
+            for a in acts { if cut_of(a) is .Never { pool.push(a) } }
+        }
+        if pool.is_empty() { break }
+        let a = pool[t.pick(pool.len())]
+        if world_step(b, w, a) is .Some(next) { w = next }
+        if w.broken != 0 { break }
+    }
+    w
+}
+
+priv fn chaos_bounds(n: u64, mutant: Mutant) -> Bounds {
+    Bounds { n, values: 6, copies: 2, max_term: 12, timers: 31, crashes: 6, mutant }
+}
+
+priv fn chaos_keeps(mut t: std.Tape, mutant: Mutant, rules: Vec<Rule>) -> bool {
+    let n: u64 = if t.bool() { 3 } else { 5 }
+    let steps = 60 + t.pick(200)
+    let w = chaos(chaos_bounds(n, mutant), mut t, steps)
+    for r in broken_rules(w) { if rules.contains(r) { return false } }
+    true
+}
+
+@timeout(ms: 480000)
+test "random: every rule holds under random schedules, crashes and duplicates" {
+    verify.property(.{ name: "chaos", seed: 11, trials: 1500 }) { mut t => chaos_keeps(mut t, .Clean, [.Agreement, .Honest, .OneAnswer, .Format]) }
+}
+
+@timeout(ms: 480000)
+test "random: the chaos check catches planted bugs" {
+    verify.assert_all_break([
+        verify.breaks("answer twice", verify.check(.{ name: "chaos_r4", seed: 12, trials: 300 }) { mut t => chaos_keeps(mut t, .AnswerTwice, [.OneAnswer]) }, .{}),
+        verify.breaks("never persist", verify.check(.{ name: "chaos_r1", seed: 13, trials: 3000 }) { mut t => chaos_keeps(mut t, .NoPersist, [.Agreement]) }, .{}),
+        verify.breaks("accept after persist", verify.check(.{ name: "chaos_r2", seed: 14, trials: 3000 }) { mut t => chaos_keeps(mut t, .AcceptLast, [.Honest]) }, .{}),
+    ])
+}
+
+@derive(Copy, Eq, Show)
+pub enum RoundKind { Snapshot, Drain }
+
+pub fn progress(mut t: std.Tape, mutant: Mutant) -> bool { rounds_to_progress(mut t, mutant) <= 30 }
+
+pub fn rounds_to_progress(mut t: std.Tape, mutant: Mutant) -> u64 {
+    let n: u64 = if t.bool() { 3 } else { 5 }
+    let b = chaos_bounds(n, mutant)
+    let steps = t.pick(150)
+    let w = chaos(b, mut t, steps)
+    if w.broken != 0 { return 31 }
+    let calm = Bounds { crashes: 0, ..b }
+    let up: Vec<bool> = []
+    for _ in 0..n { up.push(true) }
+    let downs = t.pick((n - 1) / 2 + 1)
+    for _ in 0..downs { up[t.pick(n)] = false }
+    let kind: RoundKind = if t.bool() { .Snapshot } else { .Drain }
+    let aim: Aim = match t.pick(4) { 0 => .Random, 1 => .Lowest, 2 => .Candidate, _ => .Stalest }
+    let one_by_one = t.bool()
+    t.show("setup", "n=$n aim=$aim kind=$kind up=$up one_by_one=$one_by_one")
+    let flight: Vec<Packet> = []
+    for p in w.net { if t.bool() { flight.push(p.clone()) } }
+    w.net = []
+    let fresh: Vec<str> = []
+    let next_value: u64 = 0
+    for round in 0..30 {
+        let any = false
+        for i in 0..n {
+            if !up[i] || (one_by_one && i != (round % n)) { continue }
+            let v = "p$next_value"
+            next_value += 1
+            let before = w.accepted.len()
+            let _ = request(calm, mut w, i, "propose $v", v, .Never)
+            if w.accepted.len() > before {
+                fresh.push(v.clone())
+                any = true
+            }
+            take_sent(mut w, mut flight)
+        }
+        if !any {
+            let i = aimed(mut t, w, up, aim)
+            let _ = request(calm, mut w, i, "timeout", "", .Never)
+            take_sent(mut w, mut flight)
+        }
+        deliver_round(calm, mut w, mut t, up, mut flight, kind)
+        for i in 0..n {
+            if !up[i] { continue }
+            let _ = request(calm, mut w, i, "beat", "", .Never)
+            take_sent(mut w, mut flight)
+        }
+        if w.broken != 0 { return 31 }
+        for v in fresh {
+            if committed_by_all(w, up, v) { return round + 1 }
+        }
+    }
+    31
+}
+
+priv fn take_sent(mut w: World, mut flight: Vec<Packet>) {
+    for p in w.net { flight.push(p.clone()) }
+    w.net = []
+}
+
+@derive(Copy, Eq, Show)
+pub enum Aim { Random, Lowest, Candidate, Stalest }
+
+priv fn aimed(mut t: std.Tape, w: World, up: Vec<bool>, aim: Aim) -> u64 {
+    let ids: Vec<u64> = []
+    for i in 0..up.len() { if up[i] { ids.push(i) } }
+    let pick = ids[t.pick(ids.len())]
+    match aim {
+        .Random => pick,
+        .Lowest => ids[0],
+        .Candidate => {
+            for i in ids {
+                let m = unpack_machine(w.slots[i].machine)
+                if m.node is .Some(node) && node.role is .Candidate(_) { return i }
+            }
+            pick
+        },
+        .Stalest => {
+            let best = pick
+            let key = std.u64.MAX
+            for i in ids {
+                let m = unpack_machine(w.slots[i].machine)
+                if m.node is .Some(node) {
+                    let len = node.log.len()
+                    let last = if len == 0 { 0 } else { node.log[len - 1].term }
+                    let k = last * 1000000 + len
+                    if k < key {
+                        key = k
+                        best = i
+                    }
+                }
+            }
+            best
+        },
+    }
+}
+
+priv fn deliver_round(b: Bounds, mut w: World, mut t: std.Tape, up: Vec<bool>, mut flight: Vec<Packet>, kind: RoundKind) {
+    let budget: u64 = 2000
+    loop (now: Vec<Packet> = std.mem.replace(mut flight, []), spent: u64 = 0) {
+        if now.is_empty() || spent > budget { break }
+        let order = now
+        let later: Vec<Packet> = []
+        while !order.is_empty() {
+            let k = t.pick(order.len())
+            let p = order.swap_remove(k) ?? Packet { from: 0, to: 0, payload: "" }
+            if p.to == 0 || !up[p.to - 1] { continue }
+            let _ = request(b, mut w, p.to - 1, "recv ${p.from} ${p.payload}", "", .Never)
+            for q in w.net { later.push(q.clone()) }
+            w.net = []
+        }
+        if kind is .Snapshot {
+            flight = later
+            break
+        }
+        continue(later, spent + 1)
+    }
+}
+
+priv fn committed_by_all(w: World, up: Vec<bool>, v: str) -> bool {
+    for i in 0..up.len() {
+        if !up[i] { continue }
+        let found = false
+        for k in 0..std.num.min(w.slots[i].committed, w.chain.len()) { if w.chain[k] == v { found = true } }
+        if !found { return false }
+    }
+    true
+}
+
+@timeout(ms: 480000)
+test "random: progress within 30 rounds once the world calms down" {
+    verify.property(.{ name: "progress", seed: 21, trials: 1500 }) { mut t => progress(mut t, .Clean) }
+}
+
+@timeout(ms: 480000)
+test "random: the progress check catches a node that ignores its election timer" {
+    verify.assert_all_break([
+        verify.breaks("ignore timeout", verify.check(.{ name: "progress_mute", seed: 22, trials: 300 }) { mut t => progress(mut t, .IgnoreTimeout) }, .{}),
+    ])
+}

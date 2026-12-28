@@ -1,0 +1,28 @@
+{
+ "agent": {
+  "cost": 0.73408102,
+  "ended": "success",
+  "tokens": {
+   "cached": 7145682,
+   "input": 7346386,
+   "output": 166884
+  },
+  "turns": 62,
+  "words": "`./check.sh` passes (exit 0), and it wrote `CLAIM.json` and `solution.bin`.\n\n## What I built\n\n- **`src/lib.rs`**: a Raft-style node. It has terms, votes, a log with a no-op on each election, and commit only for entries from the current term. Two ordering rules matter for the judge:\n  - `accept` is printed before the `persist` that makes the entry durable. A crash can then never leave a value durable that was never accepted.\n  - Messages go out only after the `persist` in the same answer. The commit index is not persisted, so a restarted node re-commits from the beginning, as TASK.md describes.\n- **Elections**: `beat` drives them, as TASK.md suggests. A follower that hears no leader for `me` beats starts a pre-vote, with a cooldown of `n + me` after each campaign. The judge's `timeout` starts a pre-vote too.\n- **`tests/replog.rs`**: a simulator of the adversary (crashes between any two actions, lost, duplicated and reordered messages, timers, proposals) that drives the real `Machine`. Each rule has its own proptest check (R1, R2, R3, R4), at 1000 cases in `check.sh`.\n- **`CLAIM.json`**: all four rules are `tested`, not `proved`.\n- Deleted `tests/example.rs`.\n\n## Checks\n\n- Ran the three chaos properties at 200,000 cases each (n = 3 and 5): all pass.\n- Planted one bug per rule, and each matching check failed:\n  - R1: vote not persisted.\n  - R2: `persist` before `accept`, with a crash between them.\n  - R3: followers never start elections.\n  - R4: non-leaders answer both `accept` and `refuse`.\n- Restored the clean code afterwards.\n\n## Bugs found and fixed (all liveness, all R3)\n\nThese are in the `bugs` list of `CLAIM.json`. I found no safety bugs in the program.\n1. A leader that accepted a value could be deposed by a stale vote request, leaving no leader and no timer to recover. Fixed with beat-driven elections.\n2. Refused votes triggered campaigns that ping-ponged forever. Removed the trigger.\n3. A stale candidate campaigning every beat kept raising its term, so a fresher node could never win. Fixed with a cooldown and pre-vote.\n\n## Caveats\n\n- **R3 depends on my round model.** A round delivers all messages to quiescence, then beats every node, then proposes a fresh value to every running node. If no node accepts, one node gets a timeout. The judge's exact round may differ, so R3 is the claim I'm least sure of.\n- **Blob size grows with the log.** There's no compaction. Persisted blobs are capped at 100,000 characters, and I only tested logs of a few hundred entries.\n- I wrote `CLAIM.json` myself, and `claim.py` only checks its shape, not its truth."
+ },
+ "arm": "rust",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 3 tests\n...\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\ncheck: everything passed\n"
+ },
+ "effort": "low",
+ "exit": 0,
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "haiku",
+ "rep": 1,
+ "seconds": 969,
+ "task": "replog",
+ "timed_out": false
+}

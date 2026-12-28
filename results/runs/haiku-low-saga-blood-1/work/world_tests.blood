@@ -1,0 +1,457 @@
+namespace world
+
+pub const FULL: u8 = 255
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Svc { New, Held, Refused, Undone }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Act { Start(u8), Timer(u8), Abort(u8), Recv(u64, u8), Serve(u64, u64), LoseReq(u64), LoseRep(u64), Crash }
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct World {
+    m: solution.Machine,
+    pending: bool,
+    dur: u64,
+    dlen: u64,
+    hotel: Svc,
+    flight: Svc,
+    card: Svc,
+    reqs: u64,
+    reps: u64,
+    aborts: u8,
+    card_sent: bool,
+    pinned: bool,
+    bad_pay: bool,
+    fin_booked: bool,
+    fin_failed: bool,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Station { flaw: solution.Flaw }
+
+pub fn pack(s: str) -> u64 {
+    let acc: u64 = 0
+    for i in 0..s.len() { acc = acc * 256 + s.byte(i).to_u64() }
+    acc
+}
+
+pub fn unpack(v: u64, n: u64) -> str {
+    let b = std.bytes.Bytes.new()
+    for i in 0..n {
+        let shift = 8 * (n - 1 - i)
+        b.push_byte(((v >> shift) & 255).to_u8())
+    }
+    b.to_str() ?? "?"
+}
+
+fn svc_name(i: u64) -> str {
+    if i == 0 { "hotel" } else if i == 1 { "flight" } else { "card" }
+}
+
+fn op_name(i: u64) -> str {
+    if i == 0 { "take" } else { "undo" }
+}
+
+fn res_name(i: u64) -> str {
+    if i == 0 { "held" } else if i == 1 { "refused" } else if i == 2 { "undone" } else { "unknown" }
+}
+
+fn svc_index(name: str) -> u64 {
+    if name == "hotel" { 0 } else if name == "flight" { 1 } else { 2 }
+}
+
+fn svc_get(w: World, i: u64) -> Svc {
+    if i == 0 { w.hotel } else if i == 1 { w.flight } else { w.card }
+}
+
+fn svc_put(mut w: World, i: u64, s: Svc) -> World {
+    if i == 0 { w.hotel = s } else if i == 1 { w.flight = s } else { w.card = s }
+    w
+}
+
+fn all_held(w: World) -> bool {
+    (w.hotel == Svc.Held) && (w.flight == Svc.Held) && (w.card == Svc.Held)
+}
+
+fn any_held(w: World) -> bool {
+    (w.hotel == Svc.Held) || (w.flight == Svc.Held) || (w.card == Svc.Held)
+}
+
+pub fn fresh() -> World {
+    World {
+        m: solution.new(),
+        pending: true,
+        dur: pack("-"),
+        dlen: 1,
+        hotel: Svc.New,
+        flight: Svc.New,
+        card: Svc.New,
+        reqs: 0,
+        reps: 0,
+        aborts: 2,
+        card_sent: false,
+        pinned: false,
+        bad_pay: false,
+        fin_booked: false,
+        fin_failed: false,
+    }
+}
+
+fn bit(i: u64) -> u64 {
+    let v: u64 = 1
+    for _ in 0..i { v = v * 2 }
+    v
+}
+
+fn has(set: u64, i: u64) -> bool {
+    (set / bit(i)) % 2 == 1
+}
+
+fn with_bit(set: u64, i: u64) -> u64 {
+    if has(set, i) { set } else { set + bit(i) }
+}
+
+fn without_bit(set: u64, i: u64) -> u64 {
+    if has(set, i) { set - bit(i) } else { set }
+}
+
+fn apply_text(w0: World, text: str, cut: u8) -> World {
+    let parts = text.split(";")
+    let w = w0
+    let limit: u64 = if cut == FULL { parts.len() } else { cut.to_u64() }
+    for i in 0..parts.len() {
+        if i >= limit { break }
+        let p = parts[i].split(" ")
+        if p[0] == "persist" {
+            w.dur = pack(p[1])
+            w.dlen = p[1].len()
+        } else if p[0] == "send" {
+            let svc = svc_index(p[1])
+            let op: u64 = if p[2] == "take" { 0 } else { 1 }
+            w.reqs = with_bit(w.reqs, svc * 2 + op)
+            if svc == 2 && op == 0 {
+                if !((w.hotel == Svc.Held) && (w.flight == Svc.Held)) { w.bad_pay = true }
+                w.card_sent = true
+            }
+        } else if p[0] == "finish" {
+            if p[1] == "booked" { w.fin_booked = true } else { w.fin_failed = true }
+        }
+    }
+    w
+}
+
+fn request(flaw: solution.Flaw, w0: World, line: str, cut: u8, customer_abort: bool) -> World {
+    let mm = w0.m
+    let text = solution.answer_with(mut mm, line, flaw)
+    let w = apply_text(w0, text, cut)
+    if cut == FULL {
+        w.m = mm
+        w.pending = false
+        if customer_abort && !w.card_sent { w.pinned = true }
+    } else {
+        w.m = solution.new()
+        w.pending = true
+    }
+    w
+}
+
+fn line_count(flaw: solution.Flaw, w: World, line: str) -> u8 {
+    let mm = w.m
+    let text = solution.answer_with(mut mm, line, flaw)
+    let n: u64 = text.split(";").len()
+    n.to_u8()
+}
+
+fn start_line(w: World) -> str {
+    "start ${unpack(w.dur, w.dlen)}"
+}
+
+fn serve(w0: World, bitno: u64, outcome: u64) -> Option<World> {
+    let svc = bitno / 2
+    let op = bitno % 2
+    let s = svc_get(w0, svc)
+    let fresh_take = (op == 0) && (s == Svc.New)
+    if outcome == 1 && !fresh_take { return .None }
+    let w = w0
+    let reply: u64 = 0
+    if op == 0 {
+        if fresh_take {
+            if outcome == 0 {
+                w = svc_put(mut w, svc, Svc.Held)
+                reply = 0
+            } else {
+                w = svc_put(mut w, svc, Svc.Refused)
+                reply = 1
+            }
+        } else if (s == Svc.Held) {
+            reply = 0
+        } else if (s == Svc.Refused) {
+            reply = 1
+        } else {
+            reply = 2
+        }
+    } else {
+        if (s == Svc.Held) {
+            w = svc_put(mut w, svc, Svc.Undone)
+            reply = 2
+        } else if (s == Svc.New) {
+            reply = 3
+        } else if (s == Svc.Refused) {
+            reply = 1
+        } else {
+            reply = 2
+        }
+    }
+    w.reps = with_bit(w.reps, svc * 8 + op * 4 + reply)
+    .Some(w)
+}
+
+fn enabled_acts(st: Station, w: World, mut out: Vec<Act>) {
+    if w.pending {
+        let n = line_count(st.flaw, w, start_line(w))
+        for c in 0..n { out.push(Act.Start(c)) }
+        out.push(Act.Start(FULL))
+        return
+    }
+    out.push(Act.Crash)
+    let tn = line_count(st.flaw, w, "timer")
+    for c in 0..tn { out.push(Act.Timer(c)) }
+    out.push(Act.Timer(FULL))
+    if w.aborts > 0 {
+        let an = line_count(st.flaw, w, "abort")
+        for c in 0..an { out.push(Act.Abort(c)) }
+        out.push(Act.Abort(FULL))
+    }
+    for r in 0..24 {
+        if has(w.reps, r) {
+            let line = "recv ${svc_name(r / 8)} ${op_name((r / 4) % 2)} ${res_name(r % 4)}"
+            let rn = line_count(st.flaw, w, line)
+            for c in 0..rn { out.push(Act.Recv(r, c)) }
+            out.push(Act.Recv(r, FULL))
+        }
+    }
+    for b in 0..6 {
+        if has(w.reqs, b) {
+            out.push(Act.Serve(b, 0))
+            if (b % 2 == 0) && (svc_get(w, b / 2) == Svc.New) { out.push(Act.Serve(b, 1)) }
+        }
+    }
+    for b in 0..6 {
+        if has(w.reqs, b) { out.push(Act.LoseReq(b)) }
+    }
+    for r in 0..24 {
+        if has(w.reps, r) { out.push(Act.LoseRep(r)) }
+    }
+}
+
+pub fn advance(st: Station, w: World, act: Act) -> Option<World> {
+    match act {
+        .Start(cut) => {
+            if !w.pending { return .None }
+            .Some(request(st.flaw, w, start_line(w), cut, false))
+        },
+        .Timer(cut) => {
+            if w.pending { return .None }
+            .Some(request(st.flaw, w, "timer", cut, false))
+        },
+        .Abort(cut) => {
+            if w.pending || w.aborts == 0 { return .None }
+            let w2 = w
+            w2.aborts = w.aborts - 1
+            .Some(request(st.flaw, w2, "abort", cut, true))
+        },
+        .Recv(r, cut) => {
+            if w.pending || !has(w.reps, r) { return .None }
+            let line = "recv ${svc_name(r / 8)} ${op_name((r / 4) % 2)} ${res_name(r % 4)}"
+            .Some(request(st.flaw, w, line, cut, false))
+        },
+        .Serve(b, outcome) => {
+            if !has(w.reqs, b) { return .None }
+            serve(w, b, outcome)
+        },
+        .LoseReq(b) => {
+            if !has(w.reqs, b) { return .None }
+            let w2 = w
+            w2.reqs = without_bit(w.reqs, b)
+            .Some(w2)
+        },
+        .LoseRep(r) => {
+            if !has(w.reps, r) { return .None }
+            let w2 = w
+            w2.reps = without_bit(w.reps, r)
+            .Some(w2)
+        },
+        .Crash => {
+            if w.pending { return .None }
+            let w2 = w
+            w2.m = solution.new()
+            w2.pending = true
+            .Some(w2)
+        },
+    }
+}
+
+pub fn check_rules(st: Station, w: World, mut broken: Vec<verify.FailureId>) {
+    if w.fin_booked && !all_held(w) {
+        broken.push(verify.FailureId.invariant("R1", verify.FailureKind.Custom("finished booked while a service is not held")))
+    }
+    if w.fin_failed && any_held(w) {
+        broken.push(verify.FailureId.invariant("R2", verify.FailureKind.Custom("finished failed while a service is held")))
+    }
+    if w.bad_pay {
+        broken.push(verify.FailureId.invariant("R3", verify.FailureKind.Custom("card taken before hotel and flight were held")))
+    }
+    if w.pinned && (w.card_sent || w.fin_booked) {
+        broken.push(verify.FailureId.invariant("R4", verify.FailureKind.Custom("abort handled, yet the booking went on to pay or book")))
+    }
+    if w.fin_booked && w.fin_failed {
+        broken.push(verify.FailureId.invariant("R6", verify.FailureKind.Custom("two different finish results")))
+    }
+}
+
+impl verify.Named<Act> for Station {
+    fn action_name(_m: Self, act: Act) -> str {
+        match act {
+            .Start(c) => "start cut $c",
+            .Timer(c) => "timer cut $c",
+            .Abort(c) => "abort cut $c",
+            .Recv(r, c) => "recv bit $r cut $c",
+            .Serve(b, o) => "serve bit $b outcome $o",
+            .LoseReq(b) => "lose request $b",
+            .LoseRep(r) => "lose reply $r",
+            .Crash => "crash",
+        }
+    }
+}
+
+impl verify.Model<World, Act> for Station {
+    fn init(_m: Self, mut out: Vec<World>) {
+        out.push(fresh())
+    }
+    fn actions(m: Self, w: World, mut out: Vec<Act>) {
+        enabled_acts(m, w, mut out)
+    }
+    fn step(m: Self, w: World, act: Act) -> Option<World> {
+        advance(m, w, act)
+    }
+    fn check(m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        check_rules(m, w, mut broken)
+    }
+}
+
+fn explore(flaw: solution.Flaw) -> verify.Proof<Act> {
+    let sp = verify.spec<Station, World, Act>(Station { flaw: flaw })
+    sp.try_explore(.{ name: "booking", deadlock: false }).verdict
+}
+
+test "booking: every reachable state keeps R1 to R6" {
+    explore(solution.Flaw.Sound).assert_proved()
+}
+
+test "booking: planted bug, paying before both are held, is caught by R3" {
+    verify.assert_all_break([verify.breaks("pay early", explore(solution.Flaw.PayEarly), op: .Some("R3"))])
+}
+
+test "booking: planted bug, abort lost by a crash, is caught by R4" {
+    verify.assert_all_break([verify.breaks("lost abort", explore(solution.Flaw.LostAbort), op: .Some("R4"))])
+}
+
+test "booking: planted bug, failing before undo settles, is caught by R2" {
+    verify.assert_all_break([verify.breaks("fail too soon", explore(solution.Flaw.FailTooSoon), op: .Some("R2"))])
+}
+
+test "booking: planted bug, two finish results, is caught by R6" {
+    verify.assert_all_break([verify.breaks("two results", explore(solution.Flaw.DoubleFinish), op: .None)])
+}
+
+test "booking: planted bug, booking without the card, is caught by R1" {
+    verify.assert_all_break([verify.breaks("book too soon", explore(solution.Flaw.BookTooSoon), op: .Some("R1"))])
+}
+
+fn benign(a: Act) -> bool {
+    match a {
+        .Abort(_) => false,
+        .Serve(_, o) => o == 0,
+        _ => true,
+    }
+}
+
+fn quiet_round(st: Station, w0: World, outcome: u64) -> World {
+    let w = w0
+    if w.pending { w = advance(st, w, Act.Start(FULL)) ?? w }
+    for r in 0..24 {
+        if has(w.reps, r) { w = advance(st, w, Act.Recv(r, FULL)) ?? w }
+    }
+    for b in 0..6 {
+        if has(w.reqs, b) { w = advance(st, w, Act.Serve(b, outcome)) ?? (advance(st, w, Act.Serve(b, 0)) ?? w) }
+    }
+    advance(st, w, Act.Timer(FULL)) ?? w
+}
+
+test "booking: random faults then quiet rounds finish within 40 timers" {
+    verify.property(seed: 7, trials: 1000) { mut t =>
+        let st = Station { flaw: solution.Flaw.Sound }
+        let w = fresh()
+        for _ in 0..t.pick(40) {
+            let acts: Vec<Act> = []
+            enabled_acts(st, w, mut acts)
+            let k = t.pick(acts.len())
+            w = advance(st, w, acts[k]) ?? w
+        }
+        let outcome: u64 = t.pick(2)
+        let rounds: u64 = 0
+        while !(w.fin_booked || w.fin_failed) && rounds < 40 {
+            w = quiet_round(st, w, outcome)
+            rounds += 1
+        }
+        w.fin_booked || w.fin_failed
+    }
+}
+
+test "booking: no refusal and no abort means booked" {
+    verify.property(seed: 9, trials: 1000) { mut t =>
+        let st = Station { flaw: solution.Flaw.Sound }
+        let w = fresh()
+        for _ in 0..t.pick(40) {
+            let acts: Vec<Act> = []
+            enabled_acts(st, w, mut acts)
+            let ok: Vec<Act> = []
+            for a in acts { if benign(a) { ok.push(a) } }
+            let k = t.pick(ok.len())
+            w = advance(st, w, ok[k]) ?? w
+        }
+        let rounds: u64 = 0
+        while !(w.fin_booked || w.fin_failed) && rounds < 40 {
+            w = quiet_round(st, w, 0)
+            rounds += 1
+        }
+        w.fin_booked && !w.fin_failed
+    }
+}
+
+test "booking: a handled abort ends failed, never booked, in random runs" {
+    verify.property(seed: 13, trials: 1000) { mut t =>
+        let st = Station { flaw: solution.Flaw.Sound }
+        let w = fresh()
+        for _ in 0..t.pick(40) {
+            let acts: Vec<Act> = []
+            enabled_acts(st, w, mut acts)
+            let k = t.pick(acts.len())
+            w = advance(st, w, acts[k]) ?? w
+        }
+        let outcome: u64 = t.pick(2)
+        let rounds: u64 = 0
+        while !(w.fin_booked || w.fin_failed) && rounds < 40 {
+            w = quiet_round(st, w, outcome)
+            rounds += 1
+        }
+        !w.pinned || (w.fin_failed && !w.fin_booked)
+    }
+}
+
+test "booking: report how much the proof covers" {
+    let sp = verify.spec<Station, World, Act>(Station { flaw: solution.Flaw.Sound })
+    let proof = sp.try_explore(.{ name: "booking", deadlock: false }).verdict
+    proof.assert_proved()
+}

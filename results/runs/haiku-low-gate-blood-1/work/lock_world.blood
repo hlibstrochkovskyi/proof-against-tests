@@ -1,0 +1,422 @@
+namespace lock_world
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Op { Load(u64), Cas(u64, u64, u64), Add(u64, u64), Store(u64, u64), Wait(u64, u64), Wake(u64, u64), Done, GaveUp, Bad }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Phase { Between, Running, Asleep, Holding }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Req { Idle, Read, Write, Unlock }
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Th {
+    m: solution.Machine,
+    phase: Phase,
+    req: Req,
+    op: Op,
+    left: u64,
+    before: u64,
+    cancelled: bool,
+    contended: bool,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct World {
+    w0: u64,
+    w1: u64,
+    w2: u64,
+    w3: u64,
+    w4: u64,
+    w5: u64,
+    w6: u64,
+    w7: u64,
+    t0: Th,
+    t1: Th,
+    t2: Th,
+    t3: Th,
+    t4: Th,
+    t5: Th,
+    bad: u64,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Act { Begin(u64, u64), Unlock(u64), Run(u64), Woken(u64), Cancel(u64) }
+
+@derive(Copy)
+pub struct Lock { n: u64, rounds: u64, mutant: u64 }
+
+priv fn num(s: str) -> u64 {
+    std.num.parse_u64(s) ?? 0
+}
+
+priv fn parse_op(line: str) -> Op {
+    let p = line.split(" ")
+    if p[0] == "load" { return .Load(num(p[1])) }
+    if p[0] == "cas" { return .Cas(num(p[1]), num(p[2]), num(p[3])) }
+    if p[0] == "add" { return .Add(num(p[1]), num(p[2])) }
+    if p[0] == "store" { return .Store(num(p[1]), num(p[2])) }
+    if p[0] == "wait" { return .Wait(num(p[1]), num(p[2])) }
+    if p[0] == "wake" { return .Wake(num(p[1]), num(p[2])) }
+    if p[0] == "done" { return .Done }
+    if p[0] == "gave_up" { return .GaveUp }
+    .Bad
+}
+
+priv fn get_th(w: World, i: u64) -> Th {
+    if i == 0 { w.t0 } else if i == 1 { w.t1 } else if i == 2 { w.t2 } else if i == 3 { w.t3 } else if i == 4 { w.t4 } else { w.t5 }
+}
+
+priv fn put_th(w: World, i: u64, t: Th) -> World {
+    let n = w
+    if i == 0 { n.t0 = t } else if i == 1 { n.t1 = t } else if i == 2 { n.t2 = t } else if i == 3 { n.t3 = t } else if i == 4 { n.t4 = t } else { n.t5 = t }
+    n
+}
+
+priv fn get_word(w: World, a: u64) -> u64 {
+    if a == 0 { w.w0 } else if a == 1 { w.w1 } else if a == 2 { w.w2 } else if a == 3 { w.w3 } else if a == 4 { w.w4 } else if a == 5 { w.w5 } else if a == 6 { w.w6 } else { w.w7 }
+}
+
+priv fn put_word(w: World, a: u64, v: u64) -> World {
+    let n = w
+    if a == 0 { n.w0 = v } else if a == 1 { n.w1 = v } else if a == 2 { n.w2 = v } else if a == 3 { n.w3 = v } else if a == 4 { n.w4 = v } else if a == 5 { n.w5 = v } else if a == 6 { n.w6 = v } else { n.w7 = v }
+    n
+}
+
+priv fn flag(w: World, bit: u64) -> World {
+    let n = w
+    n.bad = n.bad | bit
+    n
+}
+
+priv fn bit_at(i: u64) -> u64 {
+    let one: u64 = 1
+    one << i
+}
+
+priv fn clear_bit(x: u64, i: u64) -> u64 {
+    let b = bit_at(i)
+    if (x & b) != 0 { x - b } else { x }
+}
+
+priv fn conflicts(a: Req, b: Req) -> bool {
+    a == .Write || b == .Write
+}
+
+priv fn others_free(m: Lock, w: World, i: u64) -> bool {
+    let free = true
+    for j in 0..m.n {
+        if j != i && get_th(w, j).phase != .Between { free = false }
+    }
+    free
+}
+
+priv fn r6_broken(m: Lock, w: World, i: u64) -> bool {
+    !get_th(w, i).contended && others_free(m, w, i)
+}
+
+priv fn mark(m: Lock, w: World) -> World {
+    let n = w
+    for j in 0..m.n {
+        let tj = get_th(n, j)
+        if tj.phase != .Between {
+            let busy = false
+            for k in 0..m.n {
+                if k != j && get_th(n, k).phase != .Between { busy = true }
+            }
+            if busy {
+                tj.contended = true
+                n = put_th(n, j, tj)
+            }
+        }
+    }
+    n
+}
+
+priv fn writer_queued(w: World) -> bool {
+    let q = false
+    for a in 2..8 {
+        let v = get_word(w, a)
+        if v != 0 && v % 4 == 2 { q = true }
+    }
+    q
+}
+
+priv fn writer_open(m: Lock, w: World) -> bool {
+    let open = false
+    for j in 0..m.n {
+        let tj = get_th(w, j)
+        if tj.req == .Write && tj.phase != .Between { open = true }
+    }
+    open
+}
+
+priv fn respond(w: World, i: u64, text: str) -> World {
+    let t = get_th(w, i)
+    let mm = t.m
+    let out = solution.answer(mut mm, text)
+    let nt = t
+    nt.m = mm
+    nt.op = parse_op(out)
+    put_th(w, i, nt)
+}
+
+priv fn sleep(m: Lock, w: World, i: u64) -> World {
+    let t = get_th(w, i)
+    let nt = t
+    nt.phase = .Asleep
+    let n = put_th(w, i, nt)
+    let writer_held = (get_word(w, 0) / 256) % 2 == 1
+    if t.req == .Read && !writer_held && !writer_queued(w) && !writer_open(m, w) { n = flag(n, 8) }
+    if r6_broken(m, w, i) { n = flag(n, 16) }
+    n
+}
+
+priv fn waiting_on(t: Th, a: u64) -> bool {
+    match t.op {
+        .Wait(x, _) => x == a,
+        _ => false,
+    }
+}
+
+priv fn wake(m: Lock, w: World, i: u64, a: u64, n: u64) -> World {
+    let cur = w
+    if r6_broken(m, w, i) { cur = flag(cur, 16) }
+    let count: u64 = 0
+    if m.mutant == 1 {
+        return respond(cur, i, "0")
+    }
+    for j in 0..m.n {
+        if count < n && j != i {
+            let tj = get_th(cur, j)
+            if tj.phase == .Asleep && waiting_on(tj, a) {
+                let nt = tj
+                nt.phase = .Running
+                cur = put_th(cur, j, nt)
+                cur = respond(cur, j, "woke")
+                count += 1
+            }
+        }
+    }
+    respond(cur, i, "${count}")
+}
+
+priv fn clear_before(w: World, i: u64, m: Lock) -> World {
+    let n = w
+    for j in 0..m.n {
+        if j != i {
+            let tj = get_th(n, j)
+            tj.before = clear_bit(tj.before, i)
+            n = put_th(n, j, tj)
+        }
+    }
+    n
+}
+
+priv fn finish(m: Lock, w: World, i: u64, done: bool) -> World {
+    let t = get_th(w, i)
+    let cur = w
+    if t.req == .Unlock {
+        let nt = t
+        nt.phase = .Between
+        nt.req = .Idle
+        return put_th(cur, i, nt)
+    }
+    let nt = t
+    if done {
+        if t.before != 0 { cur = flag(cur, 4) }
+        for j in 0..m.n {
+            let tj = get_th(cur, j)
+            if j != i && tj.phase == .Holding && conflicts(t.req, tj.req) { cur = flag(cur, 2) }
+        }
+        nt.phase = .Holding
+    } else {
+        if !t.cancelled { cur = flag(cur, 1) }
+        nt.phase = .Between
+        nt.req = .Idle
+    }
+    cur = put_th(cur, i, nt)
+    clear_before(cur, i, m)
+}
+
+priv fn begin(m: Lock, w: World, i: u64, kind: u64) -> World {
+    let t = get_th(w, i)
+    let req: Req = if kind == 1 { .Read } else { .Write }
+    let nt = t
+    nt.req = req
+    nt.phase = .Running
+    nt.left -= 1
+    nt.cancelled = false
+    nt.contended = false
+    nt.before = 0
+    for j in 0..m.n {
+        let tj = get_th(w, j)
+        if j != i && tj.phase == .Asleep && conflicts(req, tj.req) {
+            nt.before = nt.before | bit_at(j)
+        }
+    }
+    let line = if kind == 1 { "lock_read" } else { "lock_write" }
+    let mm = nt.m
+    let out = solution.answer(mut mm, line)
+    nt.m = mm
+    nt.op = parse_op(out)
+    put_th(w, i, nt)
+}
+
+priv fn unlock(w: World, i: u64) -> World {
+    let t = get_th(w, i)
+    let nt = t
+    nt.phase = .Running
+    nt.req = .Unlock
+    let mm = nt.m
+    let out = solution.answer(mut mm, "unlock")
+    nt.m = mm
+    nt.op = parse_op(out)
+    put_th(w, i, nt)
+}
+
+priv fn run(m: Lock, w: World, i: u64) -> World {
+    let t = get_th(w, i)
+    match t.op {
+        .Load(a) => respond(w, i, "${get_word(w, a)}"),
+        .Add(a, d) => {
+            let old = get_word(w, a)
+            let n = put_word(w, a, (old + d) % 4294967296)
+            respond(n, i, "${old}")
+        },
+        .Store(a, v) => {
+            let n = put_word(w, a, v)
+            respond(n, i, "ok")
+        },
+        .Cas(a, o, nw) => {
+            let old = get_word(w, a)
+            let lost = m.mutant == 2 && a == 0 && nw != o
+            let n = if old == o && !lost { put_word(w, a, nw) } else { w }
+            respond(n, i, "${old}")
+        },
+        .Wait(a, v) => {
+            if get_word(w, a) != v {
+                respond(w, i, "stale")
+            } else {
+                sleep(m, w, i)
+            }
+        },
+        .Wake(a, n) => wake(m, w, i, a, n),
+        .Done => finish(m, w, i, true),
+        .GaveUp => finish(m, w, i, false),
+        .Bad => flag(w, 1),
+    }
+}
+
+priv fn wake_asleep(w: World, i: u64, cancel: bool) -> World {
+    let t = get_th(w, i)
+    let nt = t
+    nt.phase = .Running
+    if cancel { nt.cancelled = true }
+    let cur = put_th(w, i, nt)
+    if cancel { respond(cur, i, "cancel") } else { respond(cur, i, "woke") }
+}
+
+priv fn init_th(rounds: u64, active: bool) -> Th {
+    Th { m: solution.new(), phase: .Between, req: .Idle, op: .Bad, left: if active { rounds } else { 0 }, before: 0, cancelled: false, contended: false }
+}
+
+priv fn init_world(m: Lock) -> World {
+    let w = World { w0: 0, w1: 0, w2: 0, w3: 0, w4: 0, w5: 0, w6: 0, w7: 0, t0: init_th(m.rounds, m.n > 0), t1: init_th(m.rounds, m.n > 1), t2: init_th(m.rounds, m.n > 2), t3: init_th(m.rounds, m.n > 3), t4: init_th(m.rounds, m.n > 4), t5: init_th(m.rounds, m.n > 5), bad: 0 }
+    for i in 0..m.n {
+        let t = get_th(w, i)
+        let mm = t.m
+        let _ = solution.answer(mut mm, "thread ${i + 1}")
+        t.m = mm
+        w = put_th(w, i, t)
+    }
+    w
+}
+
+priv fn r2_broken(m: Lock, w: World) -> bool {
+    let running = false
+    let sleeper = false
+    let covered = false
+    for i in 0..m.n {
+        let ti = get_th(w, i)
+        if ti.phase == .Running { running = true }
+        if ti.phase == .Asleep {
+            sleeper = true
+            for j in 0..m.n {
+                let tj = get_th(w, j)
+                if tj.phase == .Holding && conflicts(ti.req, tj.req) { covered = true }
+            }
+        }
+    }
+    !running && sleeper && !covered
+}
+
+impl verify.Named<Act> for Lock {
+    fn action_name(_m: Self, act: Act) -> str {
+        match act {
+            .Begin(i, k) => if k == 1 { "thread $i begins lock_read" } else { "thread $i begins lock_write" },
+            .Unlock(i) => "thread $i unlocks",
+            .Run(i) => "thread $i runs its next memory step",
+            .Woken(i) => "thread $i wakes spuriously",
+            .Cancel(i) => "thread $i is cancelled",
+        }
+    }
+}
+
+impl verify.Model<World, Act> for Lock {
+    fn init(m: Self, mut out: Vec<World>) {
+        out.push(init_world(m))
+    }
+
+    fn actions(m: Self, w: World, mut out: Vec<Act>) {
+        for i in 0..m.n {
+            let t = get_th(w, i)
+            match t.phase {
+                .Between => {
+                    if t.left > 0 {
+                        out.push(.Begin(i, 1))
+                        out.push(.Begin(i, 2))
+                    }
+                },
+                .Holding => out.push(.Unlock(i)),
+                .Running => out.push(.Run(i)),
+                .Asleep => {
+                    out.push(.Woken(i))
+                    out.push(.Cancel(i))
+                },
+            }
+        }
+    }
+
+    fn step(m: Self, w: World, act: Act) -> Option<World> {
+        let n = match act {
+            .Begin(i, k) => begin(m, w, i, k),
+            .Unlock(i) => unlock(w, i),
+            .Run(i) => run(m, w, i),
+            .Woken(i) => wake_asleep(w, i, false),
+            .Cancel(i) => wake_asleep(w, i, true),
+        }
+        .Some(mark(m, n))
+    }
+
+    fn check(m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        if (w.bad & 1) != 0 {
+            broken.push(verify.FailureId.invariant("protocol", verify.FailureKind.Custom("a thread printed an answer the protocol does not allow")))
+        }
+        if (w.bad & 2) != 0 {
+            broken.push(verify.FailureId.invariant("R1", verify.FailureKind.Custom("two threads hold the lock at once")))
+        }
+        if (w.bad & 4) != 0 {
+            broken.push(verify.FailureId.invariant("R3", verify.FailureKind.Custom("a conflicting request overtook an earlier sleeper")))
+        }
+        if (w.bad & 8) != 0 {
+            broken.push(verify.FailureId.invariant("R4", verify.FailureKind.Custom("a reader slept while no writer was inside")))
+        }
+        if (w.bad & 16) != 0 {
+            broken.push(verify.FailureId.invariant("R6", verify.FailureKind.Custom("wait or wake used while the lock was free")))
+        }
+        if r2_broken(m, w) {
+            broken.push(verify.FailureId.invariant("R2", verify.FailureKind.Custom("every thread sleeps with no conflicting holder")))
+        }
+    }
+}

@@ -1,0 +1,680 @@
+namespace solution
+
+@derive(Eq, Hash)
+pub struct Entry {
+    pub key: str,
+    pub val: str,
+}
+
+@derive(Eq, Hash)
+pub enum Mutation {
+    Put { key: str, val: str },
+    Del { key: str },
+}
+
+@derive(Eq, Hash)
+pub enum Request {
+    Open,
+    Get { key: str },
+    Change { ops: Vec<Mutation> },
+}
+
+@derive(Eq, Hash)
+pub enum DiskResp {
+    Ok,
+    None,
+    Data { bytes: Vec<u8> },
+}
+
+@derive(Copy, Eq, Hash)
+pub enum WalCleanup {
+    None,
+    Truncate { valid_end: u64 },
+    Unlink,
+}
+
+@derive(Eq, Hash)
+pub enum Phase {
+    BeforeOpen,
+    Idle,
+    OpeningReadSnap,
+    OpeningReadWal,
+    OpeningReadTmp { wal_action: WalCleanup },
+    OpeningUnlinkTmp { wal_action: WalCleanup },
+    OpeningSyncDirTmp { wal_action: WalCleanup },
+    OpeningTruncWal { valid_end: u64 },
+    OpeningSyncWal,
+    OpeningUnlinkWal,
+    OpeningSyncDirWal,
+    WalWrite { new_len: u64, needs_syncdir: bool },
+    WalSync { new_len: u64, needs_syncdir: bool },
+    WalSyncDir { new_len: u64 },
+    CkptWriteTmp { new_gen: u16, had_wal: bool },
+    CkptSyncTmp { new_gen: u16, had_wal: bool },
+    CkptRename { new_gen: u16, had_wal: bool },
+    CkptSyncDirSnap { new_gen: u16, had_wal: bool },
+    CkptUnlinkWal { new_gen: u16 },
+    CkptSyncDirWal { new_gen: u16 },
+}
+
+@derive(Copy, Eq, Hash)
+pub enum Bug {
+    None,
+    SkipWalSync,
+    PartialBatch,
+    WrongGet,
+    OpenUnsyncedWrite,
+    ExtraDiskOps,
+}
+
+@derive(Eq, Hash)
+pub struct Machine {
+    pub phase: Phase,
+    pub entries: Vec<Entry>,
+    pub snap_gen: u16,
+    pub wal_exists: bool,
+    pub wal_len: u64,
+    pub wal_seq: u16,
+    pub wal_limit: u64,
+    pub bug: Bug,
+    pub extra_reads: u64,
+}
+
+pub fn new() -> Machine {
+    new_with_config(3600, .None)
+}
+
+pub fn new_with_config(wal_limit: u64, bug: Bug) -> Machine {
+    Machine {
+        phase: .BeforeOpen,
+        entries: [],
+        snap_gen: 0,
+        wal_exists: false,
+        wal_len: 0,
+        wal_seq: 0,
+        wal_limit,
+        bug,
+        extra_reads: 0,
+    }
+}
+
+@overflow(wrap)
+fn next_gen(g: u16) -> u16 {
+    g + 1
+}
+
+@overflow(wrap)
+fn crc32(data: [u8]) -> u32 {
+    let crc: u32 = 4294967295
+    for i in 0..data.len() {
+        crc = crc ^ data[i].to_u32()
+        for _ in 0..8 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ 3988292384
+            } else {
+                crc = crc >> 1
+            }
+        }
+    }
+    crc ^ 4294967295
+}
+
+fn hex_nibble(n: u8) -> u8 {
+    if n < 10 { 48 + n } else { 87 + n }
+}
+
+fn from_hex_char(c: u8) -> Option<u8> {
+    if c >= 48 && c <= 57 { return .Some(c - 48) }
+    if c >= 97 && c <= 102 { return .Some(c - 87) }
+    if c >= 65 && c <= 70 { return .Some(c - 55) }
+    .None
+}
+
+pub fn encode_hex(data: [u8]) -> str {
+    if data.len() == 0 { return "-" }
+    let out = std.bytes.Bytes.with_capacity(data.len() * 2)
+    for i in 0..data.len() {
+        let b = data[i]
+        out.push_byte(hex_nibble(b >> 4))
+        out.push_byte(hex_nibble(b & 15))
+    }
+    out.to_str() catch { std.Malformed { .. } => "-" }
+}
+
+pub fn decode_hex(s: str) -> Vec<u8> {
+    if s == "-" || s.len() == 0 { return [] }
+    let n = s.len() / 2
+    let out = Vec.with_capacity<u8>(n)
+    for i in 0..n {
+        let hi = from_hex_char(s.byte(i * 2)) ?? 0
+        let lo = from_hex_char(s.byte(i * 2 + 1)) ?? 0
+        out.push((hi << 4) | lo)
+    }
+    out
+}
+
+fn push_u16_le(mut out: Vec<u8>, v: u16) {
+    out.push((v & 255).to_u8())
+    out.push(((v >> 8) & 255).to_u8())
+}
+
+fn read_u16_le(data: [u8], off: u64) -> u16 {
+    data[off].to_u16() | (data[off + 1].to_u16() << 8)
+}
+
+fn push_u32_le(mut out: Vec<u8>, v: u32) {
+    out.push((v & 255).to_u8())
+    out.push(((v >> 8) & 255).to_u8())
+    out.push(((v >> 16) & 255).to_u8())
+    out.push(((v >> 24) & 255).to_u8())
+}
+
+fn read_u32_le(data: [u8], off: u64) -> u32 {
+    data[off].to_u32()
+        | (data[off + 1].to_u32() << 8)
+        | (data[off + 2].to_u32() << 16)
+        | (data[off + 3].to_u32() << 24)
+}
+
+fn push_str_bytes(mut out: Vec<u8>, s: str) {
+    for i in 0..s.len() {
+        out.push(s.byte(i))
+    }
+}
+
+fn read_ascii_str(data: [u8], off: u64, len: u64) -> Option<str> {
+    if off + len > data.len() { return .None }
+    let b = std.bytes.Bytes.with_capacity(len)
+    for i in 0..len {
+        let c = data[off + i]
+        let ok = (c >= 97 && c <= 122) || (c >= 48 && c <= 57)
+        if !ok { return .None }
+        b.push_byte(c)
+    }
+    let s = b.to_str() catch { std.Malformed { .. } => return .None }
+    .Some(s)
+}
+
+fn str_lt(a: str, b: str) -> bool {
+    let min_len = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0..min_len {
+        let ca = a.byte(i)
+        let cb = b.byte(i)
+        if ca < cb { return true }
+        if ca > cb { return false }
+    }
+    a.len() < b.len()
+}
+
+pub fn entries_get(entries: [Entry], key: str) -> Option<str> {
+    for i in 0..entries.len() {
+        if entries[i].key == key {
+            return .Some(entries[i].val.clone())
+        }
+    }
+    .None
+}
+
+fn entries_put(mut entries: Vec<Entry>, key: str, val: str) -> bool {
+    let idx: u64 = 0
+    while idx < entries.len() {
+        if entries[idx].key == key {
+            if entries[idx].val == val { return false }
+            entries[idx] = Entry { key: key.clone(), val: val.clone() }
+            return true
+        }
+        if str_lt(key, entries[idx].key) {
+            break
+        }
+        idx += 1
+    }
+    let next = Vec.with_capacity<Entry>(entries.len() + 1)
+    for i in 0..idx {
+        next.push(entries[i].clone())
+    }
+    next.push(Entry { key: key.clone(), val: val.clone() })
+    for i in idx..entries.len() {
+        next.push(entries[i].clone())
+    }
+    entries = next
+    true
+}
+
+fn entries_del(mut entries: Vec<Entry>, key: str) -> bool {
+    let found = false
+    let next = Vec.with_capacity<Entry>(entries.len())
+    for i in 0..entries.len() {
+        if entries[i].key == key {
+            found = true
+        } else {
+            next.push(entries[i].clone())
+        }
+    }
+    if found {
+        entries = next
+    }
+    found
+}
+
+fn apply_mutations(mut entries: Vec<Entry>, ops: [Mutation]) -> bool {
+    let changed = false
+    for i in 0..ops.len() {
+        match ops[i] {
+            .Put { key, val } => {
+                if entries_put(mut entries, key, val) {
+                    changed = true
+                }
+            },
+            .Del { key } => {
+                if entries_del(mut entries, key) {
+                    changed = true
+                }
+            },
+        }
+    }
+    changed
+}
+
+fn encode_snap(gen: u16, entries: [Entry]) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(64)
+    out.push(83)
+    out.push(80)
+    push_u16_le(mut out, gen)
+    out.push(entries.len().to_u8())
+    out.push(0)
+    out.push(0)
+    out.push(0)
+    for i in 0..entries.len() {
+        let k = entries[i].key
+        let v = entries[i].val
+        let lens = ((k.len().to_u8()) << 4) | (v.len().to_u8())
+        out.push(lens)
+        push_str_bytes(mut out, k)
+        push_str_bytes(mut out, v)
+    }
+    while (out.len() % 4) != 0 {
+        out.push(0)
+    }
+    let c = crc32(out.view_of())
+    push_u32_le(mut out, c)
+    out
+}
+
+fn parse_snap(data: [u8]) -> Option<(u16, Vec<Entry>)> {
+    if data.len() < 12 { return .None }
+    if (data.len() % 4) != 0 { return .None }
+    if data[0] != 83 || data[1] != 80 { return .None }
+    if data[5] != 0 || data[6] != 0 || data[7] != 0 { return .None }
+    let body_len = data.len() - 4
+    let expected_crc = read_u32_le(data, body_len)
+    if crc32(data[0..body_len]) != expected_crc { return .None }
+    let gen = read_u16_le(data, 2)
+    let count = data[4].to_u64()
+    if count > 20 { return .None }
+    let pos: u64 = 8
+    let entries = Vec.with_capacity<Entry>(count)
+    for _ in 0..count {
+        if pos >= body_len { return .None }
+        let lens = data[pos]
+        pos += 1
+        let klen = (lens >> 4).to_u64()
+        let vlen = (lens & 15).to_u64()
+        if klen < 1 || klen > 8 || vlen < 1 || vlen > 8 { return .None }
+        let .Some(key) = read_ascii_str(data, pos, klen) else { return .None }
+        pos += klen
+        let .Some(val) = read_ascii_str(data, pos, vlen) else { return .None }
+        pos += vlen
+        let _ = entries_put(mut entries, key, val)
+    }
+    .Some((gen, entries))
+}
+
+fn encode_wal_record(gen: u16, seq: u16, ops: [Mutation]) -> Vec<u8> {
+    let payload = Vec.with_capacity<u8>(32)
+    for i in 0..ops.len() {
+        match ops[i] {
+            .Put { key, val } => {
+                let lens = ((key.len().to_u8()) << 4) | (val.len().to_u8())
+                payload.push(lens)
+                push_str_bytes(mut payload, key)
+                push_str_bytes(mut payload, val)
+            },
+            .Del { key } => {
+                let lens = (key.len().to_u8()) << 4
+                payload.push(lens)
+                push_str_bytes(mut payload, key)
+            },
+        }
+    }
+    let out = Vec.with_capacity<u8>(12 + payload.len())
+    out.push(87)
+    out.push(76)
+    push_u16_le(mut out, gen)
+    push_u16_le(mut out, seq)
+    out.push(ops.len().to_u8())
+    out.push(payload.len().to_u8())
+    for i in 0..payload.len() {
+        out.push(payload[i])
+    }
+    while (out.len() % 4) != 0 {
+        out.push(0)
+    }
+    let c = crc32(out.view_of())
+    push_u32_le(mut out, c)
+    out
+}
+
+fn parse_wal_record(data: [u8], off: u64, expected_gen: u16, expected_seq: u16, skip_crc: bool) -> Option<(u64, Vec<Mutation>)> {
+    if off + 12 > data.len() { return .None }
+    if data[off] != 87 || data[off + 1] != 76 { return .None }
+    let gen = read_u16_le(data, off + 2)
+    if gen != expected_gen { return .None }
+    let seq = read_u16_le(data, off + 4)
+    if seq != expected_seq { return .None }
+    let count = data[off + 6].to_u64()
+    if count < 1 || count > 6 { return .None }
+    let payload_len = data[off + 7].to_u64()
+    let raw_end = 8 + payload_len
+    let pad = (4 - (raw_end % 4)) % 4
+    let body_len = raw_end + pad
+    let total_len = body_len + 4
+    if off + total_len > data.len() { return .None }
+    let expected_crc = read_u32_le(data, off + body_len)
+    if !skip_crc && crc32(data[off..off + body_len]) != expected_crc { return .None }
+    let pos = off + 8
+    let payload_end = off + 8 + payload_len
+    let ops = Vec.with_capacity<Mutation>(count)
+    for _ in 0..count {
+        if pos >= payload_end { return .None }
+        let lens = data[pos]
+        pos += 1
+        let klen = (lens >> 4).to_u64()
+        let vlen = (lens & 15).to_u64()
+        if klen < 1 || klen > 8 || vlen > 8 { return .None }
+        let .Some(key) = read_ascii_str(data, pos, klen) else { return .None }
+        pos += klen
+        if vlen == 0 {
+            ops.push(.Del { key })
+        } else {
+            let .Some(val) = read_ascii_str(data, pos, vlen) else { return .None }
+            pos += vlen
+            ops.push(.Put { key, val })
+        }
+    }
+    if pos != payload_end { return .None }
+    .Some((total_len, ops))
+}
+
+fn parse_request(line: str) -> Request {
+    let parts = line.split(" ")
+    if parts.len() == 0 { return .Open }
+    let cmd = parts[0]
+    if cmd == "open" { return .Open }
+    if cmd == "get" {
+        return .Get { key: parts[1].clone() }
+    }
+    if cmd == "put" {
+        return .Change { ops: [.Put { key: parts[1].clone(), val: parts[2].clone() }] }
+    }
+    if cmd == "del" {
+        return .Change { ops: [.Del { key: parts[1].clone() }] }
+    }
+    let n = std.num.parse_u64(parts[1]) catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+    let ops = Vec.with_capacity<Mutation>(n)
+    for i in 0..n {
+        let k = parts[2 + i * 2].clone()
+        let v = parts[3 + i * 2].clone()
+        if v == "-" {
+            ops.push(.Del { key: k })
+        } else {
+            ops.push(.Put { key: k, val: v })
+        }
+    }
+    .Change { ops }
+}
+
+fn parse_disk_resp(line: str) -> DiskResp {
+    if line == "ok" { return .Ok }
+    if line == "none" { return .None }
+    if line.starts_with("data ") {
+        let hex = line[5..line.len()]
+        return .Data { bytes: decode_hex(hex) }
+    }
+    .None
+}
+
+fn finish_wal_cleanup(mut m: Machine, wal_action: WalCleanup) -> str {
+    match wal_action {
+        .None => {
+            if m.bug is .OpenUnsyncedWrite && m.wal_exists {
+                m.phase = .OpeningSyncWal
+                return "trunc wal 0"
+            }
+            m.phase = .Idle
+            "reply ready"
+        },
+        .Truncate { valid_end } => {
+            m.phase = .OpeningTruncWal { valid_end }
+            "trunc wal $valid_end"
+        },
+        .Unlink => {
+            m.phase = .OpeningUnlinkWal
+            "unlink wal"
+        },
+    }
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    match m.phase {
+        .BeforeOpen => {
+            m.entries.clear()
+            m.snap_gen = 0
+            m.wal_exists = false
+            m.wal_len = 0
+            m.wal_seq = 0
+            m.phase = .OpeningReadSnap
+            "read snap"
+        },
+        .OpeningReadSnap => {
+            if m.bug is .ExtraDiskOps && m.extra_reads < 205 {
+                m.extra_reads += 1
+                return "read snap"
+            }
+            let resp = parse_disk_resp(line)
+            if resp is .Data { bytes } {
+                if parse_snap(bytes.view_of()) is .Some((gen, entries)) {
+                    m.snap_gen = gen
+                    m.entries = entries
+                }
+            }
+            m.phase = .OpeningReadWal
+            "read wal"
+        },
+        .OpeningReadWal => {
+            let resp = parse_disk_resp(line)
+            let wal_action: WalCleanup = .None
+            let skip_crc = false
+            if resp is .Data { bytes } {
+                let off: u64 = 0
+                let seq: u16 = 0
+                while off < bytes.len() {
+                    let next_seq = next_gen(seq)
+                    let .Some((rec_len, ops)) = parse_wal_record(bytes.view_of(), off, m.snap_gen, next_seq, skip_crc) else {
+                        break
+                    }
+                    let _ = apply_mutations(mut m.entries, ops.view_of())
+                    off += rec_len
+                    seq = next_seq
+                }
+                if off == 0 {
+                    m.wal_exists = false
+                    m.wal_len = 0
+                    m.wal_seq = 0
+                    wal_action = .Unlink
+                } else if off < bytes.len() {
+                    m.wal_exists = true
+                    m.wal_len = off
+                    m.wal_seq = seq
+                    wal_action = .Truncate { valid_end: off }
+                } else {
+                    m.wal_exists = true
+                    m.wal_len = off
+                    m.wal_seq = seq
+                    wal_action = .None
+                }
+            }
+            m.phase = .OpeningReadTmp { wal_action }
+            "read tmp"
+        },
+        .OpeningReadTmp { wal_action } => {
+            let resp = parse_disk_resp(line)
+            if resp is .Data { .. } {
+                m.phase = .OpeningUnlinkTmp { wal_action }
+                "unlink tmp"
+            } else {
+                finish_wal_cleanup(mut m, wal_action)
+            }
+        },
+        .OpeningUnlinkTmp { wal_action } => {
+            m.phase = .OpeningSyncDirTmp { wal_action }
+            "syncdir"
+        },
+        .OpeningSyncDirTmp { wal_action } => {
+            finish_wal_cleanup(mut m, wal_action)
+        },
+        .OpeningTruncWal { .. } => {
+            m.phase = .OpeningSyncWal
+            "sync wal"
+        },
+        .OpeningSyncWal => {
+            m.phase = .Idle
+            "reply ready"
+        },
+        .OpeningUnlinkWal => {
+            m.phase = .OpeningSyncDirWal
+            "syncdir"
+        },
+        .OpeningSyncDirWal => {
+            m.phase = .Idle
+            "reply ready"
+        },
+        .Idle => {
+            let req = parse_request(line)
+            match req {
+                .Open => {
+                    m.entries.clear()
+                    m.snap_gen = 0
+                    m.wal_exists = false
+                    m.wal_len = 0
+                    m.wal_seq = 0
+                    m.phase = .OpeningReadSnap
+                    "read snap"
+                },
+                .Get { key } => {
+                    if m.bug is .WrongGet {
+                        return "reply none"
+                    }
+                    match entries_get(m.entries.view_of(), key) {
+                        .Some(val) => "reply val $val",
+                        .None => "reply none",
+                    }
+                },
+                .Change { ops } => {
+                    let changed = apply_mutations(mut m.entries, ops.view_of())
+                    if !changed {
+                        return "reply ok"
+                    }
+                    let next_seq = next_gen(m.wal_seq)
+                    let rec_ops: Vec<Mutation> = if m.bug is .PartialBatch && ops.len() > 1 {
+                        [ops[0].clone()]
+                    } else {
+                        ops.clone()
+                    }
+                    let rec = encode_wal_record(m.snap_gen, next_seq, rec_ops.view_of())
+                    if m.wal_len + rec.len() > m.wal_limit {
+                        let new_gen = next_gen(m.snap_gen)
+                        let snap = encode_snap(new_gen, m.entries.view_of())
+                        let hex = encode_hex(snap.view_of())
+                        let had_wal = m.wal_exists
+                        m.phase = .CkptWriteTmp { new_gen, had_wal }
+                        "write tmp 0 $hex"
+                    } else {
+                        let off = m.wal_len
+                        let new_len = off + rec.len()
+                        let needs_syncdir = !m.wal_exists
+                        let hex = encode_hex(rec.view_of())
+                        m.phase = .WalWrite { new_len, needs_syncdir }
+                        "write wal $off $hex"
+                    }
+                },
+            }
+        },
+        .WalWrite { new_len, needs_syncdir } => {
+            if m.bug is .SkipWalSync {
+                m.wal_exists = true
+                m.wal_len = new_len
+                m.wal_seq = next_gen(m.wal_seq)
+                m.phase = .Idle
+                return "reply ok"
+            }
+            m.phase = .WalSync { new_len, needs_syncdir }
+            "sync wal"
+        },
+        .WalSync { new_len, needs_syncdir } => {
+            if needs_syncdir {
+                m.phase = .WalSyncDir { new_len }
+                "syncdir"
+            } else {
+                m.wal_exists = true
+                m.wal_len = new_len
+                m.wal_seq = next_gen(m.wal_seq)
+                m.phase = .Idle
+                "reply ok"
+            }
+        },
+        .WalSyncDir { new_len } => {
+            m.wal_exists = true
+            m.wal_len = new_len
+            m.wal_seq = next_gen(m.wal_seq)
+            m.phase = .Idle
+            "reply ok"
+        },
+        .CkptWriteTmp { new_gen, had_wal } => {
+            m.phase = .CkptSyncTmp { new_gen, had_wal }
+            "sync tmp"
+        },
+        .CkptSyncTmp { new_gen, had_wal } => {
+            m.phase = .CkptRename { new_gen, had_wal }
+            "rename tmp snap"
+        },
+        .CkptRename { new_gen, had_wal } => {
+            m.phase = .CkptSyncDirSnap { new_gen, had_wal }
+            "syncdir"
+        },
+        .CkptSyncDirSnap { new_gen, had_wal } => {
+            if had_wal {
+                m.phase = .CkptUnlinkWal { new_gen }
+                "unlink wal"
+            } else {
+                m.snap_gen = new_gen
+                m.wal_exists = false
+                m.wal_len = 0
+                m.wal_seq = 0
+                m.phase = .Idle
+                "reply ok"
+            }
+        },
+        .CkptUnlinkWal { new_gen } => {
+            m.phase = .CkptSyncDirWal { new_gen }
+            "syncdir"
+        },
+        .CkptSyncDirWal { new_gen } => {
+            m.snap_gen = new_gen
+            m.wal_exists = false
+            m.wal_len = 0
+            m.wal_seq = 0
+            m.phase = .Idle
+            "reply ok"
+        },
+    }
+}

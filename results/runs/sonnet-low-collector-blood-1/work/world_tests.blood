@@ -1,0 +1,577 @@
+namespace solution
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Tamper {
+    Honest
+    LoseHeld
+    LoseSticky
+    SkipGrace
+    KeepAlloc
+    KeepDropped
+    IgnoreAlloc
+    KeepStale
+    WriteTwice
+    WrongRead
+    AppWaits
+    WaitForever
+    PauseIgnored
+}
+
+@derive(Copy)
+pub struct Setup {
+    apps: u32
+    objects: u32
+    fields: u32
+    quota: u32
+    collects: u32
+    tags: u32
+    tamper: Tamper
+    heaps: u32
+    fair: bool
+    text: bool
+    first: u32
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Thread {
+    m: Machine
+    op: Option<Op>
+    req: Option<Request>
+    holds: u32
+    seen: u32
+    tainted: u32
+    history: u32
+    puts: u32
+    steps: u32
+    left: u32
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct World {
+    cells: [u32; 34]
+    words: [u32; 32]
+    unused: u32
+    threads: [Thread; 5]
+    older: u32
+    newer: u32
+    dry: u32
+    turn: u32
+    broken: u32
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Act {
+    Begin(u32, Request)
+    Step(u32, u32)
+    Idle(u32)
+}
+
+const GC: u32 = 4
+
+fn bit(id: u32) -> u32 {
+    if id == 0u32 { 0u32 } else { obj_bit(Obj { id }) }
+}
+
+fn in_set(set: u32, id: u32) -> bool { set & bit(id) != 0u32 }
+
+fn cut(set: u32, other: u32) -> u32 { set & (set ^ other) }
+
+fn count(set: u32) -> u32 {
+    let n: u32 = 0
+    for id in 1u32..17u32 {
+        if in_set(set, id) { n += 1u32 }
+    }
+    n
+}
+
+fn cell(o: Obj, f: Field) -> u32 { (o.id - 1u32) * 2u32 + field_number(f) }
+
+fn reach(w: World, from: u32) -> u32 {
+    let got = from
+    let todo = from
+    while todo != 0u32 {
+        for id in 1u32..17u32 {
+            if !in_set(todo, id) { continue }
+            todo = cut(todo, bit(id))
+            for f in 0u32..2u32 {
+                let child = bit(w.cells[(id - 1u32) * 2u32 + f])
+                if child & got == 0u32 {
+                    got = got | child
+                    todo = todo | child
+                }
+            }
+        }
+    }
+    got
+}
+
+fn all_holds(s: Setup, w: World) -> u32 {
+    let held: u32 = 1
+    for i in 0u32..s.apps { held = held | w.threads[i].holds }
+    held
+}
+
+fn garbage(s: Setup, w: World) -> u32 {
+    let roots = all_holds(s, w)
+    for i in 0u32..s.apps { roots = roots | w.threads[i].seen }
+    let live = reach(w, roots)
+    let dead: u32 = 0
+    for id in 1u32..(s.objects + 1u32) {
+        if !in_set(w.unused, id) && !in_set(live, id) { dead = dead | bit(id) }
+    }
+    dead
+}
+
+fn break_rule(mut w: World, rule: u32) {
+    if w.broken == 0u32 { w.broken = rule }
+}
+
+fn set_cell(s: Setup, mut w: World, at: u32, v: u32) {
+    w.cells[at] = v
+    for i in 0u32..s.apps {
+        if w.threads[i].req is .Some(.Read(o, f)) {
+            if cell(o, f) == at { w.threads[i].history = w.threads[i].history | history_bit(v) }
+        }
+    }
+}
+
+fn history_bit(v: u32) -> u32 {
+    if v == 0u32 { 1u32 } else { bit(v) * 2u32 }
+}
+
+fn parse_word(n: u32) -> Word {
+    if n == 0u32 { return .Cycle }
+    if n < 6u32 { return .Seq(n - 1u32) }
+    if n < 11u32 { return .Held(n - 6u32) }
+    if n < 16u32 { return .Sticky(n - 11u32) }
+    .Alloc(Obj { id: n - 15u32 })
+}
+
+fn parse_next(line: str) -> Next {
+    let parts: Vec<str> = []
+    for part in line.split(" ") { parts.push(part.clone()) }
+    let verb = parts[0].clone()
+    if verb == "load" { return .Do(.Load(parse_word(number(parts, 1)))) }
+    if verb == "store" { return .Do(.Store(parse_word(number(parts, 1)), number(parts, 2))) }
+    if verb == "cas" { return .Do(.Cas(parse_word(number(parts, 1)), number(parts, 2), number(parts, 3))) }
+    if verb == "get" { return .Do(.Get(object(parts, 1), field(parts, 2))) }
+    if verb == "put" { return .Do(.Put(object(parts, 1), field(parts, 2), object_of(number(parts, 3)))) }
+    if verb == "take" { return .Do(.Take) }
+    if verb == "free" { return .Do(.Free(object(parts, 1))) }
+    if verb == "pause" { return .Do(.Pause) }
+    if parts.len() == 1 { return .Reply(.Done) }
+    .Reply(.Value(object_of(number(parts, 1))))
+}
+
+fn request_line(r: Request) -> str {
+    match r {
+        .BeApp(i) => "app $i 4 16",
+        .BeCollector(a, o) => "collector $a $o",
+        .Read(o, f) => "read ${o.id} ${field_number(f)}",
+        .Write(o, f, v) => "write ${o.id} ${field_number(f)} ${id_of(v)}",
+        .New => "new",
+        .Drop(o) => "drop ${o.id}",
+        .Rest => "rest",
+        .Collect => "collect",
+    }
+}
+
+fn typed(r: Request, next: Next) -> Next {
+    if r == .New {
+        if next is .Reply(.Value(.Some(o))) { return .Reply(.Object(o)) }
+    }
+    next
+}
+
+fn settle(s: Setup, mut w: World, i: u32, next: Next) {
+    match next {
+        .Do(op) => { w.threads[i].op = .Some(op) },
+        .Reply(answer) => {
+            w.threads[i].op = .None
+            let .Some(r) = w.threads[i].req else { return }
+            if i == GC {
+                if answer != .Done { break_rule(mut w, 5u32) }
+                if w.older != 0u32 { break_rule(mut w, 2u32) }
+                w.older = w.newer
+                w.newer = 0u32
+                w.dry = 0u32
+            } else {
+                let t = w.threads[i]
+                match r {
+                    .Read(_, _) => {
+                        if answer is .Value(v) {
+                            if t.history & history_bit(id_of(v)) == 0u32 { break_rule(mut w, 3u32) }
+                            if in_set(t.tainted, id_of(v)) { break_rule(mut w, 1u32) }
+                            w.threads[i].holds = t.holds | bit(id_of(v))
+                        } else {
+                            break_rule(mut w, 3u32)
+                        }
+                    },
+                    .New => {
+                        if answer is .Object(o) {
+                            if in_set(t.tainted, o.id) || in_set(w.unused, o.id) { break_rule(mut w, 1u32) }
+                            w.threads[i].holds = t.holds | bit(o.id)
+                        } else {
+                            break_rule(mut w, 3u32)
+                        }
+                    },
+                    .Write(_, _, _) => {
+                        if t.puts != 1u32 || answer != .Done { break_rule(mut w, 3u32) }
+                    },
+                    _ => {
+                        if answer != .Done { break_rule(mut w, 3u32) }
+                    },
+                }
+            }
+            w.threads[i].req = .None
+            w.threads[i].seen = 0u32
+            w.threads[i].tainted = 0u32
+            w.threads[i].history = 0u32
+            w.threads[i].puts = 0u32
+            w.threads[i].steps = 0u32
+        },
+    }
+}
+
+fn begin(s: Setup, mut w: World, i: u32, r: Request) {
+    w.threads[i].req = .Some(r)
+    w.threads[i].steps = 0u32
+    if i == GC {
+        w.newer = garbage(s, w)
+        w.dry = 0u32
+    } else {
+        match r {
+            .Read(o, f) => {
+                w.threads[i].seen = bit(o.id)
+                w.threads[i].history = history_bit(w.cells[cell(o, f)])
+            },
+            .Write(o, _, v) => { w.threads[i].seen = bit(o.id) | bit(id_of(v)) },
+            .Drop(o) => {
+                w.threads[i].seen = bit(o.id)
+                w.threads[i].holds = cut(w.threads[i].holds, bit(o.id)) | 1u32
+            },
+            _ => {},
+        }
+    }
+    let m = w.threads[i].m
+    let next = if s.text { typed(r, parse_next(answer(mut m, request_line(r)))) } else { start(mut m, r) }
+    w.threads[i].m = m
+    settle(s, mut w, i, next)
+}
+
+fn execute(s: Setup, mut w: World, i: u32, op: Op, pick: u32) -> u32 {
+    match op {
+        .Load(word) => w.words[word.index()],
+        .Store(word, v) => {
+            w.words[word.index()] = v
+            0u32
+        },
+        .Cas(word, old, new) => {
+            let at = word.index()
+            let was = w.words[at]
+            if was == old { w.words[at] = new }
+            was
+        },
+        .Get(o, f) => {
+            let v = w.cells[cell(o, f)]
+            w.threads[i].seen = w.threads[i].seen | bit(v)
+            v
+        },
+        .Put(o, f, v) => {
+            if w.threads[i].req == .Some(.Write(o, f, v)) && w.threads[i].puts == 0u32 {
+                w.threads[i].puts = 1u32
+                set_cell(s, mut w, cell(o, f), id_of(v))
+            } else {
+                break_rule(mut w, 3u32)
+            }
+            0u32
+        },
+        .Take => {
+            if !in_set(w.unused, pick) {
+                break_rule(mut w, 1u32)
+                return 1u32
+            }
+            w.unused = cut(w.unused, bit(pick))
+            w.threads[i].seen = w.threads[i].seen | bit(pick)
+            pick
+        },
+        .Free(o) => {
+            if i != GC || in_set(w.unused, o.id) || in_set(reach(w, all_holds(s, w)), o.id) {
+                break_rule(mut w, 1u32)
+            }
+            w.unused = w.unused | bit(o.id)
+            w.older = cut(w.older, bit(o.id))
+            w.newer = cut(w.newer, bit(o.id))
+            set_cell(s, mut w, cell(o, .Zero), 0u32)
+            set_cell(s, mut w, cell(o, .One), 0u32)
+            for a in 0u32..s.apps {
+                if in_set(w.threads[a].seen, o.id) { w.threads[a].tainted = w.threads[a].tainted | bit(o.id) }
+            }
+            0u32
+        },
+        .Pause => {
+            if s.tamper != .PauseIgnored { w.dry = 0u32 }
+            0u32
+        },
+    }
+}
+
+fn app_thread(i: u32) -> bool { i != GC }
+
+fn tampered_reply(s: Setup, i: u32, op: Op, v: u32) -> u32 {
+    match s.tamper {
+        .SkipGrace => if op is .Load(.Seq(_)) { 0u32 } else { v },
+        .IgnoreAlloc => if op is .Load(.Alloc(_)) { 0u32 } else { v },
+        .WaitForever => if op is .Load(.Seq(_)) { 1u32 } else { v },
+        .PauseIgnored => if op is .Load(.Seq(_)) { 1u32 } else { v },
+        .WrongRead => if app_thread(i) && op is .Get(_, _) { 0u32 } else { v },
+        _ => v,
+    }
+}
+
+fn swallowed(s: Setup, w: World, i: u32, op: Op) -> bool {
+    match s.tamper {
+        .LoseHeld => op is .Store(.Held(_), _),
+        .LoseSticky => app_thread(i) && op is .Store(.Sticky(_), _),
+        .KeepAlloc => i == GC && op is .Store(.Alloc(_), _),
+        .KeepDropped => (w.threads[i].req is .Some(.Drop(_))) && op is .Store(.Held(_), _),
+        .KeepStale => op is .Cas(_, _, _),
+        _ => false,
+    }
+}
+
+fn advance(s: Setup, mut w: World, i: u32, pick: u32) {
+    let .Some(op) = w.threads[i].op else { return }
+    if s.tamper == .AppWaits && app_thread(i) && op is .Load(.Cycle) && w.threads[GC].op is .Some(_) {
+        w.threads[i].steps += 1u32
+        if w.threads[i].steps > 40u32 { break_rule(mut w, 4u32) }
+        return
+    }
+    let raw = if swallowed(s, w, i, op) { 0u32 } else { execute(s, mut w, i, op, pick) }
+    if s.tamper == .WriteTwice && op is .Put(_, _, _) && w.threads[i].puts == 1u32 {
+        let _ = execute(s, mut w, i, op, pick)
+    }
+    let value = tampered_reply(s, i, op, raw)
+    if i == GC {
+        w.dry += 1u32
+        if op is .Pause && s.tamper != .PauseIgnored { w.dry = 0u32 }
+        if w.dry > 1500u32 { break_rule(mut w, 5u32) }
+        if s.fair {
+            w.threads[i].steps += 1u32
+            if w.threads[i].steps > 4000u32 { break_rule(mut w, 5u32) }
+        }
+    } else {
+        w.threads[i].steps += 1u32
+        if w.threads[i].steps > 40u32 { break_rule(mut w, 4u32) }
+    }
+    let m = w.threads[i].m
+    let next = if s.text {
+        let line = answer(mut m, "$value")
+        let parsed = parse_next(line)
+        match w.threads[i].req {
+            .Some(r) => typed(r, parsed),
+            .None => parsed,
+        }
+    } else {
+        resume(mut m, value)
+    }
+    w.threads[i].m = m
+    settle(s, mut w, i, next)
+}
+
+fn blank(s: Setup) -> World {
+    let idle = Thread {
+        m: Machine { role: .Unset, tags: s.tags },
+        op: .None,
+        req: .None,
+        holds: 0u32,
+        seen: 0u32,
+        tainted: 0u32,
+        history: 0u32,
+        puts: 0u32,
+        steps: 0u32,
+        left: 0u32,
+    }
+    let w = World {
+        cells: [0; 34],
+        words: [0; 32],
+        unused: 0u32,
+        threads: [idle; 5],
+        older: 0u32,
+        newer: 0u32,
+        dry: 0u32,
+        turn: 0u32,
+        broken: 0u32,
+    }
+    for id in 2u32..(s.objects + 1u32) { w.unused = w.unused | bit(id) }
+    for i in 0u32..s.apps {
+        let _ = start(mut w.threads[i].m, .BeApp(i + s.first))
+        w.threads[i].holds = 1u32
+        w.threads[i].left = s.quota
+    }
+    let _ = start(mut w.threads[GC].m, .BeCollector(s.apps, s.objects))
+    w.threads[GC].left = s.collects
+    w
+}
+
+fn run(s: Setup, mut w: World, i: u32, r: Request, pick: u32) {
+    let honest = s
+    honest.tamper = .Honest
+    begin(honest, mut w, i, r)
+    while w.threads[i].op is .Some(_) { advance(honest, mut w, i, pick) }
+}
+
+fn heap(s: Setup, kind: u32) -> World {
+    let w = blank(s)
+    let two = Obj { id: 2 }
+    let three = Obj { id: 3 }
+    let one = Obj { id: 1 }
+    if kind == 1u32 || kind == 3u32 || kind == 4u32 {
+        run(s, mut w, 0u32, .New, 2u32)
+        run(s, mut w, 0u32, .New, 3u32)
+        run(s, mut w, 0u32, .Write(two, .Zero, .Some(three)), 0u32)
+        run(s, mut w, 0u32, .Write(one, .Zero, .Some(two)), 0u32)
+        if kind != 4u32 {
+            run(s, mut w, 0u32, .Drop(two), 0u32)
+            run(s, mut w, 0u32, .Drop(three), 0u32)
+        }
+    }
+    if kind == 2u32 {
+        run(s, mut w, 0u32, .New, 2u32)
+        run(s, mut w, 0u32, .Write(two, .Zero, .Some(two)), 0u32)
+        run(s, mut w, 0u32, .Drop(two), 0u32)
+    }
+    if kind == 3u32 { run(s, mut w, GC, .Collect, 0u32) }
+    w.older = 0u32
+    w.newer = 0u32
+    for i in 0u32..s.apps { w.threads[i].left = s.quota }
+    w.threads[GC].left = s.collects
+    w
+}
+
+fn requests(s: Setup, w: World, i: u32, mut out: Vec<Request>) {
+    if w.threads[i].left == 0u32 { return }
+    if i == GC {
+        out.push(.Collect)
+        return
+    }
+    let holds = w.threads[i].holds
+    for id in 1u32..(s.objects + 1u32) {
+        if !in_set(holds, id) { continue }
+        let o = Obj { id }
+        for f in 0u32..s.fields {
+            let side: Field = if f == 0u32 { .Zero } else { .One }
+            out.push(.Read(o, side))
+            out.push(.Write(o, side, .None))
+            for v in 1u32..(s.objects + 1u32) {
+                if in_set(holds, v) { out.push(.Write(o, side, .Some(Obj { id: v }))) }
+            }
+        }
+        if id != 1u32 { out.push(.Drop(o)) }
+    }
+    let pending: u32 = 0
+    for a in 0u32..s.apps {
+        if w.threads[a].req == .Some(.New) && w.threads[a].op is .Some(.Take) { pending += 1u32 }
+        if w.threads[a].req == .Some(.New) && w.threads[a].seen == 0u32 && !(w.threads[a].op is .Some(.Take)) { pending += 1u32 }
+    }
+    if count(holds) < 6u32 && count(w.unused) > pending { out.push(.New) }
+}
+
+fn offered(s: Setup, w: World, mut out: Vec<Act>) {
+    if w.broken != 0u32 { return }
+    for i in 0u32..(GC + 1u32) {
+        if i >= s.apps && i != GC { continue }
+        if s.fair {
+            let now = if w.turn == s.apps { GC } else { w.turn }
+            if i != now { continue }
+        }
+        if w.threads[i].op is .Some(op) {
+            if op is .Take {
+                for id in 2u32..(s.objects + 1u32) {
+                    if in_set(w.unused, id) { out.push(.Step(i, id)) }
+                }
+            } else {
+                out.push(.Step(i, 0u32))
+            }
+        } else {
+            let choices: Vec<Request> = []
+            requests(s, w, i, mut choices)
+            for r in choices { out.push(.Begin(i, r)) }
+            if s.fair { out.push(.Idle(i)) }
+        }
+    }
+}
+
+fn apply(s: Setup, mut w: World, act: Act) {
+    match act {
+        .Begin(i, r) => {
+            w.threads[i].left = w.threads[i].left - 1u32
+            begin(s, mut w, i, r)
+        },
+        .Step(i, pick) => advance(s, mut w, i, pick),
+        .Idle(_) => {},
+    }
+    if s.fair { w.turn = if w.turn == s.apps { 0u32 } else { w.turn + 1u32 } }
+}
+
+impl verify.Named<Act> for Setup {
+    fn action_name(_s: Self, act: Act) -> str {
+        match act {
+            .Begin(i, r) => "t$i begins ${request_line(r)}",
+            .Step(i, pick) => "t$i steps $pick",
+            .Idle(i) => "t$i idles",
+        }
+    }
+}
+
+impl verify.Model<World, Act> for Setup {
+    fn init(s: Self, mut out: Vec<World>) {
+        for kind in 0u32..5u32 {
+            if s.heaps & bit(kind + 1u32) != 0u32 { out.push(heap(s, kind)) }
+        }
+    }
+    fn actions(s: Self, w: World, mut out: Vec<Act>) { offered(s, w, mut out) }
+    fn step(s: Self, w: World, act: Act) -> Option<World> {
+        let n = w
+        apply(s, mut n, act)
+        .Some(n)
+    }
+    fn check(_s: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        if w.broken != 0u32 {
+            broken.push(verify.FailureId.invariant("R${w.broken}", verify.FailureKind.Custom("rule broken")))
+        }
+    }
+}
+
+fn explore(s: Setup, limit: u64) -> verify.Proof<Act> {
+    verify.spec<Setup, World, Act>(s).try_explore(.{ name: "gc", deadlock: false, max_states: .Some(limit) }).verdict
+}
+
+fn tell(s: Setup, proof: verify.Proof<Act>) -> str {
+    match proof {
+        .Proved { stats: .Graph { states, edges, depth, .. } } => "PROVED $states states, $edges edges, depth $depth",
+        .Bounded { states, depth, .. } => "NOT A PROOF, stopped after $states states at depth $depth",
+        .Violated { id, witness: .Trace { steps, .. }, .. } => {
+            let out = "VIOLATED ${id.text()}"
+            for i in 0..steps.len() { out.push("\n    ${i + 1}. ${verify.Named.action_name(s, steps[i])}") }
+            out
+        },
+        _ => "NO VERDICT",
+    }
+}
+
+fn base() -> Setup {
+    Setup {
+        apps: 1,
+        objects: 3,
+        fields: 1,
+        quota: 2,
+        collects: 2,
+        tags: 2,
+        tamper: .Honest,
+        heaps: 15,
+        fair: false,
+        text: false,
+        first: 0,
+    }
+}

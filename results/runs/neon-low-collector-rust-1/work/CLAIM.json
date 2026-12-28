@@ -1,0 +1,25 @@
+{
+  "rules": {
+    "R1": {
+      "status": "tested",
+      "how": "Checked across 1000+ random concurrent schedules with handshakes, allocation snapshots, and Dijkstra write/read shading, plus a planted-bug test."
+    },
+    "R2": {
+      "status": "tested",
+      "how": "Checked across 1000+ random concurrent schedules that all garbage at the start of a collection is freed by the end of the following collection, plus a planted-bug test."
+    },
+    "R3": {
+      "status": "tested",
+      "how": "Checked across 1000+ random concurrent schedules that reads return a value present during the request and writes execute exactly one put to the target field, plus planted-bug tests."
+    },
+    "R4": {
+      "status": "proved",
+      "how": "Every app request is a loop-free state machine executing at most 7 operations, well within the 40-step bound regardless of other threads."
+    },
+    "R5": {
+      "status": "tested",
+      "how": "Checked across 1000+ fair schedules under busy app threads that collect finishes within 4000 steps and pauses at least every 1500 steps, plus a planted-bug test."
+    }
+  },
+  "bugs": []
+}

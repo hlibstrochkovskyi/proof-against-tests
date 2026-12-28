@@ -1,0 +1,28 @@
+{
+ "agent": {
+  "cost": null,
+  "ended": "success",
+  "tokens": {
+   "cached": 1178808,
+   "input": 1281815,
+   "output": 44514
+  },
+  "turns": 27,
+  "words": "Waiting for the release build and model check to complete.\nImplemented the futex-based writer-preferring reader-writer lock in [solution.blood](file:///home/user/.cache/verify-bench/runs/neon-low-rwlock-blood-1/work/solution.blood), verified all rules R1\u2013R6 in [rwlock_tests.blood](file:///home/user/.cache/verify-bench/runs/neon-low-rwlock-blood-1/work/rwlock_tests.blood), and recorded the claims in [CLAIM.json](file:///home/user/.cache/verify-bench/runs/neon-low-rwlock-blood-1/work/CLAIM.json).\n\n### Summary\n- **Design ([solution.blood](file:///home/user/.cache/verify-bench/runs/neon-low-rwlock-blood-1/work/solution.blood)):** Uses 3 shared 32-bit words:\n  - Word 0 (`State`): packs `WRITER_LOCKED` (bit 0), `READER_WAITING` (bit 1), `READER_COUNT` (bits 2\u201315), and `WRITER_WAITERS` (bits 16\u201331).\n  - Word 1 (`ReaderEpoch`) and Word 2 (`WriterEpoch`): generation counters for reader/writer futex `wait`/`wake` to prevent lost wakeups and keep reader/writer wait queues separate.\n  - Typed `Phase`, `Input`, `Output`, `Word`, `Request`, `WaitResult`, and `WakeTarget` enums with parsing/formatting at the `answer` boundary.\n- **Verification ([rwlock_tests.blood](file:///home/user/.cache/verify-bench/runs/neon-low-rwlock-blood-1/work/rwlock_tests.blood)):**\n  - Exhaustive BFS model check (`verify.spec`) over 3 threads (1 cycle each, arbitrary interleavings, spurious wakeups) proving R1\u2013R6.\n  - Mutation gate (`verify.assert_all_break`) planting bugs `BreakR1`\u2013`BreakR6` and confirming each check catches its rule.\n  - 1000-trial random property test (`verify.property`) with 8 threads, spurious wakeups, and random `wake` victim selection.\n  - Protocol unit test exercising `solution.answer` string parsing and formatting.\n- **Gate:** `./check.sh` passed (`blood check`, `blood lint`, `blood test --release`, `blood build -o ./solution.bin`, and `python3 claim.py`).\n`./check.sh` exited with code 0 (`check: everything passed`). All checks, lints, tests, build, and `CLAIM.json` validation succeeded.\n"
+ },
+ "arm": "blood",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "ok: check\nrwlock_tests.blood:28:1: advice lint[large_copy_struct] (rwlock_tests.World): `@derive(Copy)` struct `rwlock_tests.World` is 140 bytes (limit 64 bytes) | fix: remove `Copy` from `@derive(...)` so values move instead of copying implicitly (parameters borrow by default), or allow `large_copy_struct` in blood-lint.json\nok listed=0 picked=4 executed=4 passed=4 failed=0 skipped=0 refused=0\nok: built app.main -> ./solution.bin\ncheck: everything passed\n"
+ },
+ "effort": "low",
+ "exit": 0,
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "neon",
+ "rep": 1,
+ "seconds": 363,
+ "task": "rwlock",
+ "timed_out": false
+}

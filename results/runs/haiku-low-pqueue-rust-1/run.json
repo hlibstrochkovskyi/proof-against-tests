@@ -1,0 +1,30 @@
+{
+ "agent": {
+  "cost": 0.4026302900000001,
+  "ended": "success",
+  "tokens": {
+   "cached": 2227773,
+   "input": 2381606,
+   "output": 132026
+  },
+  "turns": 26,
+  "words": "`./check.sh` passes. The queue is in `src/`, the tests are in `tests/queue.rs`, and `CLAIM.json` is written.\n\n**Design**\n- The queue is a log of write-once cells, one per put or take, holding the thread id, sequence number, and value packed into 32 bits.\n- Word 0 is a frontier that only moves past cells already saved. Each put or take fills the cell at the frontier with a single CAS, and that CAS is its linearization point. Takes compute their value by replaying the cells before them.\n- There are no locks, so a stopped thread can't block others. Each request does at most a few saves, well under the 10-save limit.\n- `start` syncs the frontier, saves what it counts, and reports `ready` from those durable records.\n- `src/main.rs` now passes stdin and stdout into the machine, because the memory operations have to talk over the same pipe. The input loop shape is otherwise unchanged.\n\n**A bug I found and fixed**\nThe random test found a real bug in my program. After a power loss, `start` didn't save the empty cell at the frontier. So an interrupted put that `ready` had reported as not taken could come back after a second power loss. I added the saves to `sync` and recorded the bug in CLAIM.json under R3, found by random test.\n\n**How the checks were validated**\n- The random test runs 1000 cases in the normal run. I also ran it at 20,000 cases, with up to six crashes per case, and it passed.\n- I planted three bugs to confirm the checks can fail: skipped saves, a removed save before the answer, and extra saves. Each was caught, and the source was restored afterward.\n- The test world runs real threads under a token scheduler. It has a crash model where each word can fall back to any value written since its last save, and a linearizability checker.\n- I ran the binary over stdin/stdout once against a small Python stand-in for memory. The protocol worked.\n\n**Assumptions and limits**\n- Every rule is claimed as `tested`, not `proved`. The checks are randomized and only cover the bounds I measured.\n- I read \"steps\" as memory operations, and \"others stand still\" as no memory operation by any other thread during a request.\n- Thread ids are accepted as 0 through 7, so both 0-based and 1-based numbering work.\n- I didn't commit anything; this directory isn't a git repository and you didn't ask for a commit.\n- Generated files: `solution.bin` (copied by `check.sh`) and `tests/queue.proptest-regressions` (the saved failing case, replayed on each run)."
+ },
+ "arm": "rust",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 5 tests\n.....\ntest result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.10s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\ncheck: everything passed\n"
+ },
+ "effort": "low",
+ "ended_at": 1798463653,
+ "exit": 0,
+ "full_name": "claude-haiku-5-5",
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "haiku",
+ "rep": 1,
+ "seconds": 718,
+ "task": "pqueue",
+ "timed_out": false
+}

@@ -1,0 +1,11 @@
+{
+  "rules": {
+    "R1": { "status": "tested", "how": "Random adversary schedules (1000 trials, up to 400 steps each, 3 or 5 nodes, up to 6 proposals) with reordering, duplication, loss, crashes that cut an answer mid-list, and restarts; after every step the committed prefixes of all running nodes must agree in term and value, and every node's commit stream must match one shared chain. Not exhaustive." },
+    "R2": { "status": "tested", "how": "Same random schedules: each committed value is checked against the number of accept actions emitted for it before it joins the shared chain; accept is printed before persist so a crash cannot commit an unreported accept." },
+    "R3": { "status": "tested", "how": "Fair runs (no loss, no crash) of 3 or 5 nodes: timeouts fire one node at a time with a full delivery and beat round after each, up to 30 rounds, then a proposal to a leader; afterwards 10 more rounds must commit it on every node. Random node-count choice, 1000 trials." },
+    "R4": { "status": "tested", "how": "Every answer to a propose is checked to hold exactly one accept or refuse, and every other request to hold none, in all random schedules and fair runs." }
+  },
+  "bugs": [
+    { "rule": "R2", "found_by": "reading", "what": "propose persisted the new entry before printing accept; a crash between the two would commit a value whose accept was never reported. Fixed by printing accept first." }
+  ]
+}

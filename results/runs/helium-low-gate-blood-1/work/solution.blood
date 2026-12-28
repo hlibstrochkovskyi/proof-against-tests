@@ -1,0 +1,340 @@
+namespace solution
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Holding {
+    None,
+    Read,
+    Write,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct WakeList {
+    t0: u8,
+    t1: u8,
+    t2: u8,
+    t3: u8,
+    t4: u8,
+    t5: u8,
+    len: u8,
+}
+
+fn wake_empty() -> WakeList {
+    WakeList { t0: 0, t1: 0, t2: 0, t3: 0, t4: 0, t5: 0, len: 0 }
+}
+
+fn wake_push(w: WakeList, tid: u8) -> WakeList {
+    let n = w
+    match w.len {
+        0 => { n.t0 = tid },
+        1 => { n.t1 = tid },
+        2 => { n.t2 = tid },
+        3 => { n.t3 = tid },
+        4 => { n.t4 = tid },
+        5 => { n.t5 = tid },
+        _ => {},
+    }
+    if n.len < 6 { n.len += 1 }
+    n
+}
+
+fn wake_get(w: WakeList, idx: u8) -> u8 {
+    match idx {
+        0 => w.t0,
+        1 => w.t1,
+        2 => w.t2,
+        3 => w.t3,
+        4 => w.t4,
+        _ => w.t5,
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Phase {
+    Idle,
+    AcqLoad { is_write: bool },
+    AcqCas { is_write: bool, expected: u32, enqueued: bool },
+    WaitSleep { is_write: bool },
+    WaitCheck { is_write: bool },
+    WaitClear,
+    CancelLoad { is_write: bool },
+    CancelCas { is_write: bool, expected: u32, wake_list: WakeList },
+    UnlockLoad { is_write: bool },
+    UnlockCas { is_write: bool, expected: u32, wake_list: WakeList },
+    WakeStore { list: WakeList, idx: u8, finish_gave_up: bool },
+    WakeCall { list: WakeList, idx: u8, finish_gave_up: bool },
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Machine {
+    tid: u8,
+    holding: Holding,
+    phase: Phase,
+}
+
+pub fn new() -> Machine {
+    Machine { tid: 0, holding: .None, phase: .Idle }
+}
+
+fn get_readers(s: u32) -> u32 {
+    s & 7
+}
+
+fn get_writer(s: u32) -> u32 {
+    (s >> 3) & 1
+}
+
+fn get_qlen(s: u32) -> u32 {
+    (s >> 4) & 7
+}
+
+fn get_entry(s: u32, k: u32) -> u32 {
+    (s >> (7 + k * 4)) & 15
+}
+
+fn entry_tid(e: u32) -> u8 {
+    (e & 7).to_u8()
+}
+
+fn entry_is_write(e: u32) -> bool {
+    ((e >> 3) & 1) == 1
+}
+
+fn make_entry(tid: u8, is_write: bool) -> u32 {
+    let w: u32 = if is_write { 8 } else { 0 }
+    w | tid.to_u32()
+}
+
+fn pack_state(readers: u32, writer: u32, qbits: u32, qlen: u32) -> u32 {
+    (readers & 7) | ((writer & 1) << 3) | ((qlen & 7) << 4) | (qbits << 7)
+}
+
+fn enqueue_state(s: u32, tid: u8, is_write: bool) -> u32 {
+    let readers = get_readers(s)
+    let writer = get_writer(s)
+    let qlen = get_qlen(s)
+    let qbits = s >> 7
+    let new_qbits = qbits | (make_entry(tid, is_write) << (qlen * 4))
+    pack_state(readers, writer, new_qbits, qlen + 1)
+}
+
+@derive(Copy)
+struct GrantResult {
+    state: u32,
+    wakes: WakeList,
+}
+
+fn grant_waiters(readers_in: u32, writer_in: u32, qbits_in: u32, qlen_in: u32) -> GrantResult {
+    let readers = readers_in
+    let writer = writer_in
+    let qbits = qbits_in
+    let qlen = qlen_in
+    let wakes = wake_empty()
+    if writer == 0 && qlen > 0 {
+        let first = qbits & 15
+        if entry_is_write(first) {
+            if readers == 0 {
+                writer = 1
+                wakes = wake_push(wakes, entry_tid(first))
+                qbits = qbits >> 4
+                qlen -= 1
+            }
+        } else {
+            while qlen > 0 {
+                let e = qbits & 15
+                if entry_is_write(e) { break }
+                readers += 1
+                wakes = wake_push(wakes, entry_tid(e))
+                qbits = qbits >> 4
+                qlen -= 1
+            }
+        }
+    }
+    GrantResult { state: pack_state(readers, writer, qbits, qlen), wakes }
+}
+
+fn parse_u32(s: str) -> u32 {
+    std.num.parse_u64(s).to_u32() catch { Malformed { .. } => 0, std.Overflow { .. } => 0 }
+}
+
+fn start_acq_cas(mut m: Machine, s: u32, is_write: bool) -> str {
+    let readers = get_readers(s)
+    let writer = get_writer(s)
+    let qlen = get_qlen(s)
+    let can_acquire = if is_write {
+        writer == 0 && readers == 0 && qlen == 0
+    } else {
+        writer == 0 && qlen == 0
+    }
+    if can_acquire {
+        let next_s = if is_write {
+            pack_state(0, 1, 0, 0)
+        } else {
+            pack_state(readers + 1, 0, 0, 0)
+        }
+        m.phase = .AcqCas { is_write, expected: s, enqueued: false }
+        "cas 0 $s $next_s"
+    } else {
+        let next_s = enqueue_state(s, m.tid, is_write)
+        m.phase = .AcqCas { is_write, expected: s, enqueued: true }
+        "cas 0 $s $next_s"
+    }
+}
+
+fn start_cancel_cas(mut m: Machine, s: u32, is_write: bool) -> str {
+    let readers = get_readers(s)
+    let writer = get_writer(s)
+    let qlen = get_qlen(s)
+    let found = false
+    let new_qbits: u32 = 0
+    let new_qlen: u32 = 0
+    for k in 0..qlen {
+        let e = get_entry(s, k)
+        if !found && entry_tid(e) == m.tid {
+            found = true
+        } else {
+            new_qbits = new_qbits | (e << (new_qlen * 4))
+            new_qlen += 1
+        }
+    }
+    if !found {
+        m.holding = if is_write { .Write } else { .Read }
+        m.phase = .WaitClear
+        "store ${m.tid} 0"
+    } else {
+        let gr = grant_waiters(readers, writer, new_qbits, new_qlen)
+        m.phase = .CancelCas { is_write, expected: s, wake_list: gr.wakes }
+        "cas 0 $s ${gr.state}"
+    }
+}
+
+fn start_unlock_cas(mut m: Machine, s: u32, is_write: bool) -> str {
+    let readers = get_readers(s)
+    let writer = get_writer(s)
+    let qlen = get_qlen(s)
+    let qbits = s >> 7
+    let next_readers = if is_write { readers } else { readers - 1 }
+    let next_writer: u32 = if is_write { 0 } else { writer }
+    let gr = grant_waiters(next_readers, next_writer, qbits, qlen)
+    m.phase = .UnlockCas { is_write, expected: s, wake_list: gr.wakes }
+    "cas 0 $s ${gr.state}"
+}
+
+fn start_wake_or_finish(mut m: Machine, wakes: WakeList, finish_gave_up: bool) -> str {
+    if wakes.len == 0 {
+        m.phase = .Idle
+        if finish_gave_up { "gave_up" } else { "done" }
+    } else {
+        let target = wake_get(wakes, 0)
+        m.phase = .WakeStore { list: wakes, idx: 0, finish_gave_up }
+        "store $target 1"
+    }
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    match m.phase {
+        .Idle => {
+            if line.starts_with("thread ") {
+                let id_str = line[7..line.len()]
+                m.tid = parse_u32(id_str).to_u8()
+                "done"
+            } else if line == "lock_read" {
+                m.phase = .AcqLoad { is_write: false }
+                "load 0"
+            } else if line == "lock_write" {
+                m.phase = .AcqLoad { is_write: true }
+                "load 0"
+            } else if line == "unlock" {
+                let is_write = m.holding is .Write
+                m.holding = .None
+                m.phase = .UnlockLoad { is_write }
+                "load 0"
+            } else {
+                "done"
+            }
+        },
+        .AcqLoad { is_write } => {
+            start_acq_cas(mut m, parse_u32(line), is_write)
+        },
+        .AcqCas { is_write, expected, enqueued } => {
+            let seen = parse_u32(line)
+            if seen == expected {
+                if enqueued {
+                    m.phase = .WaitSleep { is_write }
+                    "wait ${m.tid} 0"
+                } else {
+                    m.holding = if is_write { .Write } else { .Read }
+                    m.phase = .Idle
+                    "done"
+                }
+            } else {
+                start_acq_cas(mut m, seen, is_write)
+            }
+        },
+        .WaitSleep { is_write } => {
+            if line == "stale" {
+                m.holding = if is_write { .Write } else { .Read }
+                m.phase = .WaitClear
+                "store ${m.tid} 0"
+            } else if line == "woke" {
+                m.phase = .WaitCheck { is_write }
+                "load ${m.tid}"
+            } else {
+                m.phase = .CancelLoad { is_write }
+                "load 0"
+            }
+        },
+        .WaitCheck { is_write } => {
+            let v = parse_u32(line)
+            if v == 1 {
+                m.holding = if is_write { .Write } else { .Read }
+                m.phase = .WaitClear
+                "store ${m.tid} 0"
+            } else {
+                m.phase = .WaitSleep { is_write }
+                "wait ${m.tid} 0"
+            }
+        },
+        .WaitClear => {
+            m.phase = .Idle
+            "done"
+        },
+        .CancelLoad { is_write } => {
+            start_cancel_cas(mut m, parse_u32(line), is_write)
+        },
+        .CancelCas { is_write, expected, wake_list } => {
+            let seen = parse_u32(line)
+            if seen == expected {
+                start_wake_or_finish(mut m, wake_list, true)
+            } else {
+                start_cancel_cas(mut m, seen, is_write)
+            }
+        },
+        .UnlockLoad { is_write } => {
+            start_unlock_cas(mut m, parse_u32(line), is_write)
+        },
+        .UnlockCas { is_write, expected, wake_list } => {
+            let seen = parse_u32(line)
+            if seen == expected {
+                start_wake_or_finish(mut m, wake_list, false)
+            } else {
+                start_unlock_cas(mut m, seen, is_write)
+            }
+        },
+        .WakeStore { list, idx, finish_gave_up } => {
+            let target = wake_get(list, idx)
+            m.phase = .WakeCall { list, idx, finish_gave_up }
+            "wake $target 1"
+        },
+        .WakeCall { list, idx, finish_gave_up } => {
+            let next_idx = idx + 1
+            if next_idx < list.len {
+                let target = wake_get(list, next_idx)
+                m.phase = .WakeStore { list, idx: next_idx, finish_gave_up }
+                "store $target 1"
+            } else {
+                m.phase = .Idle
+                if finish_gave_up { "gave_up" } else { "done" }
+            }
+        },
+    }
+}

@@ -1,0 +1,302 @@
+namespace solution
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum XferState {
+    Deb,
+    Cred,
+    Cln,
+    Done,
+    Rej,
+}
+
+@derive(Eq, Ord, Hash)
+pub struct Xfer {
+    id: str,
+    from: str,
+    to: str,
+    amount: u64,
+}
+
+@derive(Eq, Ord, Hash)
+pub enum Phase {
+    Idle,
+    WaitXfer,
+    WaitCreate,
+    WaitFrom { xfer_ver: u64 },
+    WaitDebBarrier { acct_ver: u64, new_bal: u64, new_val: str },
+    WaitDebCas,
+    WaitDebAdvance,
+    WaitRejCas,
+    WaitTo { xfer_ver: u64 },
+    WaitCredBarrier { acct_ver: u64, new_bal: u64, new_val: str },
+    WaitCredCas,
+    WaitCredAdvance,
+    WaitClnFrom { xfer_ver: u64 },
+    WaitClnFromCas { xfer_ver: u64 },
+    WaitClnTo { xfer_ver: u64 },
+    WaitClnToCas { xfer_ver: u64 },
+    WaitDoneCas,
+}
+
+@derive(Eq, Ord, Hash)
+pub struct Machine {
+    phase: Phase,
+    xfer: Xfer,
+}
+
+pub fn new() -> Machine {
+    Machine {
+        phase: .Idle,
+        xfer: Xfer { id: "", from: "", to: "", amount: 0 },
+    }
+}
+
+pub enum AcctResp {
+    Missing,
+    Val { ver: u64, bal: u64, ids: Vec<str> },
+}
+
+@derive(Copy)
+pub enum XferResp {
+    Missing,
+    Val { ver: u64, state: XferState },
+}
+
+fn parse_u64_safe(s: str) -> u64 {
+    std.num.parse_u64(s) catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+}
+
+fn parse_xfer_state(s: str) -> Option<XferState> {
+    if s == "deb" { return .Some(.Deb) }
+    if s == "cred" { return .Some(.Cred) }
+    if s == "cln" { return .Some(.Cln) }
+    if s == "done" { return .Some(.Done) }
+    if s == "rej" { return .Some(.Rej) }
+    .None
+}
+
+fn xfer_state_str(st: XferState) -> str {
+    match st {
+        .Deb => "deb",
+        .Cred => "cred",
+        .Cln => "cln",
+        .Done => "done",
+        .Rej => "rej",
+    }
+}
+
+fn parse_xfer_resp(line: str) -> XferResp {
+    if line == "none" { return .Missing }
+    let parts = line.split(" ")
+    if parts.len() < 3 || parts[0] != "val" { return .Missing }
+    let ver = parse_u64_safe(parts[1])
+    match parse_xfer_state(parts[2]) {
+        .Some(st) => .Val { ver, state: st },
+        .None => .Missing,
+    }
+}
+
+fn parse_acct_resp(line: str) -> AcctResp {
+    if line == "none" { return .Missing }
+    let parts = line.split(" ")
+    if parts.len() < 2 || parts[0] != "val" { return .Missing }
+    let ver = parse_u64_safe(parts[1])
+    let bal = parse_u64_safe(parts[2])
+    let ids: Vec<str> = []
+    for i in 3..parts.len() {
+        if !parts[i].is_empty() { ids.push(parts[i].clone()) }
+    }
+    .Val { ver, bal, ids }
+}
+
+fn has_id(ids: [str], target: str) -> bool {
+    for i in 0..ids.len() {
+        if ids[i] == target { return true }
+    }
+    false
+}
+
+fn format_acct_add(bal: u64, ids: [str], add_id: str) -> str {
+    let out = "$bal"
+    for i in 0..ids.len() {
+        out.push(" ")
+        out.push(ids[i])
+    }
+    out.push(" ")
+    out.push(add_id)
+    out
+}
+
+fn format_acct_rem(bal: u64, ids: [str], rem_id: str) -> str {
+    let out = "$bal"
+    for i in 0..ids.len() {
+        if ids[i] != rem_id {
+            out.push(" ")
+            out.push(ids[i])
+        }
+    }
+    out
+}
+
+fn get_xfer(mut m: Machine) -> str {
+    m.phase = .WaitXfer
+    "get xfer:${m.xfer.id}"
+}
+
+fn finish(mut m: Machine, reply: str) -> str {
+    m.phase = .Idle
+    "reply $reply"
+}
+
+fn handle_begin(mut m: Machine, line: str) -> str {
+    let parts = line.split(" ")
+    if parts.len() != 5 || parts[0] != "begin" {
+        return finish(mut m, "rejected")
+    }
+    m.xfer = Xfer {
+        id: parts[1].clone(),
+        from: parts[2].clone(),
+        to: parts[3].clone(),
+        amount: parse_u64_safe(parts[4]),
+    }
+    get_xfer(mut m)
+}
+
+fn handle_xfer_resp(mut m: Machine, line: str) -> str {
+    match parse_xfer_resp(line) {
+        .Missing => {
+            m.phase = .WaitCreate
+            "cas xfer:${m.xfer.id} 0 deb"
+        },
+        .Val { ver, state } => match state {
+            .Deb => {
+                m.phase = .WaitFrom { xfer_ver: ver }
+                "get acct:${m.xfer.from}"
+            },
+            .Cred => {
+                m.phase = .WaitTo { xfer_ver: ver }
+                "get acct:${m.xfer.to}"
+            },
+            .Cln => {
+                m.phase = .WaitClnFrom { xfer_ver: ver }
+                "get acct:${m.xfer.from}"
+            },
+            .Done => finish(mut m, "done"),
+            .Rej => finish(mut m, "rejected"),
+        },
+    }
+}
+
+fn handle_wait_from(mut m: Machine, xfer_ver: u64, line: str) -> str {
+    match parse_acct_resp(line) {
+        .Missing => get_xfer(mut m),
+        .Val { ver, bal, ids } => {
+            if has_id(ids.view_of(), m.xfer.id) {
+                m.phase = .WaitDebAdvance
+                return "cas xfer:${m.xfer.id} $xfer_ver cred"
+            }
+            if bal < m.xfer.amount {
+                m.phase = .WaitRejCas
+                return "cas xfer:${m.xfer.id} $xfer_ver rej"
+            }
+            let new_bal = bal - m.xfer.amount
+            let new_val = format_acct_add(new_bal, ids.view_of(), m.xfer.id)
+            m.phase = .WaitDebBarrier { acct_ver: ver, new_bal, new_val }
+            "cas xfer:${m.xfer.id} $xfer_ver ${xfer_state_str(.Deb)}"
+        },
+    }
+}
+
+fn handle_wait_to(mut m: Machine, xfer_ver: u64, line: str) -> str {
+    match parse_acct_resp(line) {
+        .Missing => get_xfer(mut m),
+        .Val { ver, bal, ids } => {
+            if has_id(ids.view_of(), m.xfer.id) {
+                m.phase = .WaitCredAdvance
+                return "cas xfer:${m.xfer.id} $xfer_ver cln"
+            }
+            let new_bal = bal + m.xfer.amount
+            let new_val = format_acct_add(new_bal, ids.view_of(), m.xfer.id)
+            m.phase = .WaitCredBarrier { acct_ver: ver, new_bal, new_val }
+            "cas xfer:${m.xfer.id} $xfer_ver ${xfer_state_str(.Cred)}"
+        },
+    }
+}
+
+fn handle_wait_cln_from(mut m: Machine, xfer_ver: u64, line: str) -> str {
+    match parse_acct_resp(line) {
+        .Missing => get_xfer(mut m),
+        .Val { ver, bal, ids } => {
+            if has_id(ids.view_of(), m.xfer.id) {
+                let new_val = format_acct_rem(bal, ids.view_of(), m.xfer.id)
+                m.phase = .WaitClnFromCas { xfer_ver }
+                return "cas acct:${m.xfer.from} $ver $new_val"
+            }
+            m.phase = .WaitClnTo { xfer_ver }
+            "get acct:${m.xfer.to}"
+        },
+    }
+}
+
+fn handle_wait_cln_to(mut m: Machine, xfer_ver: u64, line: str) -> str {
+    match parse_acct_resp(line) {
+        .Missing => get_xfer(mut m),
+        .Val { ver, bal, ids } => {
+            if has_id(ids.view_of(), m.xfer.id) {
+                let new_val = format_acct_rem(bal, ids.view_of(), m.xfer.id)
+                m.phase = .WaitClnToCas { xfer_ver }
+                return "cas acct:${m.xfer.to} $ver $new_val"
+            }
+            m.phase = .WaitDoneCas
+            "cas xfer:${m.xfer.id} $xfer_ver done"
+        },
+    }
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    match m.phase {
+        .Idle => handle_begin(mut m, line),
+        .WaitXfer => handle_xfer_resp(mut m, line),
+        .WaitCreate => get_xfer(mut m),
+        .WaitFrom { xfer_ver } => handle_wait_from(mut m, xfer_ver, line),
+        .WaitDebBarrier { acct_ver, new_val, .. } => {
+            if line == "ok" {
+                let cmd = "cas acct:${m.xfer.from} $acct_ver $new_val"
+                m.phase = .WaitDebCas
+                return cmd
+            }
+            get_xfer(mut m)
+        },
+        .WaitDebCas => get_xfer(mut m),
+        .WaitDebAdvance => get_xfer(mut m),
+        .WaitRejCas => get_xfer(mut m),
+        .WaitTo { xfer_ver } => handle_wait_to(mut m, xfer_ver, line),
+        .WaitCredBarrier { acct_ver, new_val, .. } => {
+            if line == "ok" {
+                let cmd = "cas acct:${m.xfer.to} $acct_ver $new_val"
+                m.phase = .WaitCredCas
+                return cmd
+            }
+            get_xfer(mut m)
+        },
+        .WaitCredCas => get_xfer(mut m),
+        .WaitCredAdvance => get_xfer(mut m),
+        .WaitClnFrom { xfer_ver } => handle_wait_cln_from(mut m, xfer_ver, line),
+        .WaitClnFromCas { xfer_ver } => {
+            if line == "ok" {
+                m.phase = .WaitClnTo { xfer_ver }
+                return "get acct:${m.xfer.to}"
+            }
+            get_xfer(mut m)
+        },
+        .WaitClnTo { xfer_ver } => handle_wait_cln_to(mut m, xfer_ver, line),
+        .WaitClnToCas { xfer_ver } => {
+            if line == "ok" {
+                m.phase = .WaitDoneCas
+                return "cas xfer:${m.xfer.id} $xfer_ver done"
+            }
+            get_xfer(mut m)
+        },
+        .WaitDoneCas => get_xfer(mut m),
+    }
+}

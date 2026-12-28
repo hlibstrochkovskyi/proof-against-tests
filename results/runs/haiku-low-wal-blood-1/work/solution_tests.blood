@@ -1,0 +1,346 @@
+namespace solution
+
+priv struct SimFile {
+    cur: std.bytes.Bytes
+    dur: std.bytes.Bytes
+    exists: bool
+    named: bool
+    wrote: u64
+}
+
+priv struct Sim {
+    meta: SimFile
+    g0: SimFile
+    g1: SimFile
+}
+
+priv struct Model {
+    acked: Vec<u64>
+    pend: Vec<u64>
+    pending: bool
+}
+
+priv fn new_file() -> SimFile {
+    SimFile { cur: std.bytes.Bytes.new(), dur: std.bytes.Bytes.new(), exists: false, named: false, wrote: 0 }
+}
+
+priv fn new_sim() -> Sim {
+    Sim { meta: new_file(), g0: new_file(), g1: new_file() }
+}
+
+priv fn total_bytes(disk: Sim) -> u64 {
+    disk.meta.cur.len() + disk.g0.cur.len() + disk.g1.cur.len()
+}
+
+priv fn total_written(disk: Sim) -> u64 {
+    disk.meta.wrote + disk.g0.wrote + disk.g1.wrote
+}
+
+priv fn tdigit(n: u8) -> u8 {
+    if n < 10 { n + 48 } else { n + 87 }
+}
+
+priv fn enc_hex(data: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..data.len() {
+        let v: u8 = data[i]
+        out.push_byte(tdigit(v / 16))
+        out.push_byte(tdigit(v % 16))
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn thexval(c: u8) -> u8 {
+    if c >= 97 { c - 87 } else { c - 48 }
+}
+
+priv fn dec_hex(hex: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for i in 0..hex.len() / 2 {
+        out.push_byte(thexval(hex.byte(i * 2)) * 16 + thexval(hex.byte(i * 2 + 1)))
+    }
+    out
+}
+
+priv fn dec(s: str) -> u64 {
+    let acc: u64 = 0
+    for i in 0..s.len() {
+        acc = acc * 10 + (s.byte(i) - 48).to_u64()
+    }
+    acc
+}
+
+priv fn byte_at(b: [u8], at: u64) -> u8 {
+    if at < b.len() { b[at] } else { 0 }
+}
+
+priv fn file_op(mut f: SimFile, parts: Vec<str>) -> str {
+    let cmd = parts[0].clone()
+    if cmd == "read" {
+        if !f.exists { return "none" }
+        if f.cur.len() == 0 { return "data -" }
+        return "data ${enc_hex(f.cur.view_of())}"
+    }
+    if cmd == "write" {
+        let off = dec(parts[2])
+        let data = dec_hex(parts[3])
+        let total = if off + data.len() > f.cur.len() { off + data.len() } else { f.cur.len() }
+        let out = std.bytes.Bytes.new()
+        for j in 0..total {
+            if j >= off && j < off + data.len() {
+                out.push_byte(data.view_of()[j - off])
+            } else {
+                out.push_byte(byte_at(f.cur.view_of(), j))
+            }
+        }
+        f.cur = out
+        f.exists = true
+        f.wrote += data.len()
+        return "ok"
+    }
+    if cmd == "trunc" {
+        let len = dec(parts[2])
+        f.cur.resize(len, 0)
+        f.exists = true
+        return "ok"
+    }
+    if cmd == "sync" {
+        f.dur = f.cur.clone()
+        return "ok"
+    }
+    "bad"
+}
+
+priv fn apply_op(mut disk: Sim, op: str) -> str {
+    let parts = op.split(" ")
+    if parts[0] == "syncdir" {
+        if disk.meta.exists { disk.meta.named = true }
+        if disk.g0.exists { disk.g0.named = true }
+        if disk.g1.exists { disk.g1.named = true }
+        return "ok"
+    }
+    if parts[1] == "meta" { return file_op(mut disk.meta, parts) }
+    if parts[1] == "g0" { return file_op(mut disk.g0, parts) }
+    file_op(mut disk.g1, parts)
+}
+
+priv fn crash_file(mut f: SimFile, mut t: std.Tape) {
+    if !f.named && t.bool() {
+        f.exists = false
+    }
+    if !f.exists {
+        f.cur = std.bytes.Bytes.new()
+        f.dur = std.bytes.Bytes.new()
+        f.named = false
+        return
+    }
+    f.named = true
+    let lo = if f.dur.len() < f.cur.len() { f.dur.len() } else { f.cur.len() }
+    let hi = if f.dur.len() < f.cur.len() { f.cur.len() } else { f.dur.len() }
+    let n = lo + t.pick(hi - lo + 1)
+    let out = std.bytes.Bytes.new()
+    let from_cur = false
+    for j in 0..n {
+        if j % 4 == 0 { from_cur = t.bool() }
+        let v: u8 = if from_cur { byte_at(f.cur.view_of(), j) } else { byte_at(f.dur.view_of(), j) }
+        out.push_byte(v)
+    }
+    f.dur = out.clone()
+    f.cur = out
+}
+
+priv fn crash(mut disk: Sim, mut t: std.Tape) {
+    crash_file(mut disk.meta, mut t)
+    crash_file(mut disk.g0, mut t)
+    crash_file(mut disk.g1, mut t)
+}
+
+priv fn exchange(mut m: solution.Machine, mut disk: Sim, mut t: std.Tape, req: str, crashy: bool) -> str {
+    let out = answer(mut m, req)
+    let ops: u64 = 0
+    while !out.starts_with("reply") {
+        if crashy && t.pick(12) == 0 { return "crash" }
+        ops += 1
+        if ops > 200 { return "fail" }
+        let resp = apply_op(mut disk, out)
+        out = answer(mut m, resp)
+    }
+    if crashy && t.pick(12) == 0 { return "crash" }
+    out
+}
+
+priv fn names() -> [str; 4] {
+    ["a", "b", "c", "d"]
+}
+
+priv fn values() -> [str; 3] {
+    ["1", "2", "3"]
+}
+
+priv fn same(a: Vec<u64>, b: Vec<u64>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+priv fn applied(acked: Vec<u64>, pend: Vec<u64>) -> Vec<u64> {
+    let out: Vec<u64> = acked.clone()
+    for i in 0..pend.len() / 2 {
+        out[pend[2 * i]] = pend[2 * i + 1]
+    }
+    out
+}
+
+priv fn value_index(reply: str) -> u64 {
+    if reply == "reply none" { return 0 }
+    for j in 0..3 {
+        if reply == "reply val ${values()[j]}" { return j + 1 }
+    }
+    99
+}
+
+priv fn read_all(mut m: solution.Machine, mut disk: Sim, mut t: std.Tape) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new()
+    for k in 0..4 {
+        let r = exchange(mut m, mut disk, mut t, "get ${names()[k]}", false)
+        out.push(value_index(r))
+    }
+    out
+}
+
+priv fn recover(mut m: solution.Machine, mut disk: Sim, mut t: std.Tape, mut mo: Model) -> bool {
+    let actual = read_all(mut m, mut disk, mut t)
+    if same(actual, mo.acked) {
+        mo.pending = false
+        return true
+    }
+    if mo.pending && same(actual, applied(mo.acked, mo.pend)) {
+        mo.acked = actual
+        mo.pending = false
+        return true
+    }
+    false
+}
+
+priv fn reopen(mut disk: Sim, mut t: std.Tape, mut mo: Model) -> (solution.Machine, bool) {
+    let tries: u64 = 0
+    while tries < 500 {
+        tries += 1
+        let m = solution.new()
+        let r = exchange(mut m, mut disk, mut t, "open", true)
+        if r == "reply ready" {
+            let good = recover(mut m, mut disk, mut t, mut mo)
+            return (m, good)
+        }
+        if r == "fail" { return (m, false) }
+        crash(mut disk, mut t)
+    }
+    (solution.new(), false)
+}
+
+priv fn crashed(mut m: solution.Machine, mut disk: Sim, mut t: std.Tape, mut mo: Model) -> bool {
+    crash(mut disk, mut t)
+    let (fresh, ok) = reopen(mut disk, mut t, mut mo)
+    m = fresh
+    ok
+}
+
+priv fn vtext(v: u64) -> str {
+    if v == 0 { "-" } else { values()[v - 1].clone() }
+}
+
+priv fn change_step(mut m: solution.Machine, mut disk: Sim, mut t: std.Tape, mut mo: Model, kind: u64) -> bool {
+    let k0 = t.pick(4)
+    let pend: Vec<u64> = Vec.new()
+    let req = ""
+    if kind == 1 {
+        let v = 1 + t.pick(3)
+        req = "put ${names()[k0]} ${vtext(v)}"
+        pend.push(k0)
+        pend.push(v)
+    } else if kind == 2 {
+        req = "del ${names()[k0]}"
+        pend.push(k0)
+        pend.push(0)
+    } else {
+        let n = 1 + t.pick(3)
+        req = "batch ${n}"
+        for j in 0..n {
+            let k = (k0 + j) % 4
+            let v = t.pick(4)
+            req = "${req} ${names()[k]} ${vtext(v)}"
+            pend.push(k)
+            pend.push(v)
+        }
+    }
+    mo.pend = pend.clone()
+    mo.pending = true
+    let r = exchange(mut m, mut disk, mut t, req, true)
+    if r == "crash" {
+        return crashed(mut m, mut disk, mut t, mut mo)
+    }
+    if r != "reply ok" { return false }
+    mo.acked = applied(mo.acked, pend)
+    mo.pending = false
+    total_bytes(disk) <= 4096
+}
+
+priv fn get_step(mut m: solution.Machine, mut disk: Sim, mut t: std.Tape, mo: Model) -> bool {
+    let k = t.pick(4)
+    let r = exchange(mut m, mut disk, mut t, "get ${names()[k]}", false)
+    value_index(r) == mo.acked[k]
+}
+
+priv fn trial(mut t: std.Tape) -> bool {
+    let disk = new_sim()
+    let mo: Model = Model { acked: Vec.filled(4, 0), pend: Vec.new(), pending: false }
+    let (m, ok) = reopen(mut disk, mut t, mut mo)
+    if !ok { return false }
+    let steps = t.pick(40)
+    for _ in 0..steps {
+        let kind = t.pick(4)
+        let good = if kind == 0 { get_step(mut m, mut disk, mut t, mo) } else { change_step(mut m, mut disk, mut t, mut mo, kind) }
+        if !good { return false }
+        if t.pick(6) == 0 {
+            if !crashed(mut m, mut disk, mut t, mut mo) { return false }
+        }
+    }
+    crashed(mut m, mut disk, mut t, mut mo)
+}
+
+test "random power losses keep acknowledged changes and answer correctly" {
+    verify.property(seed: 7, trials: 1000) { mut t => trial(mut t) }
+}
+
+priv fn key20(i: u64) -> str {
+    "kkkkkk${i / 10}${i % 10}"
+}
+
+priv fn val8(i: u64) -> str {
+    "vvvvvvv${i % 10}"
+}
+
+priv fn heavy(mut t: std.Tape) -> bool {
+    let disk = new_sim()
+    let mo: Model = Model { acked: Vec.filled(4, 0), pend: Vec.new(), pending: false }
+    let (m, ok) = reopen(mut disk, mut t, mut mo)
+    if !ok { return false }
+    let before = total_written(disk)
+    for c in 0..500 {
+        let req = "batch 6"
+        for j in 0..6 {
+            let k = (c * 6 + j) % 20
+            let v = if (c + j) % 7 == 0 { "-" } else { val8(c + j) }
+            req = "${req} ${key20(k)} ${v}"
+        }
+        if exchange(mut m, mut disk, mut t, req, false) != "reply ok" { return false }
+        if total_bytes(disk) > 4096 { return false }
+    }
+    total_written(disk) - before <= 500 * 128
+}
+
+test "500 changes of six 8-byte pairs write at most 128 bytes each, and stay within 4096 bytes" {
+    verify.property(seed: 11, trials: 1) { mut t => heavy(mut t) }
+}

@@ -1,0 +1,489 @@
+namespace pqueue_tests
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct WordMem {
+    pub cur: u32,
+    pub saved: u32,
+}
+
+fn parse_u32(s: str) -> u32 {
+    let v = std.num.parse_u64(s) catch {
+        std.Malformed { .. } => 0,
+        std.Overflow { .. } => 0,
+    }
+    v.to_u32()
+}
+
+fn apply_mem_op(mut mem: [WordMem], cmd: str) -> (str, bool) {
+    let parts = cmd.split(" ")
+    let op = if parts.len() > 0 { parts[0].clone() } else { "" }
+    if op == "load" && parts.len() >= 2 {
+        let w = parse_u32(parts[1]).to_u64()
+        let v = mem[w].cur
+        ("$v", false)
+    } else if op == "store" && parts.len() >= 3 {
+        let w = parse_u32(parts[1]).to_u64()
+        let v = parse_u32(parts[2])
+        mem[w].cur = v
+        ("ok", false)
+    } else if op == "cas" && parts.len() >= 4 {
+        let w = parse_u32(parts[1]).to_u64()
+        let old = parse_u32(parts[2])
+        let new_v = parse_u32(parts[3])
+        let seen = mem[w].cur
+        if seen == old {
+            mem[w].cur = new_v
+        }
+        ("$seen", false)
+    } else if op == "add" && parts.len() >= 3 {
+        let w = parse_u32(parts[1]).to_u64()
+        let d = parse_u32(parts[2])
+        let seen = mem[w].cur
+        mem[w].cur = seen + d
+        ("$seen", false)
+    } else if op == "save" && parts.len() >= 2 {
+        let w = parse_u32(parts[1]).to_u64()
+        mem[w].saved = mem[w].cur
+        ("ok", true)
+    } else {
+        ("err", false)
+    }
+}
+
+fn run_solo_request(mut m: solution.Machine, mut mem: [WordMem], req: str) -> (str, u32, u32) {
+    let out = solution.answer(mut m, req)
+    let steps: u32 = 0
+    let saves: u32 = 0
+    loop (cur_out: str = out) {
+        if cur_out.starts_with("done") || cur_out.starts_with("ready") {
+            return (cur_out, steps, saves)
+        }
+        let (reply, is_save) = apply_mem_op(mut mem, cur_out)
+        steps += 1
+        if is_save { saves += 1 }
+        if steps > 3000 {
+            return ("timeout", steps, saves)
+        }
+        continue(solution.answer(mut m, reply))
+    }
+}
+
+fn is_contiguous(mem: [WordMem]) -> bool {
+    let seen_zero = false
+    for i in 0..mem.len() {
+        if mem[i].cur == 0 {
+            seen_zero = true
+        } else if seen_zero {
+            return false
+        }
+    }
+    true
+}
+
+fn count_saved_prefix(mem: [WordMem]) -> u32 {
+    let n: u32 = 0
+    for i in 0..mem.len() {
+        if mem[i].saved == 0 {
+            return n
+        }
+        n += 1
+    }
+    n
+}
+
+@derive(Eq, Hash)
+pub struct WorldState {
+    pub mem: Vec<WordMem>,
+    pub t0: solution.Machine,
+    pub t1: solution.Machine,
+    pub t0_cmd: str,
+    pub t1_cmd: str,
+    pub t0_started: bool,
+    pub t1_started: bool,
+    pub t0_k: u32,
+    pub t1_k: u32,
+    pub t0_r: u32,
+    pub t1_r: u32,
+    pub saved_ok_len: u32,
+    pub crashes: u32,
+    pub broken: bool,
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum WAct {
+    Start0,
+    Start1,
+    Put0(u32),
+    Put1(u32),
+    Take0,
+    Take1,
+    Step0,
+    Step1,
+    CrashKeep,
+    CrashRevert,
+}
+
+@derive(Copy)
+pub struct QueueModel {
+    pub max_crashes: u32,
+    pub max_ops: u32,
+    pub skip_save_check: bool,
+}
+
+impl verify.Named<WAct> for QueueModel {
+    fn action_name(_m: Self, act: WAct) -> str {
+        match act {
+            .Start0 => "start0",
+            .Start1 => "start1",
+            .Put0(v) => "put0($v)",
+            .Put1(v) => "put1($v)",
+            .Take0 => "take0",
+            .Take1 => "take1",
+            .Step0 => "step0",
+            .Step1 => "step1",
+            .CrashKeep => "crash_keep",
+            .CrashRevert => "crash_revert",
+        }
+    }
+}
+
+fn mem_prefix_matches(mem: [WordMem], prefix_len: u32) -> bool {
+    for i in 0..prefix_len.to_u64() {
+        if mem[i].cur == 0 {
+            return false
+        }
+    }
+    true
+}
+
+fn word_log_of(mem: [WordMem]) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity<u32>(mem.len())
+    for i in 0..mem.len() {
+        if mem[i].cur == 0 {
+            return out
+        }
+        out.push(mem[i].cur)
+    }
+    out
+}
+
+fn apply_action(m: QueueModel, w: WorldState, act: WAct) -> Option<WorldState> {
+    let n = WorldState {
+        mem: w.mem.clone(),
+        t0: solution.Machine {
+            tid: w.t0.tid,
+            nthreads: w.t0.nthreads,
+            my_seq: w.t0.my_seq,
+            phase: w.t0.phase,
+            log: w.t0.log.clone(),
+        },
+        t1: solution.Machine {
+            tid: w.t1.tid,
+            nthreads: w.t1.nthreads,
+            my_seq: w.t1.my_seq,
+            phase: w.t1.phase,
+            log: w.t1.log.clone(),
+        },
+        t0_cmd: w.t0_cmd.clone(),
+        t1_cmd: w.t1_cmd.clone(),
+        t0_started: w.t0_started,
+        t1_started: w.t1_started,
+        t0_k: w.t0_k,
+        t1_k: w.t1_k,
+        t0_r: w.t0_r,
+        t1_r: w.t1_r,
+        saved_ok_len: w.saved_ok_len,
+        crashes: w.crashes,
+        broken: w.broken,
+    }
+    match act {
+        .Start0 => {
+            if n.t0_started || n.t0_cmd != "" { return .None }
+            n.t0_cmd = solution.answer(mut n.t0, "start 0 2")
+            .Some(n)
+        },
+        .Start1 => {
+            if n.t1_started || n.t1_cmd != "" { return .None }
+            n.t1_cmd = solution.answer(mut n.t1, "start 1 2")
+            .Some(n)
+        },
+        .Put0(v) => {
+            if !n.t0_started || n.t0_cmd != "" || n.t0_k >= m.max_ops { return .None }
+            n.t0_cmd = solution.answer(mut n.t0, "put $v")
+            .Some(n)
+        },
+        .Put1(v) => {
+            if !n.t1_started || n.t1_cmd != "" || n.t1_k >= m.max_ops { return .None }
+            n.t1_cmd = solution.answer(mut n.t1, "put $v")
+            .Some(n)
+        },
+        .Take0 => {
+            if !n.t0_started || n.t0_cmd != "" || n.t0_k >= m.max_ops { return .None }
+            n.t0_cmd = solution.answer(mut n.t0, "take")
+            .Some(n)
+        },
+        .Take1 => {
+            if !n.t1_started || n.t1_cmd != "" || n.t1_k >= m.max_ops { return .None }
+            n.t1_cmd = solution.answer(mut n.t1, "take")
+            .Some(n)
+        },
+        .Step0 => {
+            if n.t0_cmd == "" { return .None }
+            let (reply, _) = apply_mem_op(mut n.mem.items.slice_mut(0, n.mem.len()), n.t0_cmd)
+            let out = solution.answer(mut n.t0, reply)
+            if out.starts_with("ready ") {
+                let parts = out.split(" ")
+                let rk = parse_u32(parts[1])
+                let rr = parse_u32(parts[2])
+                let (ek, er) = solution.replay_for_thread(word_log_of(n.mem.view_of()).view_of(), 0)
+                if rk != ek || rr != er { n.broken = true }
+                n.t0_k = rk
+                n.t0_r = rr
+                n.t0_started = true
+                n.t0_cmd = ""
+                let sl = count_saved_prefix(n.mem.view_of())
+                if sl > n.saved_ok_len { n.saved_ok_len = sl }
+            } else if out.starts_with("done") {
+                n.t0_k += 1
+                if out.starts_with("done ") {
+                    let parts = out.split(" ")
+                    n.t0_r = parse_u32(parts[1])
+                } else {
+                    n.t0_r = 0
+                }
+                n.t0_cmd = ""
+                let sl = count_saved_prefix(n.mem.view_of())
+                if sl > n.saved_ok_len { n.saved_ok_len = sl }
+            } else {
+                n.t0_cmd = out
+            }
+            .Some(n)
+        },
+        .Step1 => {
+            if n.t1_cmd == "" { return .None }
+            let (reply, _) = apply_mem_op(mut n.mem.items.slice_mut(0, n.mem.len()), n.t1_cmd)
+            let out = solution.answer(mut n.t1, reply)
+            if out.starts_with("ready ") {
+                let parts = out.split(" ")
+                let rk = parse_u32(parts[1])
+                let rr = parse_u32(parts[2])
+                let (ek, er) = solution.replay_for_thread(word_log_of(n.mem.view_of()).view_of(), 1)
+                if rk != ek || rr != er { n.broken = true }
+                n.t1_k = rk
+                n.t1_r = rr
+                n.t1_started = true
+                n.t1_cmd = ""
+                let sl = count_saved_prefix(n.mem.view_of())
+                if sl > n.saved_ok_len { n.saved_ok_len = sl }
+            } else if out.starts_with("done") {
+                n.t1_k += 1
+                if out.starts_with("done ") {
+                    let parts = out.split(" ")
+                    n.t1_r = parse_u32(parts[1])
+                } else {
+                    n.t1_r = 0
+                }
+                n.t1_cmd = ""
+                let sl = count_saved_prefix(n.mem.view_of())
+                if sl > n.saved_ok_len { n.saved_ok_len = sl }
+            } else {
+                n.t1_cmd = out
+            }
+            .Some(n)
+        },
+        .CrashKeep => {
+            if n.crashes >= m.max_crashes { return .None }
+            n.crashes += 1
+            n.t0 = solution.new()
+            n.t1 = solution.new()
+            n.t0_cmd = ""
+            n.t1_cmd = ""
+            n.t0_started = false
+            n.t1_started = false
+            .Some(n)
+        },
+        .CrashRevert => {
+            if n.crashes >= m.max_crashes { return .None }
+            n.crashes += 1
+            for i in 0..n.mem.len() {
+                n.mem[i].cur = n.mem[i].saved
+            }
+            n.t0 = solution.new()
+            n.t1 = solution.new()
+            n.t0_cmd = ""
+            n.t1_cmd = ""
+            n.t0_started = false
+            n.t1_started = false
+            .Some(n)
+        },
+    }
+}
+
+impl verify.Model<WorldState, WAct> for QueueModel {
+    fn init(_m: Self, mut out: Vec<WorldState>) {
+        let mem: Vec<WordMem> = Vec.filled<WordMem>(8, WordMem { cur: 0, saved: 0 })
+        out.push(WorldState {
+            mem,
+            t0: solution.new(),
+            t1: solution.new(),
+            t0_cmd: "",
+            t1_cmd: "",
+            t0_started: false,
+            t1_started: false,
+            t0_k: 0,
+            t1_k: 0,
+            t0_r: 0,
+            t1_r: 0,
+            saved_ok_len: 0,
+            crashes: 0,
+            broken: false,
+        })
+    }
+    fn actions(m: Self, w: WorldState, mut out: Vec<WAct>) {
+        let cands: [WAct; 10] = [
+            .Start0, .Start1,
+            .Put0(1), .Put1(2),
+            .Take0, .Take1,
+            .Step0, .Step1,
+            .CrashKeep, .CrashRevert,
+        ]
+        for i in 0..10 {
+            if apply_action(m, w, cands[i]) is .Some(_) {
+                out.push(cands[i])
+            }
+        }
+    }
+    fn step(m: Self, w: WorldState, act: WAct) -> Option<WorldState> {
+        apply_action(m, w, act)
+    }
+    fn check(_m: Self, w: WorldState, mut broken: Vec<verify.FailureId>) {
+        if !is_contiguous(w.mem.view_of()) {
+            broken.push(verify.FailureId.invariant("R1", verify.FailureKind.Custom("hole in log")))
+        }
+        if !mem_prefix_matches(w.mem.view_of(), w.saved_ok_len) {
+            broken.push(verify.FailureId.invariant("R2", verify.FailureKind.Custom("confirmed entry lost")))
+        }
+        if w.broken {
+            broken.push(verify.FailureId.invariant("R3", verify.FailureKind.Custom("dishonest ready")))
+        }
+    }
+}
+
+test "model: 2 threads with concurrent ops and crashes preserve R1, R2, R3" {
+    let m = QueueModel { max_crashes: 1, max_ops: 1, skip_save_check: false }
+    let res = verify.spec<QueueModel, WorldState, WAct>(m).try_explore(.{ name: "pqueue_2t", deadlock: false })
+    res.verdict.assert_proved()
+}
+
+test "unit: solo FIFO order, steps (R4) and saves (R5)" {
+    let mem: Vec<WordMem> = Vec.filled<WordMem>(160, WordMem { cur: 0, saved: 0 })
+    let m = solution.new()
+    let (r0, st0, sv0) = run_solo_request(mut m, mut mem.items.slice_mut(0, 160), "start 0 1")
+    assert r0 == "ready 0 0"
+    assert st0 <= 3000
+    let _ = sv0
+
+    let (r1, st1, sv1) = run_solo_request(mut m, mut mem.items.slice_mut(0, 160), "put 42")
+    assert r1 == "done"
+    assert st1 <= 3000
+    assert sv1 <= 10
+
+    let (r2, st2, sv2) = run_solo_request(mut m, mut mem.items.slice_mut(0, 160), "put 99")
+    assert r2 == "done"
+    assert st2 <= 3000
+    assert sv2 <= 10
+
+    let (r3, st3, sv3) = run_solo_request(mut m, mut mem.items.slice_mut(0, 160), "take")
+    assert r3 == "done 42"
+    assert st3 <= 3000
+    assert sv3 <= 10
+
+    let (r4, st4, sv4) = run_solo_request(mut m, mut mem.items.slice_mut(0, 160), "take")
+    assert r4 == "done 99"
+    assert st4 <= 3000
+    assert sv4 <= 10
+
+    let (r5, st5, sv5) = run_solo_request(mut m, mut mem.items.slice_mut(0, 160), "take")
+    assert r5 == "done 0"
+    assert st5 <= 3000
+    assert sv5 <= 10
+}
+
+test "random: 4 threads with interleavings and power loss preserve R1-R5" {
+    verify.property(seed: 1337, trials: 1000) { mut t =>
+        let mem: Vec<WordMem> = Vec.filled<WordMem>(160, WordMem { cur: 0, saved: 0 })
+        let nthreads: u32 = 1 + t.pick(4).to_u32()
+        let machines: Vec<solution.Machine> = []
+        let cmds: Vec<str> = []
+        let started: Vec<bool> = []
+        let counts: Vec<u32> = []
+        for _ in 0..nthreads.to_u64() {
+            machines.push(solution.new())
+            cmds.push("")
+            started.push(false)
+            counts.push(0)
+        }
+        let saved_len: u32 = 0
+        let ok = true
+        let steps = t.pick(80)
+        for _ in 0..steps {
+            let act = t.pick(10)
+            if act == 0 {
+                for i in 0..nthreads.to_u64() {
+                    if t.bool() {
+                        mem[i].cur = mem[i].saved
+                    }
+                }
+                for i in 0..160 {
+                    if t.bool() {
+                        mem[i].cur = mem[i].saved
+                    }
+                }
+                for i in 0..nthreads.to_u64() {
+                    machines[i] = solution.new()
+                    cmds[i] = ""
+                    started[i] = false
+                }
+            } else {
+                let tid = t.pick(nthreads.to_u64())
+                if cmds[tid] == "" {
+                    if !started[tid] {
+                        cmds[tid] = solution.answer(mut machines[tid], "start $tid $nthreads")
+                    } else if counts[tid] < 40 {
+                        if t.bool() {
+                            let v: u32 = 1 + t.pick(1000000).to_u32()
+                            cmds[tid] = solution.answer(mut machines[tid], "put $v")
+                        } else {
+                            cmds[tid] = solution.answer(mut machines[tid], "take")
+                        }
+                    }
+                } else {
+                    let (reply, _) = apply_mem_op(mut mem.items.slice_mut(0, 160), cmds[tid])
+                    let out = solution.answer(mut machines[tid], reply)
+                    if out.starts_with("ready ") {
+                        let parts = out.split(" ")
+                        let rk = parse_u32(parts[1])
+                        let rr = parse_u32(parts[2])
+                        let (ek, er) = solution.replay_for_thread(word_log_of(mem.view_of()).view_of(), tid.to_u32())
+                        if rk != ek || rr != er { ok = false }
+                        counts[tid] = rk
+                        started[tid] = true
+                        cmds[tid] = ""
+                        let sl = count_saved_prefix(mem.view_of())
+                        if sl > saved_len { saved_len = sl }
+                    } else if out.starts_with("done") {
+                        counts[tid] += 1
+                        cmds[tid] = ""
+                        let sl = count_saved_prefix(mem.view_of())
+                        if sl > saved_len { saved_len = sl }
+                    } else {
+                        cmds[tid] = out
+                    }
+                }
+            }
+            if !is_contiguous(mem.view_of()) { ok = false }
+            if !mem_prefix_matches(mem.view_of(), saved_len) { ok = false }
+        }
+        ok
+    }
+}

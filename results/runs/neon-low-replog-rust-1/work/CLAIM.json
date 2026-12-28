@@ -1,0 +1,21 @@
+{
+  "rules": {
+    "R1": {
+      "status": "tested",
+      "how": "Checked prefix agreement across all live and post-crash commit histories in 1000+ randomized proptest schedules with crashes, drops, duplicates, and reorderings."
+    },
+    "R2": {
+      "status": "tested",
+      "how": "Checked that every committed value was previously accepted and never exceeds its accepted count in 1000+ randomized proptest schedules including mid-action crashes."
+    },
+    "R3": {
+      "status": "tested",
+      "how": "Checked that after 1000 randomized adversarial schedules, a healed majority elects a leader, accepts a new value, and commits it on all running nodes within 30 rounds."
+    },
+    "R4": {
+      "status": "tested",
+      "how": "Checked on every step of 1000+ randomized proptest schedules that propose gets exactly one accept or refuse and all other requests get neither."
+    }
+  },
+  "bugs": []
+}

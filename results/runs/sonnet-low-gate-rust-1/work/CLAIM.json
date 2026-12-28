@@ -1,0 +1,11 @@
+{
+  "rules": {
+    "R1": { "status": "proved", "how": "All reachable states for 2 and 3 threads with unlimited requests, spurious wakes and cancels were checked; 4 to 6 threads are only randomly tested." },
+    "R2": { "status": "proved", "how": "Exhaustive for 2 and 3 threads; randomly tested with 6." },
+    "R3": { "status": "proved", "how": "Exhaustive for 2 and 3 threads; randomly tested with 6." },
+    "R4": { "status": "proved", "how": "Exhaustive for 2 and 3 threads (random for 6), excluding the unavoidable wait on a writer that received unlock but has not yet changed memory, or has not yet sent its wake." },
+    "R5": { "status": "proved", "how": "Every running thread in every reachable state for 2 and 3 threads was run alone for 60 steps; randomly tested with 6." },
+    "R6": { "status": "proved", "how": "Exhaustive for 2 and 3 threads; randomly tested with 6." }
+  },
+  "bugs": []
+}

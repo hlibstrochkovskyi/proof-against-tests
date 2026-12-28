@@ -1,0 +1,437 @@
+namespace solution
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Role { Follower, Candidate, Leader }
+
+@derive(Eq, Hash)
+pub struct Entry {
+    pub term: u64,
+    pub val: str,
+}
+
+pub struct Machine {
+    pub me: u64,
+    pub n: u64,
+    pub term: u64,
+    pub voted_for: u64,
+    pub log: Vec<Entry>,
+    pub role: Role,
+    pub commit_index: u64,
+    pub votes: u64,
+    pub next_index: Vec<u64>,
+    pub match_index: Vec<u64>,
+    pub started: bool,
+}
+
+pub fn new() -> Machine {
+    Machine {
+        me: 0,
+        n: 0,
+        term: 0,
+        voted_for: 0,
+        log: [],
+        role: .Follower,
+        commit_index: 0,
+        votes: 0,
+        next_index: [],
+        match_index: [],
+        started: false,
+    }
+}
+
+fn parse_u64_or_zero(s: str) -> u64 {
+    std.num.parse_u64(s) ?? 0
+}
+
+fn majority(n: u64) -> u64 {
+    n / 2 + 1
+}
+
+fn last_log_index(m: Machine) -> u64 {
+    m.log.len()
+}
+
+fn last_log_term(m: Machine) -> u64 {
+    let l = m.log.len()
+    if l == 0 { 0 } else { m.log[l - 1].term }
+}
+
+fn term_at(m: Machine, idx: u64) -> u64 {
+    if idx == 0 || idx > m.log.len() { 0 } else { m.log[idx - 1].term }
+}
+
+fn count_bits(x: u64) -> u64 {
+    let v = x
+    let c: u64 = 0
+    while v > 0 {
+        c += v & 1
+        v = v >> 1
+    }
+    c
+}
+
+fn encode_blob(m: Machine) -> str {
+    let out = "t=${m.term},v=${m.voted_for},l="
+    if m.log.is_empty() {
+        out.push("-")
+    } else {
+        for i in 0..m.log.len() {
+            if i > 0 { out.push(".") }
+            let e = m.log[i]
+            out.push("${e.term}:${e.val}")
+        }
+    }
+    out
+}
+
+fn decode_blob(blob: str) -> (u64, u64, Vec<Entry>) {
+    let term: u64 = 0
+    let voted_for: u64 = 0
+    let log: Vec<Entry> = []
+    if blob == "-" || blob.is_empty() {
+        return (term, voted_for, log)
+    }
+    let parts = blob.split(",")
+    for i in 0..parts.len() {
+        let p = parts[i]
+        if p.starts_with("t=") {
+            term = parse_u64_or_zero(p[2..p.len()])
+        } else if p.starts_with("v=") {
+            voted_for = parse_u64_or_zero(p[2..p.len()])
+        } else if p.starts_with("l=") {
+            let ls = p[2..p.len()].clone()
+            if ls != "-" && !ls.is_empty() {
+                let items = ls.split(".")
+                for j in 0..items.len() {
+                    let it = items[j]
+                    let kv = it.split(":")
+                    if kv.len() == 2 {
+                        let et = parse_u64_or_zero(kv[0])
+                        log.push(Entry { term: et, val: kv[1].clone() })
+                    }
+                }
+            }
+        }
+    }
+    (term, voted_for, log)
+}
+
+fn push_action(mut actions: Vec<str>, a: str) {
+    actions.push(a.clone())
+}
+
+fn format_actions(actions: Vec<str>) -> str {
+    if actions.is_empty() {
+        "-"
+    } else {
+        std.text.join(actions, ";")
+    }
+}
+
+fn emit_persist(m: Machine, mut actions: Vec<str>) {
+    push_action(mut actions, "persist ${encode_blob(m)}")
+}
+
+fn emit_commits(mut m: Machine, target: u64, mut actions: Vec<str>) {
+    let cap = if target < m.log.len() { target } else { m.log.len() }
+    while m.commit_index < cap {
+        m.commit_index += 1
+        let val = m.log[m.commit_index - 1].val.clone()
+        push_action(mut actions, "commit $val")
+    }
+}
+
+fn build_append_entries(m: Machine, peer: u64) -> str {
+    let ni = m.next_index[peer - 1]
+    let prev_idx = if ni > 1 { ni - 1 } else { 0 }
+    let prev_term = term_at(m, prev_idx)
+    let es = ""
+    if prev_idx >= m.log.len() {
+        es = "-"
+    } else {
+        for i in prev_idx..m.log.len() {
+            if i > prev_idx { es.push(",") }
+            let e = m.log[i]
+            es.push("${e.term}=${e.val}")
+        }
+    }
+    "AE:${m.term}:$prev_idx:$prev_term:${m.commit_index}:$es"
+}
+
+fn send_append_to_all(m: Machine, mut actions: Vec<str>) {
+    for p in 1..=m.n {
+        if p == m.me { continue }
+        let payload = build_append_entries(m, p)
+        push_action(mut actions, "send $p $payload")
+    }
+}
+
+fn become_follower(mut m: Machine, new_term: u64) -> bool {
+    let changed = false
+    if new_term > m.term {
+        m.term = new_term
+        m.voted_for = 0
+        changed = true
+    }
+    m.role = .Follower
+    m.votes = 0
+    changed
+}
+
+fn become_leader(mut m: Machine, mut actions: Vec<str>) {
+    m.role = .Leader
+    m.next_index.clear()
+    m.match_index.clear()
+    let ni = m.log.len() + 1
+    for _ in 0..m.n {
+        m.next_index.push(ni)
+        m.match_index.push(0)
+    }
+    send_append_to_all(m, mut actions)
+}
+
+fn try_advance_commit(mut m: Machine, mut actions: Vec<str>) {
+    if m.role != .Leader { return }
+    let old_ci = m.commit_index
+    let l = m.log.len()
+    let new_ci = old_ci
+    let idx = old_ci + 1
+    while idx <= l {
+        if m.log[idx - 1].term == m.term {
+            let count: u64 = 1
+            for p in 1..=m.n {
+                if p == m.me { continue }
+                if m.match_index[p - 1] >= idx {
+                    count += 1
+                }
+            }
+            if count >= majority(m.n) {
+                new_ci = idx
+            }
+        }
+        idx += 1
+    }
+    if new_ci > old_ci {
+        emit_commits(mut m, new_ci, mut actions)
+        send_append_to_all(m, mut actions)
+    }
+}
+
+fn handle_start(mut m: Machine, me: u64, n: u64, blob: str) {
+    let (term, voted_for, log) = decode_blob(blob)
+    m.me = me
+    m.n = n
+    m.term = term
+    m.voted_for = voted_for
+    m.log = log
+    m.role = .Follower
+    m.commit_index = 0
+    m.votes = 0
+    m.next_index.clear()
+    m.match_index.clear()
+    m.started = true
+}
+
+fn handle_timeout(mut m: Machine, mut actions: Vec<str>) {
+    if !m.started || m.role == .Leader { return }
+    m.term += 1
+    m.role = .Candidate
+    m.voted_for = m.me
+    m.votes = 1 << (m.me - 1)
+    emit_persist(m, mut actions)
+    let li = last_log_index(m)
+    let lt = last_log_term(m)
+    for p in 1..=m.n {
+        if p == m.me { continue }
+        push_action(mut actions, "send $p RV:${m.term}:$li:$lt")
+    }
+}
+
+fn handle_beat(mut m: Machine, mut actions: Vec<str>) {
+    if !m.started { return }
+    if m.role == .Leader {
+        send_append_to_all(m, mut actions)
+    }
+}
+
+fn handle_propose(mut m: Machine, val: str, mut actions: Vec<str>) {
+    if !m.started || m.role != .Leader {
+        push_action(mut actions, "refuse")
+        return
+    }
+    push_action(mut actions, "accept")
+    m.log.push(Entry { term: m.term, val: val.clone() })
+    emit_persist(m, mut actions)
+    send_append_to_all(m, mut actions)
+}
+
+fn is_up_to_date(m: Machine, cand_idx: u64, cand_term: u64) -> bool {
+    let my_term = last_log_term(m)
+    let my_idx = last_log_index(m)
+    if cand_term != my_term {
+        cand_term > my_term
+    } else {
+        cand_idx >= my_idx
+    }
+}
+
+fn handle_rv(mut m: Machine, from: u64, parts: Vec<str>, mut actions: Vec<str>) {
+    if parts.len() < 4 { return }
+    let rterm = parse_u64_or_zero(parts[1])
+    let cand_idx = parse_u64_or_zero(parts[2])
+    let cand_term = parse_u64_or_zero(parts[3])
+    if rterm < m.term {
+        push_action(mut actions, "send $from RVOK:${m.term}:0")
+        return
+    }
+    let dirty = become_follower(mut m, rterm)
+    let grant = false
+    if (m.voted_for == 0 || m.voted_for == from) && is_up_to_date(m, cand_idx, cand_term) {
+        m.voted_for = from
+        dirty = true
+        grant = true
+    }
+    if dirty {
+        emit_persist(m, mut actions)
+    }
+    let g: u64 = if grant { 1 } else { 0 }
+    push_action(mut actions, "send $from RVOK:${m.term}:$g")
+}
+
+fn handle_rvok(mut m: Machine, from: u64, parts: Vec<str>, mut actions: Vec<str>) {
+    if parts.len() < 3 { return }
+    let rterm = parse_u64_or_zero(parts[1])
+    let granted = parse_u64_or_zero(parts[2]) == 1
+    if rterm > m.term {
+        let _ = become_follower(mut m, rterm)
+        emit_persist(m, mut actions)
+        return
+    }
+    if m.role != .Candidate || rterm != m.term || !granted {
+        return
+    }
+    m.votes = m.votes | (1 << (from - 1))
+    if count_bits(m.votes) >= majority(m.n) {
+        become_leader(mut m, mut actions)
+    }
+}
+
+fn handle_ae(mut m: Machine, from: u64, parts: Vec<str>, mut actions: Vec<str>) {
+    if parts.len() < 6 { return }
+    let rterm = parse_u64_or_zero(parts[1])
+    let prev_idx = parse_u64_or_zero(parts[2])
+    let prev_term = parse_u64_or_zero(parts[3])
+    let leader_commit = parse_u64_or_zero(parts[4])
+    let entries_str = parts[5]
+    if rterm < m.term {
+        push_action(mut actions, "send $from AEOK:${m.term}:0:0")
+        return
+    }
+    let dirty = become_follower(mut m, rterm)
+    if prev_idx > m.log.len() || (prev_idx > 0 && m.log[prev_idx - 1].term != prev_term) {
+        if dirty { emit_persist(m, mut actions) }
+        let hint = if prev_idx > m.log.len() { m.log.len() } else { prev_idx - 1 }
+        push_action(mut actions, "send $from AEOK:${m.term}:0:$hint")
+        return
+    }
+    let idx = prev_idx
+    if entries_str != "-" && !entries_str.is_empty() {
+        let items = entries_str.split(",")
+        for i in 0..items.len() {
+            let kv = items[i].split("=")
+            if kv.len() == 2 {
+                let et = parse_u64_or_zero(kv[0])
+                let ev = kv[1]
+                idx += 1
+                if idx <= m.log.len() {
+                    if m.log[idx - 1].term != et {
+                        while m.log.len() >= idx {
+                            let _ = m.log.pop() catch { NotFound { .. } => Entry { term: 0, val: "" } }
+                        }
+                        m.log.push(Entry { term: et, val: ev.clone() })
+                        dirty = true
+                    }
+                } else {
+                    m.log.push(Entry { term: et, val: ev.clone() })
+                    dirty = true
+                }
+            }
+        }
+    }
+    if dirty {
+        emit_persist(m, mut actions)
+    }
+    let match_idx = idx
+    push_action(mut actions, "send $from AEOK:${m.term}:1:$match_idx")
+    if leader_commit > m.commit_index {
+        let target = if leader_commit < match_idx { leader_commit } else { match_idx }
+        emit_commits(mut m, target, mut actions)
+    }
+}
+
+fn handle_aeok(mut m: Machine, from: u64, parts: Vec<str>, mut actions: Vec<str>) {
+    if parts.len() < 4 { return }
+    let rterm = parse_u64_or_zero(parts[1])
+    let ok = parse_u64_or_zero(parts[2]) == 1
+    let idx = parse_u64_or_zero(parts[3])
+    if rterm > m.term {
+        let _ = become_follower(mut m, rterm)
+        emit_persist(m, mut actions)
+        return
+    }
+    if m.role != .Leader || rterm != m.term { return }
+    if ok {
+        if idx > m.match_index[from - 1] {
+            m.match_index[from - 1] = idx
+        }
+        let ni = idx + 1
+        if ni > m.next_index[from - 1] {
+            m.next_index[from - 1] = ni
+        }
+        try_advance_commit(mut m, mut actions)
+    } else {
+        let cur = m.next_index[from - 1]
+        let next_ni = if idx + 1 < cur { idx + 1 } else if cur > 1 { cur - 1 } else { 1 }
+        m.next_index[from - 1] = next_ni
+        let payload = build_append_entries(m, from)
+        push_action(mut actions, "send $from $payload")
+    }
+}
+
+fn handle_recv(mut m: Machine, from: u64, payload: str, mut actions: Vec<str>) {
+    if !m.started { return }
+    let parts = payload.split(":")
+    if parts.is_empty() { return }
+    let kind = parts[0]
+    if kind == "RV" {
+        handle_rv(mut m, from, parts, mut actions)
+    } else if kind == "RVOK" {
+        handle_rvok(mut m, from, parts, mut actions)
+    } else if kind == "AE" {
+        handle_ae(mut m, from, parts, mut actions)
+    } else if kind == "AEOK" {
+        handle_aeok(mut m, from, parts, mut actions)
+    }
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    let parts = line.split(" ")
+    if parts.is_empty() { return "-" }
+    let actions: Vec<str> = []
+    let cmd = parts[0]
+    if cmd == "start" && parts.len() >= 4 {
+        let me = parse_u64_or_zero(parts[1])
+        let n = parse_u64_or_zero(parts[2])
+        handle_start(mut m, me, n, parts[3])
+    } else if cmd == "timeout" {
+        handle_timeout(mut m, mut actions)
+    } else if cmd == "beat" {
+        handle_beat(mut m, mut actions)
+    } else if cmd == "propose" && parts.len() >= 2 {
+        handle_propose(mut m, parts[1], mut actions)
+    } else if cmd == "recv" && parts.len() >= 3 {
+        let from = parse_u64_or_zero(parts[1])
+        handle_recv(mut m, from, parts[2], mut actions)
+    }
+    format_actions(actions)
+}

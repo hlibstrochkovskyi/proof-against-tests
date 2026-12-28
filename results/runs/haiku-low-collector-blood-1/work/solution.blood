@@ -1,0 +1,332 @@
+namespace solution
+
+const EPOCH: u64 = 0
+const APPS_MAX: u64 = 4
+const SLOTS: u64 = 6
+const OBJECTS_MAX: u64 = 16
+const WORDS: u64 = 128
+
+priv fn w_busy(i: u64) -> u64 { 1 + i }
+
+priv fn w_hold(i: u64, k: u64) -> u64 { 8 + i * 6 + k }
+
+priv fn w_stamp(i: u64, o: u64) -> u64 { 32 + i * 17 + o }
+
+priv fn w_alloc(o: u64) -> u64 { 100 + o }
+
+priv fn nat(s: str) -> u64 { std.num.parse_u64(s) ?? 0 }
+
+priv fn has_bit(mask: u64, o: u64) -> bool { (mask >> o) & 1 == 1 }
+
+priv fn with_bit(mask: u64, o: u64) -> u64 { mask | (1 << o) }
+
+pub struct Heap {
+    fields: Vec<u64>
+    free: Vec<bool>
+    words: Vec<u64>
+    faults: u64
+}
+
+pub struct Port {
+    sim: bool
+    pending: std.bytes.Bytes
+    heap: Heap
+}
+
+pub struct Machine {
+    role: u64
+    me: u64
+    apps: u64
+    objects: u64
+    holds: Vec<u64>
+}
+
+pub fn wire(simulated: bool) -> Port {
+    let p = Port {
+        sim: simulated,
+        pending: std.bytes.Bytes.new(),
+        heap: Heap { fields: Vec.filled<u64>(34, 0), free: Vec.filled<bool>(17, true), words: Vec.filled<u64>(128, 0), faults: 0 },
+    }
+    p.heap.free[1] = false
+    p
+}
+
+pub fn new() -> Machine {
+    Machine { role: 0, me: 0, apps: 0, objects: 0, holds: Vec.filled<u64>(6, 0) }
+}
+
+priv fn simulate(mut h: Heap, op: str) -> str {
+    let t = op.split(" ")
+    let k = t[0]
+    if k == "load" { return "${h.words[nat(t[1])]}" }
+    if k == "store" { h.words[nat(t[1])] = nat(t[2]); return "ok" }
+    if k == "add" {
+        let seen = h.words[nat(t[1])]
+        h.words[nat(t[1])] = (seen + nat(t[2])) & 0xFFFFFFFF
+        return "$seen"
+    }
+    if k == "get" { return "${h.fields[nat(t[1]) * 2 + nat(t[2])]}" }
+    if k == "put" {
+        let o = nat(t[1])
+        if h.free[o] { h.faults += 1 }
+        h.fields[o * 2 + nat(t[2])] = nat(t[3])
+        return "ok"
+    }
+    if k == "take" {
+        let o: u64 = 2
+        while o <= 16 && !h.free[o] { o += 1 }
+        if o > 16 { h.faults += 1; return "0" }
+        h.free[o] = false
+        return "$o"
+    }
+    if k == "free" {
+        let o = nat(t[1])
+        if h.free[o] { h.faults += 1 }
+        h.free[o] = true
+        h.fields[o * 2] = 0
+        h.fields[o * 2 + 1] = 0
+        return "ok"
+    }
+    if k == "pause" { return "ok" }
+    h.faults += 1
+    return "ok"
+}
+
+priv fn exchange(mut p: Port, op: str) -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    if p.sim { return simulate(mut p.heap, op) }
+    std.sys.Stdio.write_out("$op\n")?
+    return read_line(mut p)?
+}
+
+pub fn read_line(mut p: Port) -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    loop {
+        let n = p.pending.len()
+        for i in 0..n {
+            if p.pending.view_of()[i] == '\n' {
+                let line = std.bytes.Bytes.new()
+                for j in 0..i { line.push_byte(p.pending.view_of()[j]) }
+                let rest = std.bytes.Bytes.new()
+                for j in i + 1..n { rest.push_byte(p.pending.view_of()[j]) }
+                p.pending = rest
+                return line.to_str()?
+            }
+        }
+        let chunk = std.bytes.Bytes.new()
+        if std.sys.Stdio.read_in(mut chunk)? == 0 { return "" }
+        for j in 0..chunk.len() { p.pending.push_byte(chunk.view_of()[j]) }
+    }
+}
+
+priv fn load(mut p: Port, w: u64) -> u64 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    nat(exchange(mut p, "load $w")?)
+}
+
+priv fn store(mut p: Port, w: u64, v: u64) needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let _ = exchange(mut p, "store $w $v")?
+}
+
+priv fn get(mut p: Port, o: u64, f: u64) -> u64 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    nat(exchange(mut p, "get $o $f")?)
+}
+
+priv fn put(mut p: Port, o: u64, f: u64, v: u64) needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let _ = exchange(mut p, "put $o $f $v")?
+}
+
+priv fn take(mut p: Port) -> u64 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    nat(exchange(mut p, "take")?)
+}
+
+priv fn free_obj(mut p: Port, o: u64) needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let _ = exchange(mut p, "free $o")?
+}
+
+priv fn pause(mut p: Port) needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let _ = exchange(mut p, "pause")?
+}
+
+priv fn slot_of(m: Machine, o: u64) -> u64 {
+    let k: u64 = 0
+    while k < SLOTS {
+        if m.holds[k] == o { return k + 1 }
+        k += 1
+    }
+    0
+}
+
+priv fn free_slot(m: Machine) -> u64 {
+    let k: u64 = 0
+    while k < SLOTS {
+        if m.holds[k] == 0 { return k }
+        k += 1
+    }
+    SLOTS
+}
+
+priv fn busy_off(mut p: Port, me: u64) needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    store(mut p, w_busy(me), 0)?
+}
+
+priv fn epoch_mark(mut p: Port, me: u64) -> u64 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    store(mut p, w_busy(me), 1)?
+    let e = load(mut p, EPOCH)?
+    store(mut p, w_busy(me), e + 2)?
+    e
+}
+
+priv fn stamp(mut p: Port, me: u64, o: u64, e: u64) needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    if o != 0 { store(mut p, w_stamp(me, o), e)? }
+}
+
+pub fn answer(mut m: Machine, mut p: Port, line: str) -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let t = line.split(" ")
+    let k = t[0]
+    if k == "app" {
+        m.role = 1
+        m.me = nat(t[1]) - 1
+        m.apps = nat(t[2])
+        m.objects = nat(t[3])
+        return "done"
+    }
+    if k == "collector" {
+        m.role = 2
+        m.apps = nat(t[1])
+        m.objects = nat(t[2])
+        return "done"
+    }
+    if k == "collect" { return collect(mut m, mut p)? }
+    if k == "rest" { return "done" }
+    if k == "read" { return app_read(mut m, mut p, nat(t[1]), nat(t[2]))? }
+    if k == "write" { return app_write(mut m, mut p, nat(t[1]), nat(t[2]), nat(t[3]))? }
+    if k == "new" { return app_new(mut m, mut p)? }
+    if k == "drop" { return app_drop(mut m, mut p, nat(t[1]))? }
+    "done"
+}
+
+priv fn app_read(mut m: Machine, mut p: Port, o: u64, f: u64) -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let me = m.me
+    epoch_mark(mut p, me)?
+    let v = get(mut p, o, f)?
+    if v != 0 && v != 1 && slot_of(m, v) == 0 {
+        let k = free_slot(m)
+        if k < SLOTS {
+            store(mut p, w_hold(me, k), v)?
+            m.holds[k] = v
+        }
+    }
+    busy_off(mut p, me)?
+    "done $v"
+}
+
+priv fn app_write(mut m: Machine, mut p: Port, o: u64, f: u64, v: u64) -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let me = m.me
+    epoch_mark(mut p, me)?
+    let old = get(mut p, o, f)?
+    let e = load(mut p, EPOCH)?
+    stamp(mut p, me, old, e)?
+    stamp(mut p, me, v, e)?
+    put(mut p, o, f, v)?
+    busy_off(mut p, me)?
+    "done"
+}
+
+priv fn app_new(mut m: Machine, mut p: Port) -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let me = m.me
+    epoch_mark(mut p, me)?
+    let e = load(mut p, EPOCH)?
+    let o = take(mut p)?
+    stamp(mut p, me, o, e)?
+    store(mut p, w_alloc(o), 1)?
+    let k = free_slot(m)
+    if k < SLOTS {
+        store(mut p, w_hold(me, k), o)?
+        m.holds[k] = o
+    }
+    busy_off(mut p, me)?
+    "done $o"
+}
+
+priv fn app_drop(mut m: Machine, mut p: Port, o: u64) -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let me = m.me
+    let s = slot_of(m, o)
+    if o != 1 && s != 0 {
+        epoch_mark(mut p, me)?
+        let e = load(mut p, EPOCH)?
+        stamp(mut p, me, o, e)?
+        store(mut p, w_hold(me, s - 1), 0)?
+        m.holds[s - 1] = 0
+        busy_off(mut p, me)?
+    }
+    "done"
+}
+
+priv fn touched(mut p: Port, o: u64, g: u64) -> bool needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let i: u64 = 0
+    while i < APPS_MAX {
+        if i < 4 {
+            let s = load(mut p, w_stamp(i, o))?
+            if s + 1 >= g && s != 0 { return true }
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn collect(mut m: Machine, mut p: Port) -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let g = load(mut p, EPOCH)? + 1
+    store(mut p, EPOCH, g)?
+    let i: u64 = 0
+    while i < m.apps {
+        loop {
+            let r = load(mut p, w_busy(i))?
+            if r == 0 || r >= g + 2 { break }
+            pause(mut p)?
+        }
+        i += 1
+    }
+    let mark: u64 = 2
+    let scanned: u64 = 0
+    let changed = true
+    while changed {
+        changed = false
+        pause(mut p)?
+        let i2: u64 = 0
+        while i2 < m.apps {
+            let k: u64 = 0
+            while k < SLOTS {
+                let h = load(mut p, w_hold(i2, k))?
+                if h != 0 && !has_bit(mark, h) { mark = with_bit(mark, h); changed = true }
+                k += 1
+            }
+            i2 += 1
+        }
+        let o: u64 = 2
+        while o <= m.objects {
+            if !has_bit(mark, o) && touched(mut p, o, g)? { mark = with_bit(mark, o); changed = true }
+            o += 1
+        }
+        o = 1
+        while o <= m.objects {
+            if has_bit(mark, o) && !has_bit(scanned, o) {
+                scanned = with_bit(scanned, o)
+                changed = true
+                let f: u64 = 0
+                while f < 2 {
+                    let v = get(mut p, o, f)?
+                    if v != 0 && !has_bit(mark, v) { mark = with_bit(mark, v) }
+                    f += 1
+                }
+            }
+            o += 1
+        }
+    }
+    let o: u64 = 2
+    while o <= m.objects {
+        if !has_bit(mark, o) && load(mut p, w_alloc(o))? == 1 && !touched(mut p, o, g)? {
+            store(mut p, w_alloc(o), 0)?
+            free_obj(mut p, o)?
+        }
+        o += 1
+    }
+    "done"
+}

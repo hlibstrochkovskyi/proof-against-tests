@@ -1,0 +1,70 @@
+{
+ "episodes": 126000,
+ "families": {
+  "bad network": {
+   "broken": 0,
+   "episodes": 48000
+  },
+  "bad network and crashes": {
+   "broken": 0,
+   "episodes": 72000
+  },
+  "calm": {
+   "broken": 0,
+   "episodes": 6000
+  }
+ },
+ "rules": {
+  "R0": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R1": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R2": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R3": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R4": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R5": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R6": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R7": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  }
+ },
+ "scale": 6.0,
+ "solved": true,
+ "task": "saga"
+}

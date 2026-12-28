@@ -1,0 +1,13 @@
+{
+  "rules": {
+    "R1": { "status": "tested", "how": "Randomized crash, loss, duplication and reordering schedules (200000 cases, n=3 and n=5) check every committed value against one canonical list across all nodes and restarts." },
+    "R2": { "status": "tested", "how": "The same randomized schedules check that each committed value appears no more often than it was accepted, with crashes placed between any two actions." },
+    "R3": { "status": "tested", "how": "After chaos, with a random minority down and all messages delivered per round, a randomized driver checks that a value accepted within 30 rounds is committed by every running node." },
+    "R4": { "status": "tested", "how": "Every propose gets exactly one accept or refuse and no other request does, checked on random chaos schedules and on random well-formed requests and messages." }
+  },
+  "bugs": [
+    { "rule": "R3", "found_by": "random test", "what": "A leader that accepted a value could be deposed by a stale candidate's vote request, leaving no leader and no timer to recover; fixed by beat-driven elections." },
+    { "rule": "R3", "found_by": "random test", "what": "Refused vote requests triggered new campaigns that ping-ponged between nodes forever (message storm); removed the trigger." },
+    { "rule": "R3", "found_by": "random test", "what": "A stale candidate that campaigned on every beat kept raising its term, so a fresher node could never win; fixed with a cooldown and pre-vote." }
+  ]
+}

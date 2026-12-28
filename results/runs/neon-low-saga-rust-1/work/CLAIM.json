@@ -1,0 +1,33 @@
+{
+  "rules": {
+    "R1": {
+      "status": "proved",
+      "how": "Exhaustive BFS over all reachable coordinator, service, network, and crash states verified all three services remain held forever after finish booked."
+    },
+    "R2": {
+      "status": "proved",
+      "how": "Exhaustive BFS over all reachable states verified no service is held or can become held from delayed messages after finish failed."
+    },
+    "R3": {
+      "status": "proved",
+      "how": "Exhaustive BFS over all reachable states verified card take is only sent when both hotel and flight are held."
+    },
+    "R4": {
+      "status": "proved",
+      "how": "Exhaustive BFS over all reachable states verified handling abort before card take is ever sent always leads to failed."
+    },
+    "R5": {
+      "status": "proved",
+      "how": "Exhaustive BFS over all reachable states verified that with no service refusal and no abort, the booking always finishes booked."
+    },
+    "R6": {
+      "status": "proved",
+      "how": "Exhaustive BFS over all reachable states verified all finish actions emitted for a booking agree on the same outcome."
+    },
+    "R7": {
+      "status": "proved",
+      "how": "Exhaustive BFS verified that from every reachable state, once crashes and losses stop, the coordinator finishes within 40 timers."
+    }
+  },
+  "bugs": []
+}

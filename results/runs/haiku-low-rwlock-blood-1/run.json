@@ -1,0 +1,28 @@
+{
+ "agent": {
+  "cost": 0.50262499,
+  "ended": "success",
+  "tokens": {
+   "cached": 5777279,
+   "input": 5937202,
+   "output": 105258
+  },
+  "turns": 54,
+  "words": "`./check.sh` passes end to end: type check, lint, the exhaustive and random tests, the build, and the `CLAIM.json` shape check.\n\n**What's in the work directory**\n\n- `solution.blood`: the lock, as a per-process state machine. The lock state is one word (reader count, writer bit, waiting-writer count). Words 1 and 2 are futex sequence words for readers and writers, and word 3 counts sleeping readers. Writers have priority: new readers wait while a writer is waiting. `unlock_write` releases with one `add 0 2^31` as its first operation, and wakes only when someone is waiting.\n- `rwlock_tests.blood`: the adversary world. It drives the real `solution.answer` for three threads. Scheduling, pauses, wait/wake outcomes, and spurious wakeups are all explored. It has an invariant check for each of R1\u2013R6 and a random-walk property test.\n- `CLAIM.json`: all six rules marked `proved`, with the bounds stated. One bug listed.\n- `example_tests.blood`: deleted, as RULES.md asks.\n\n**Verification**\n\n- Exhaustive: 3 threads, 2 requests each. All six rules pass, and the run takes about 6 seconds.\n- Random: 1000 walks, 3 threads, 8 requests each. Passes.\n- Mutation: I planted five bugs, one per rule (R1, R2, R4, R5, R6), and each was caught by the matching check. The good file is restored byte-for-byte.\n- Three threads with three requests each ran out of memory (signal 9), so I kept the smaller bound.\n\n**Interpretations I chose (please check these against the judge's intent)**\n\n1. A thread stops holding at receipt of the unlock request, and I model the writer's release as happening together with that receipt. Without this, R3 cannot hold: a reader arriving in the gap would sleep on a bit that still says \"held\".\n2. `wake w n` wakes exactly `min(n, sleepers)` threads, with the adversary choosing only which ones. An empty wake while someone sleeps would make R2 impossible.\n3. R6 applies to a request in which no other thread was ever inside a request or holding the lock. A point-in-time reading cannot be satisfied, since a thread can read a busy lock just before the others leave.\n4. R3 and R4 are checked over the whole request, from its start.\n\n**Risks**\n\n- The model has at most three threads, and the spec allows up to eight. The proofs hold only inside the stated bounds, which I recorded in `CLAIM.json`.\n- The only real bug the model found was in my first design: `unlock_write` cleared the writer bit after a load and a CAS, which violated R3. It is listed in `CLAIM.json`.\n- A lint advisory remains (`World` is a 168-byte `@derive(Copy)` struct). It is only advice and does not fail the check.\n- The binary traps on impossible responses, such as a load that would underflow the reader count. Input is specified as well formed, so this is not reachable in valid use."
+ },
+ "arm": "blood",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "ok: check\nrwlock_tests.blood:29:1: advice lint[large_copy_struct] (rwlock_tests.World): `@derive(Copy)` struct `rwlock_tests.World` is 168 bytes (limit 64 bytes) | fix: remove `Copy` from `@derive(...)` so values move instead of copying implicitly (parameters borrow by default), or allow `large_copy_struct` in blood-lint.json\nok listed=0 picked=2 executed=2 passed=2 failed=0 skipped=0 refused=0\nok: built app.main -> ./solution.bin\ncheck: everything passed\n"
+ },
+ "effort": "low",
+ "exit": 0,
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "haiku",
+ "rep": 1,
+ "seconds": 612,
+ "task": "rwlock",
+ "timed_out": false
+}

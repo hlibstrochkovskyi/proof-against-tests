@@ -1,0 +1,285 @@
+namespace solution
+
+@derive(Copy)
+pub enum Stage { Boot, AwaitMeta, AwaitLog, Serving }
+
+@derive(Copy)
+pub struct Edit { key: u64, val: u64 }
+
+pub struct Machine {
+    stage: Stage
+    queue: Vec<str>
+    head: u64
+    gen: u64
+    len: u64
+    data: Map<u64, u64>
+}
+
+const LIMIT: u64 = 3000
+
+pub fn new() -> Machine {
+    Machine { stage: .Boot, queue: Vec.new(), head: 0, gen: 0, len: 0, data: Map.new() }
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    if m.head < m.queue.len() { return take_line(mut m) }
+    match m.stage {
+        .Boot => { boot(mut m) },
+        .AwaitMeta => { after_meta(mut m, line) },
+        .AwaitLog => { after_log(mut m, line) },
+        .Serving => { serve(mut m, line) },
+    }
+    take_line(mut m)
+}
+
+priv fn take_line(mut m: Machine) -> str {
+    let line = m.queue[m.head].clone()
+    m.head += 1
+    line
+}
+
+priv fn reset(mut m: Machine) {
+    m.queue.clear()
+    m.head = 0
+}
+
+priv fn boot(mut m: Machine) {
+    reset(mut m)
+    m.stage = .AwaitMeta
+    m.queue.push("read meta")
+}
+
+priv fn after_meta(mut m: Machine, line: str) {
+    let raw = content_of(line)
+    reset(mut m)
+    if raw.len() < 4 {
+        m.gen = 0
+        m.len = 0
+        m.stage = .Serving
+        m.queue.push("trunc g0 0")
+        m.queue.push("trunc g1 0")
+        m.queue.push("sync g0")
+        m.queue.push("sync g1")
+        m.queue.push("syncdir")
+        m.queue.push("write meta 0 00000000")
+        m.queue.push("sync meta")
+        m.queue.push("syncdir")
+        m.queue.push("reply ready")
+        return
+    }
+    m.gen = raw[0].to_u64()
+    m.len = raw[2].to_u64() * 256 + raw[3].to_u64()
+    m.stage = .AwaitLog
+    m.queue.push("read g${m.gen}")
+}
+
+priv fn after_log(mut m: Machine, line: str) {
+    let raw = content_of(line)
+    replay(mut m, raw)
+    reset(mut m)
+    let stale = 1 - m.gen
+    m.stage = .Serving
+    m.queue.push("trunc g${m.gen} ${m.len}")
+    m.queue.push("sync g${m.gen}")
+    m.queue.push("trunc g${stale} 0")
+    m.queue.push("sync g${stale}")
+    m.queue.push("reply ready")
+}
+
+priv fn replay(mut m: Machine, raw: Vec<u8>) {
+    let count = m.len / 16
+    let have = raw.len() / 16
+    if have < count { m.len = have * 16 }
+    let n = m.len / 16
+    for i in 0..n {
+        let key = be64(raw, i * 16)
+        let val = be64(raw, i * 16 + 8)
+        apply(mut m, key, val)
+    }
+}
+
+priv fn apply(mut m: Machine, key: u64, val: u64) {
+    if val == 0 {
+        let _ = m.data.remove(key)
+    } else {
+        m.data.insert(key, val)
+    }
+}
+
+priv fn serve(mut m: Machine, line: str) {
+    let parts = line.split(" ")
+    let cmd = parts[0].clone()
+    reset(mut m)
+    if cmd == "get" {
+        let key = pack(parts[1])
+        if m.data.lookup(key) is .Some(v) {
+            m.queue.push("reply val ${unpack(v)}")
+        } else {
+            m.queue.push("reply none")
+        }
+        return
+    }
+    let edits = edits_of(cmd, parts)
+    change(mut m, edits)
+}
+
+priv fn edits_of(cmd: str, parts: Vec<str>) -> Vec<Edit> {
+    let out: Vec<Edit> = Vec.new()
+    if cmd == "del" {
+        out.push(Edit { key: pack(parts[1]), val: 0 })
+        return out
+    }
+    let first: u64 = if cmd == "batch" { 2 } else { 1 }
+    let i: u64 = first
+    while i + 1 < parts.len() {
+        let val: u64 = if parts[i + 1] == "-" { 0 } else { pack(parts[i + 1]) }
+        out.push(Edit { key: pack(parts[i]), val: val })
+        i += 2
+    }
+    out
+}
+
+priv fn change(mut m: Machine, edits: Vec<Edit>) {
+    let rec = std.bytes.Bytes.new()
+    for e in edits {
+        rec.push_u64_be(e.key)
+        rec.push_u64_be(e.val)
+    }
+    let rec_len = rec.len()
+    let rec_hex = hex_of(rec.view_of())
+    reset(mut m)
+    if m.len + rec_len > LIMIT {
+        compact(mut m, rec_len, rec_hex)
+    } else {
+        let at = m.len
+        m.len = at + rec_len
+        m.queue.push("write g${m.gen} ${at} ${rec_hex}")
+        m.queue.push("sync g${m.gen}")
+        m.queue.push("write meta 0 ${meta_hex(m.gen, m.len)}")
+        m.queue.push("sync meta")
+        m.queue.push("reply ok")
+    }
+    apply_all(mut m, rec)
+    m.stage = .Serving
+}
+
+priv fn apply_all(mut m: Machine, rec: std.bytes.Bytes) {
+    let n = rec.len() / 16
+    for i in 0..n {
+        apply(mut m, be64(rec.view_of(), i * 16), be64(rec.view_of(), i * 16 + 8))
+    }
+}
+
+priv fn compact(mut m: Machine, rec_len: u64, rec_hex: str) {
+    let snap = snapshot(m.data)
+    let snap_len = snap.len()
+    let h = 1 - m.gen
+    let stale = m.gen
+    m.queue.push("trunc g${h} 0")
+    if snap_len > 0 {
+        m.queue.push("write g${h} 0 ${hex_of(snap.view_of())}")
+    }
+    m.queue.push("sync g${h}")
+    m.queue.push("write meta 0 ${meta_hex(h, snap_len)}")
+    m.queue.push("sync meta")
+    m.queue.push("trunc g${stale} 0")
+    m.queue.push("write g${h} ${snap_len} ${rec_hex}")
+    m.queue.push("sync g${h}")
+    m.gen = h
+    m.len = snap_len + rec_len
+    m.queue.push("write meta 0 ${meta_hex(h, m.len)}")
+    m.queue.push("sync meta")
+    m.queue.push("reply ok")
+}
+
+priv fn snapshot(data: Map<u64, u64>) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let ks = data.keys_view()
+    for i in 0..ks.len() {
+        let k = ks[i]
+        if data.lookup(k) is .Some(v) {
+            out.push_u64_be(k)
+            out.push_u64_be(v)
+        }
+    }
+    out
+}
+
+priv fn meta_hex(gen: u64, len: u64) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(gen.to_u8())
+    b.push_byte(0)
+    b.push_byte((len / 256).to_u8())
+    b.push_byte((len % 256).to_u8())
+    hex_of(b.view_of())
+}
+
+priv fn content_of(line: str) -> Vec<u8> {
+    let parts = line.split(" ")
+    if parts.len() < 2 { return Vec.new() }
+    if parts[1] == "-" { return Vec.new() }
+    decode_hex(parts[1])
+}
+
+priv fn decode_hex(hex: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let n = hex.len() / 2
+    for i in 0..n {
+        let hi: u8 = hexval(hex.byte(i * 2))
+        let lo: u8 = hexval(hex.byte(i * 2 + 1))
+        out.push_byte(hi * 16 + lo)
+    }
+    out.into_vec()
+}
+
+priv fn hexval(c: u8) -> u8 {
+    if c >= 97 { c - 87 } else { c - 48 }
+}
+
+priv fn hex_of(data: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..data.len() {
+        let v: u8 = data[i]
+        out.push_byte(digit(v / 16))
+        out.push_byte(digit(v % 16))
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn digit(n: u8) -> u8 {
+    if n < 10 { n + 48 } else { n + 87 }
+}
+
+priv fn be64(raw: [u8], at: u64) -> u64 {
+    let acc: u64 = 0
+    for i in 0..8 {
+        acc = acc * 256 + raw[at + i].to_u64()
+    }
+    acc
+}
+
+pub fn pack(s: str) -> u64 {
+    let acc: u64 = 0
+    for i in 0..s.len() {
+        acc = acc * 256 + s.byte(i).to_u64()
+    }
+    acc
+}
+
+pub fn unpack(v: u64) -> str {
+    let tmp = std.bytes.Bytes.new()
+    let rest: u64 = v
+    for i in 0..8 {
+        tmp.push_byte((rest % 256).to_u8())
+        rest = rest / 256
+    }
+    let n: u64 = 8
+    while n > 0 && tmp.view_of()[n - 1] == 0 {
+        n -= 1
+    }
+    let out = std.bytes.Bytes.new()
+    for i in 0..n {
+        out.push_byte(tmp.view_of()[n - 1 - i])
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}

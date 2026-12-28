@@ -1,0 +1,51 @@
+namespace solution
+
+priv fn explore_world(b: Bounds, max: u64) -> verify.Proof<Act> {
+    verify.spec<Bounds, World, Act>(b).try_explore(.{ name: "replog", max_states: .Some(max), deadlock: false }).verdict
+}
+
+priv fn tell(b: Bounds, proof: verify.Proof<Act>) -> str {
+    match proof {
+        .Proved { stats: .Graph { states, edges, depth, .. } } => "PROVED $states states, $edges edges, depth $depth",
+        .Bounded { states, depth, .. } => "NOT A PROOF, stopped after $states states at depth $depth",
+        .Violated { id, witness: .Trace { steps, .. }, .. } => {
+            let out = "VIOLATED ${id.text()}"
+            let w = world_new(b)
+            for i in 0..steps.len() {
+                let extra = if steps[i] is .Deliver { k, .. } { " = ${w.net[k].from}->${w.net[k].to} ${w.net[k].payload}" } else { "" }
+                out.push("\n    ${i + 1}. ${verify.Named.action_name(b, steps[i])}$extra")
+                w = world_step(b, w, steps[i]) ?? w
+            }
+            out
+        },
+        _ => "NO VERDICT",
+    }
+}
+
+priv fn one_term() -> Bounds { Bounds { n: 3, values: 2, copies: 1, max_term: 1, timers: 7, crashes: 1, mutant: .Clean } }
+
+priv fn two_terms() -> Bounds { Bounds { n: 3, values: 1, copies: 1, max_term: 2, timers: 3, crashes: 1, mutant: .Clean } }
+
+priv fn gate(name: str, b: Bounds, rule: Rule) -> verify.BreakVerdict {
+    let proof = explore_world(b, 600000)
+    let _ = dbg("$name: ${tell(b, proof)}")
+    verify.breaks(name, proof, op: .Some(rule_name(rule)))
+}
+
+@timeout(ms: 480000)
+test "model: every schedule of 3 nodes is safe, within one term and one crash, then two terms and one crash" {
+    let a = one_term()
+    let first = explore_world(a, 600000)
+    let _ = dbg(tell(a, first))
+    first.assert_proved()
+    let b = two_terms()
+    let second = explore_world(b, 600000)
+    let _ = dbg(tell(b, second))
+    second.assert_proved()
+    verify.assert_all_break([
+        gate("persist after sending", Bounds { mutant: .PersistLast, ..one_term() }, .Agreement),
+        gate("never persist", Bounds { mutant: .NoPersist, ..one_term() }, .Agreement),
+        gate("accept after persist", Bounds { mutant: .AcceptLast, ..two_terms() }, .Honest),
+        gate("answer twice", Bounds { mutant: .AnswerTwice, ..one_term() }, .OneAnswer),
+    ])
+}

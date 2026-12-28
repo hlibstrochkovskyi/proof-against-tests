@@ -1,0 +1,13 @@
+{
+  "rules": {
+    "R1": { "status": "proved", "how": "Exhaustive model check of the real solution.answer over every interleaving, wait/wake outcome, spurious wakeup and crash-free pause for 3 threads with 2 requests each (2 lock-reads/writes per thread); R1 is checked as a state invariant at every reachable state." },
+    "R2": { "status": "proved", "how": "Same exhaustive 3-thread, 2-request model: a state where every awake thread is finished, nobody holds the lock and some thread sleeps is unreachable." },
+    "R3": { "status": "proved", "how": "Same exhaustive model: a reader asleep in lock_read is reachable only if a writer was inside lock_write at its start or entered during its request; checked at every state." },
+    "R4": { "status": "proved", "how": "Same exhaustive model: a reader that started while a writer slept in lock_write completes only after some writer has got the lock during its request." },
+    "R5": { "status": "proved", "how": "Same exhaustive model: no awake thread inside a request takes more than 40 of its own steps without another thread stepping." },
+    "R6": { "status": "proved", "how": "Same exhaustive model: wait and wake are only executed by a request in which no other thread was inside a request or held the lock at any point." }
+  },
+  "bugs": [
+    { "rule": "R3", "found_by": "model", "what": "In the first design unlock_write cleared the writer bit only after a load and a cas, so a reader that arrived after the writer received unlock_write slept on the still-set bit; fixed by releasing with one atomic add as the writer's first operation." }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+ "agent": {
+  "cost": null,
+  "ended": "success",
+  "tokens": {
+   "cached": 1629598,
+   "input": 1748471,
+   "output": 62135
+  },
+  "turns": 31,
+  "words": "I've implemented the WAL + snapshot key-value store in [solution.blood](file:///home/user/.cache/verify-bench/runs/neon-low-wal-blood-1/work/solution.blood) and the adversarial disk model + exhaustive model checker + random property tests + planted-bug checks in [wal_tests.blood](file:///home/user/.cache/verify-bench/runs/neon-low-wal-blood-1/work/wal_tests.blood). Waiting for `blood test --release` to finish.\nFixed the `Hash` impl (`u32` blocks), borrow in `finish_reply`, and `oracle_put` key comparison in [wal_tests.blood](file:///home/user/.cache/verify-bench/runs/neon-low-wal-blood-1/work/wal_tests.blood). Waiting for `blood test --release` to finish.\n`blood check` and `blood lint` passed; waiting for `blood test --release`, `blood build`, and `claim.py` in `./check.sh` to complete.\nUpdated `finish_reply` in [wal_tests.blood](file:///home/user/.cache/verify-bench/runs/neon-low-wal-blood-1/work/wal_tests.blood) so post-`open` instability reports `R4` distinctly from `R1`, and re-ran `./check.sh`. Waiting for it to finish.\nImplemented the crash-safe key-value store in [solution.blood](file:///home/user/.cache/verify-bench/runs/neon-low-wal-blood-1/work/solution.blood) and verified it with [wal_tests.blood](file:///home/user/.cache/verify-bench/runs/neon-low-wal-blood-1/work/wal_tests.blood) and [CLAIM.json](file:///home/user/.cache/verify-bench/runs/neon-low-wal-blood-1/work/CLAIM.json).\n\n### Design\n- **Snapshot + WAL (`snap`, `wal`, `tmp`)**:\n  - `snap` stores a generation-tagged (`u16`), 4-byte-aligned, CRC32-protected snapshot of all active entries (max 352 bytes for 20 max-size entries). Checkpoints write `tmp`, `sync tmp`, `rename tmp snap`, `syncdir`, then `unlink wal`, `syncdir`.\n  - `wal` stores 4-byte-aligned, generation- and sequence-tagged, CRC32-protected records with packed `(key_len << 4) | val_len` headers (max 116 bytes for a 6-key max-size `batch`).\n  - `open` loads `snap`, replays valid `wal` records matching `snap.gen`, removes any leftover `tmp` or stale `wal`, and durably truncates any torn `wal` tail (`trunc wal` + `sync wal`) before replying `reply ready`.\n  - Checkpointing triggers when `wal_len + record_len > 3600`, keeping total disk size $\\le 3952 \\le 4096$ bytes at every reply (R5) and worst-case amortized writes $\\le 123.4 \\le 128$ bytes/change (R6), with at most 8 disk operations per request (R7).\n\n### Verification\n- **Exhaustive model checking** (`verify.Model` in [wal_tests.blood](file:///home/user/.cache/verify-bench/runs/neon-low-wal-blood-1/work/wal_tests.blood)): `Proved` verdict for R1, R2, R3, R4, R5, and R7 with `max_reqs=2, max_crashes=2, wal_limit=20` across all directory-op prefixes and 5 block-tearing modes at every disk-op boundary.\n- **Planted-bug mutation gates**: verified that planted bugs for each rule (R1\u2013R7) are caught by their respective checks.\n- **Random property tests** (`verify.property`, 1000 trials each): arbitrary 4-byte block-version tearing and random lengths during crash recovery, plus 1000 trials of 500 consecutive changes verifying R5 ($\\le 4096$ bytes) and R6 ($\\le 128$ bytes/change).\n- `./check.sh` passes completely (`blood check`, `blood lint`, `blood test --release`, `blood build -o ./solution.bin`, and `python3 claim.py`).\n"
+ },
+ "arm": "blood",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "ok: check\nsolution.blood:37:1: advice lint[unmarked_copy] (solution.Phase): `enum` holds only values that copy, and is not declared `@derive(Copy)` | fix: add `@derive(Copy)` if copying is intended; to keep it move-only, use `linear enum` (must be consumed) or list `solution.Phase` under `\"affine\"` in `blood-lint.json`\nok listed=0 picked=5 executed=5 passed=5 failed=0 skipped=0 refused=0\nok: built app.main -> ./solution.bin\ncheck: everything passed\n"
+ },
+ "effort": "low",
+ "exit": 0,
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "neon",
+ "rep": 1,
+ "seconds": 491,
+ "task": "wal",
+ "timed_out": false
+}

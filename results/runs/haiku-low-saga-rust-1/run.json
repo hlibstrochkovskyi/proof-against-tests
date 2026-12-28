@@ -1,0 +1,28 @@
+{
+ "agent": {
+  "cost": 0.06770757999999999,
+  "ended": "success",
+  "tokens": {
+   "cached": 947918,
+   "input": 1040224,
+   "output": 79540
+  },
+  "turns": 14,
+  "words": "`./check.sh` passes: it prints `check: everything passed`, and clippy, fmt, the tests and the claim shape check all succeed.\n\n**What the coordinator does** (`src/lib.rs`)\n- The booking is a small state: a phase (trying, paying, undoing, or finished booked/failed) plus what each service has told us (never sent, pending, held, or done).\n- Each request is answered as: `persist` of the new state if it changed, then the sends the state calls for, then `finish` if the booking is finished. Every send comes after the persist that records it, so a crash cannot lose a send.\n- Once both hotel and flight are held, the card is charged. If the hotel or flight is refused, or the customer aborts, before that point, the coordinator undoes what is held and finishes failed. Once the card take is in flight, an abort is ignored.\n- A failed finish waits until every service is either never sent to or done. A take that was sent but has no answer yet is retried as a take, not an undo, because undo in state `new` does nothing.\n\n**What is tested** (`tests/booking.rs`)\n- The test world drives the real `Machine` through the three services with random losses, duplicates, reordering, crashes, restarts, and aborts, and checks R1\u2013R6 after every step.\n- R7 is a quiet phase with no losses or crashes, which must finish within 40 timers.\n- Each property runs 2000 cases.\n- To check that the checks can fail, I planted two bugs (card take sent before the hotel is held for R3, and ignored aborts for R4). Both were caught, and I restored the code afterwards.\n\n**Choices and limits**\n- All rules are claimed `tested`, not `proved`, because the evidence is randomized testing.\n- The rules are checked as assertions inside one shared world, not as separate tests per rule.\n- `CLAIM.json` lists no bugs. I found none in the program during testing; the lint fixes were in test code, which does not count.\n- An unreadable saved state falls back to a fresh booking. The task says input is well formed, so this should never happen.\n- I removed `tests/example.rs`, as RULES.md asks once it is no longer needed.\n- `check.sh` left `solution.bin` in the project directory; it is its own build output."
+ },
+ "arm": "rust",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 2 tests\n..\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.78s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\ncheck: everything passed\n"
+ },
+ "effort": "low",
+ "exit": 0,
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "haiku",
+ "rep": 1,
+ "seconds": 384,
+ "task": "saga",
+ "timed_out": false
+}

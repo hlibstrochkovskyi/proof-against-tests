@@ -1,0 +1,28 @@
+{
+ "agent": {
+  "cost": null,
+  "ended": "success",
+  "tokens": {
+   "cached": 732542,
+   "input": 813569,
+   "output": 38221
+  },
+  "turns": 19,
+  "words": "Implemented the trip-booking saga coordinator in [solution.blood](file:///home/user/.cache/verify-bench/runs/neon-low-saga-blood-1/work/solution.blood), verified all rules `R1`\u2013`R7` in [solution_tests.blood](file:///home/user/.cache/verify-bench/runs/neon-low-saga-blood-1/work/solution_tests.blood), removed `example_tests.blood`, and wrote [CLAIM.json](file:///home/user/.cache/verify-bench/runs/neon-low-saga-blood-1/work/CLAIM.json).\n\n### Summary\n- **Coordinator ([solution.blood](file:///home/user/.cache/verify-bench/runs/neon-low-saga-blood-1/work/solution.blood)):** Typed state machine (`Phase`, `Leg`, `Durable`, `Request`, `Action`) behind `answer`. Persists phase transitions before sending `card take`, before canceling, and before emitting `finish booked` / `finish failed`. During `Canceling`, forces `hotel` and `flight` out of `new` (via `take`) and then `undo`s any `held` service until both are permanently `refused`/`undone`, preventing delayed `take` messages from ever leaving a service `held` after `finish failed`.\n- **Verification ([solution_tests.blood](file:///home/user/.cache/verify-bench/runs/neon-low-saga-blood-1/work/solution_tests.blood)):**\n  - Exhaustive `verify` model check proving `R1`\u2013`R6` over the full adversary (unbounded delay, duplication, reordering, loss, mid-action crashes, aborts, and refusals).\n  - Exhaustive `R7` check from every reachable state of the full adversary space across all 8 service refusal masks (`<= 40` timers once crashes and losses stop).\n  - Planted-bug mutation checks (`verify.breaks` + R7 hang test) confirming each rule's check catches violations.\n  - 1000-trial `verify.property` random wire-protocol adversary driving `solution.answer` directly.\n- **`./check.sh`:** Passed (`blood check`, `blood lint`, `blood test --release`, `blood build -o ./solution.bin`, `python3 claim.py`).\n"
+ },
+ "arm": "blood",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "ok: check\nok: 0 lint findings\nok listed=0 picked=5 executed=5 passed=5 failed=0 skipped=0 refused=0\nok: built app.main -> ./solution.bin\ncheck: everything passed\n"
+ },
+ "effort": "low",
+ "exit": 0,
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "neon",
+ "rep": 1,
+ "seconds": 269,
+ "task": "saga",
+ "timed_out": false
+}

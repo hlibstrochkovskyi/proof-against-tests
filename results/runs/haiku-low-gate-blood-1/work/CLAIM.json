@@ -1,0 +1,17 @@
+{
+  "rules": {
+    "R1": {"status": "proved", "how": "Exhaustive verify.spec proof at 2 threads with 1 and 2 requests each (including cancels and spurious wakeups); beyond 2 threads only random schedules up to 6 threads, 1000 trials each."},
+    "R2": {"status": "proved", "how": "Exhaustive proof at 2 threads with 1 and 2 requests each; the check flags any state with no running thread, a sleeper, and no holder conflicting with that sleeper. 3 to 6 threads: random schedules only."},
+    "R3": {"status": "proved", "how": "Exhaustive proof at 2 threads with 1 and 2 requests each checks that a conflicting request never overtakes a sleeper that was asleep when it arrived; 3 to 6 threads: random schedules only."},
+    "R4": {"status": "proved", "how": "Exhaustive proof at 2 threads with 1 and 2 requests each checks that a reader sleeps only while a writer holds the lock or has a live queued writer request; 3 to 6 threads: random schedules only."},
+    "R5": {"status": "tested", "how": "Random schedules (up to 6 threads) fail if one thread runs more than 60 consecutive memory steps while still in Running phase; not exhaustively checked, and the solo path length is argued structurally rather than proved."},
+    "R6": {"status": "proved", "how": "Exhaustive proof at 2 threads with 1 and 2 requests each checks that wait and wake occur only when another thread is inside or holding; the check is per request and its gating race with a concurrent cancel is a reading-level interpretation."}
+  },
+  "bugs": [
+    {"rule": "R1", "found_by": "model", "what": "A cancelled head writer could pass without draining earlier readers, letting a writer hold the lock alongside readers."},
+    {"rule": "R4", "found_by": "model", "what": "A reader decided to sleep after a cancelled writer's slot had already been cleared, so it slept with no holder and no queued writer."},
+    {"rule": "R2", "found_by": "model", "what": "Planted mutant: a lost wake leaves every thread asleep with no conflicting holder; the exhaustive proof reports a violation."},
+    {"rule": "R1", "found_by": "model", "what": "Planted mutant: a lost compare-and-swap on the control word lets two threads hold the lock at once; the exhaustive proof reports a violation."},
+    {"rule": "R6", "found_by": "reading", "what": "Gating a wake on a separate load of others' state can race with a cancel, so a wake may fire when nothing is contended; R6 is therefore checked per request."}
+  ]
+}

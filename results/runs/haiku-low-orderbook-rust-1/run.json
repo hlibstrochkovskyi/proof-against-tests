@@ -1,0 +1,28 @@
+{
+ "agent": {
+  "cost": 0.05679055000000001,
+  "ended": "success",
+  "tokens": {
+   "cached": 789775,
+   "input": 871573,
+   "output": 65072
+  },
+  "turns": 21,
+  "words": "`./check.sh` passes. The matching engine is in `src/lib.rs`, and the tests drive it through a proptest world checked against an independent model.\n\n**What's there**\n- **`src/lib.rs`**: parses each line once into a request enum. Ids, owners, prices and quantities are newtyped, and sides, kinds and rejection reasons are enums. It covers gtc/ioc/fok/post matching, own-order cancels, icebergs that refill and go to the back of the queue, amend (in place or re-entered as gtc), duplicate/unknown/cross rejects, and depth on visible quantity.\n- **`tests/matching.rs`**: a naive model (a flat `Vec` with sequence numbers, not the engine's data structures) and a grammar-based generator. There is one 1000-case proptest per rule (R1 trades/rests/kills/cancels, R2 rejects, R3 depth, R4 large numbers). A fixed test puts 10000 orders at 10^12 on the book and checks the depth sum (10^16) and a FOK that trades against the first one.\n- I deleted `tests/example.rs`.\n- **`CLAIM.json`**: all four rules are `tested`, not `proved`. The bug list is empty. I didn't find any real bug in my own program while working.\n\n**Checking that the tests can fail**\nI planted two bugs in a copy of the source. One made FOK count own orders as liquidity. The other made depth show total instead of visible quantity. Both failed the proptests, and I restored the original file. The planted-bug runs also wrote a proptest regression file, which I deleted.\n\n**Choices I made where the spec was open**\n- `depth buy` / `depth sell` list the orders on that side of the book.\n- A fully filled gtc or ioc emits only its trades, with no `rest` or `killed`.\n- A FOK that fails the liquidity check is killed before any own-order cancels happen.\n- The random tests give peaks only as 0 or large values. A tiny peak against a huge quantity would emit one event per refill, so the output and runtime grow with quantity divided by peak.\n\n**Not done**\n- Nothing is committed. The directory isn't a git repository.\n- The sandbox failed to start during this session, so commands ran without it."
+ },
+ "arm": "rust",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 5 tests\n.....\ntest result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\ncheck: everything passed\n"
+ },
+ "effort": "low",
+ "exit": 0,
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "haiku",
+ "rep": 1,
+ "seconds": 298,
+ "task": "orderbook",
+ "timed_out": false
+}

@@ -1,0 +1,146 @@
+namespace solution
+
+@derive(Copy, Eq, Hash)
+pub enum Req { Idle, LockRead, UnlockRead, LockWrite, UnlockWrite }
+
+@derive(Copy, Eq, Hash)
+pub enum Pc {
+    LrLoad, LrCas, LrInc, LrLoadSeq, LrRecheck, LrWait, LrDec,
+    LwReg, LwLoad, LwCas, LwLoadSeq, LwRecheck, LwWait,
+    UrLoad, UrCas, UrBump, UrWake,
+    UwRel, UwCheck, UwBump1, UwBump2, UwWake1, UwWake2,
+    Finish,
+}
+
+@derive(Copy, Eq, Hash)
+pub struct Machine { req: Req, pc: Pc, a: u32, b: u32 }
+
+pub fn new() -> Machine { Machine { req: .Idle, pc: .Finish, a: 0, b: 0 } }
+
+fn reader_blocked(s: u32) -> bool { (s >> 31) == 1 || ((s >> 16) & 0x7FFF) > 0 }
+
+fn writer_free(s: u32) -> bool { (s & 0xFFFF) == 0 && (s >> 31) == 0 }
+
+fn writers_waiting(s: u32) -> u32 { (s >> 16) & 0x7FFF }
+
+fn lw_new(a: u32) -> u32 { (a - 65536) | 2147483648 }
+
+fn num(s: str) -> u32 {
+    let v: u64 = 0
+    for i in 0..s.len() {
+        let c: u64 = s.byte(i).to_u64()
+        v = v * 10 + (c - 48)
+    }
+    v.to_u32()
+}
+
+fn request_of(line: str) -> Req {
+    if line == "lock_read" { return .LockRead }
+    if line == "unlock_read" { return .UnlockRead }
+    if line == "lock_write" { return .LockWrite }
+    .UnlockWrite
+}
+
+fn start_of(req: Req) -> Pc {
+    match req {
+        .LockRead => .LrLoad,
+        .UnlockRead => .UrLoad,
+        .LockWrite => .LwReg,
+        .UnlockWrite => .UwRel,
+        .Idle => .Finish,
+    }
+}
+
+fn op(m: Machine) -> str {
+    match m.pc {
+        .LrLoad => "load 0",
+        .LrCas => "cas 0 ${m.a} ${m.a + 1}",
+        .LrInc => "add 3 1",
+        .LrLoadSeq => "load 1",
+        .LrRecheck => "load 0",
+        .LrWait => "wait 1 ${m.b}",
+        .LrDec => "add 3 4294967295",
+        .LwReg => "add 0 65536",
+        .LwLoad => "load 0",
+        .LwCas => "cas 0 ${m.a} ${lw_new(m.a)}",
+        .LwLoadSeq => "load 2",
+        .LwRecheck => "load 0",
+        .LwWait => "wait 2 ${m.b}",
+        .UrLoad => "load 0",
+        .UrCas => "cas 0 ${m.a} ${m.a - 1}",
+        .UrBump => "add 2 1",
+        .UrWake => "wake 2 8",
+        .UwRel => "add 0 2147483648",
+        .UwCheck => "load 3",
+        .UwBump1 => "add 1 1",
+        .UwBump2 => "add 2 1",
+        .UwWake1 => "wake 1 8",
+        .UwWake2 => "wake 2 8",
+        .Finish => "done",
+    }
+}
+
+fn advance(mut m: Machine, resp: str) {
+    match m.pc {
+        .LrLoad => {
+            let s = num(resp)
+            if reader_blocked(s) { m.pc = .LrInc } else { m.a = s; m.pc = .LrCas }
+        },
+        .LrCas => {
+            if num(resp) == m.a { m.pc = .Finish } else { m.pc = .LrLoad }
+        },
+        .LrInc => { m.pc = .LrLoadSeq },
+        .LrLoadSeq => { m.b = num(resp); m.pc = .LrRecheck },
+        .LrRecheck => {
+            if reader_blocked(num(resp)) { m.pc = .LrWait } else { m.pc = .LrDec }
+        },
+        .LrWait => { m.pc = .LrDec },
+        .LrDec => { m.pc = .LrLoad },
+        .LwReg => { m.pc = .LwLoad },
+        .LwLoad => {
+            let s = num(resp)
+            if writer_free(s) { m.a = s; m.pc = .LwCas } else { m.pc = .LwLoadSeq }
+        },
+        .LwCas => {
+            if num(resp) == m.a { m.pc = .Finish } else { m.pc = .LwLoad }
+        },
+        .LwLoadSeq => { m.b = num(resp); m.pc = .LwRecheck },
+        .LwRecheck => {
+            let s = num(resp)
+            if writer_free(s) { m.a = s; m.pc = .LwCas } else { m.pc = .LwWait }
+        },
+        .LwWait => { m.pc = .LwLoad },
+        .UrLoad => { m.a = num(resp); m.pc = .UrCas },
+        .UrCas => {
+            if num(resp) == m.a {
+                let t = m.a - 1
+                if (t & 0xFFFF) == 0 && writers_waiting(t) > 0 { m.pc = .UrBump } else { m.pc = .Finish }
+            } else {
+                m.pc = .UrLoad
+            }
+        },
+        .UrBump => { m.pc = .UrWake },
+        .UrWake => { m.pc = .Finish },
+        .UwRel => { m.a = num(resp) - 2147483648; m.pc = .UwCheck },
+        .UwCheck => {
+            if writers_waiting(m.a) > 0 || num(resp) > 0 { m.pc = .UwBump1 } else { m.pc = .Finish }
+        },
+        .UwBump1 => { m.pc = .UwBump2 },
+        .UwBump2 => { m.pc = .UwWake1 },
+        .UwWake1 => { m.pc = .UwWake2 },
+        .UwWake2 => { m.pc = .Finish },
+        .Finish => {},
+    }
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    if m.req == .Idle {
+        m.req = request_of(line)
+        m.pc = start_of(m.req)
+    } else {
+        advance(mut m, line)
+    }
+    let out = op(m)
+    if m.pc == .Finish { m.req = .Idle }
+    out
+}

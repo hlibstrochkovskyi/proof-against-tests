@@ -1,0 +1,10 @@
+{
+  "rules": {
+    "R1": { "status": "proved", "how": "All interleavings checked by an exact linearizability checker for 2 threads x 2 requests and 3 threads x 1 request without crashes; larger runs (up to 4 threads) are only randomly tested." },
+    "R2": { "status": "proved", "how": "All interleavings, crash points and per-word losses checked for 1 thread x 3 requests with 3 crashes, 2x2 with 2 crashes and 3x1 with 1 crash; larger runs are randomly tested." },
+    "R3": { "status": "proved", "how": "Every ready answer checked in the same exhaustive crash bounds as R2; larger runs are randomly tested." },
+    "R4": { "status": "proved", "how": "Every unfinished request in every state of the R1 and R2 exhaustive bounds was run alone and finished within 3000 steps." },
+    "R5": { "status": "proved", "how": "Every unfinished put or take in every state of the R1 and R2 exhaustive bounds was run alone and used at most 10 saves." }
+  },
+  "bugs": []
+}

@@ -1,0 +1,288 @@
+namespace solution_tests
+
+priv struct Ro {
+    id: str
+    owner: str
+    buy: bool
+    price: u64
+    total: u64
+    visible: u64
+    peak: u64
+    time: u64
+}
+
+priv struct Book {
+    rs: Vec<Ro>
+    ids: Vec<str>
+    clock: u64
+    planted: bool
+}
+
+priv fn owner_name(i: u64) -> str {
+    if i == 0 { "a" } else if i == 1 { "b" } else { "c" }
+}
+
+priv fn kind_name(i: u64) -> str {
+    if i == 0 { "gtc" } else if i == 1 { "ioc" } else if i == 2 { "fok" } else { "post" }
+}
+
+priv fn side_name(buy: bool) -> str {
+    if buy { "buy" } else { "sell" }
+}
+
+priv fn ro_visible(peak: u64, total: u64) -> u64 {
+    if peak == 0 || total < peak { total } else { peak }
+}
+
+priv fn ro_reaches(buy: bool, price: u64, other: u64) -> bool {
+    if buy { other <= price } else { other >= price }
+}
+
+priv fn ro_better(buy: bool, a: u64, b: u64) -> bool {
+    if buy { a < b } else { a > b }
+}
+
+priv fn ro_pick(b: Book, buy: bool, price: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..b.rs.len() {
+        if b.rs[i].buy == buy { continue }
+        if !ro_reaches(buy, price, b.rs[i].price) { continue }
+        best = match best {
+            .None => .Some(i),
+            .Some(j) => {
+                let i_first = b.rs[i].time < b.rs[j].time
+                if b.rs[i].price != b.rs[j].price {
+                    i_first = ro_better(buy, b.rs[i].price, b.rs[j].price)
+                }
+                if b.planted {
+                    i_first = !i_first
+                }
+                if i_first { .Some(i) } else { .Some(j) }
+            },
+        }
+    }
+    best
+}
+
+priv fn ro_remove(mut b: Book, i: u64) {
+    let _ = try b.rs.remove(i)
+}
+
+priv fn ro_rest(mut b: Book, mut ev: Vec<str>, id: str, owner: str, buy: bool, price: u64, qty: u64, peak: u64) {
+    b.clock += 1
+    b.rs.push(Ro { id: id.clone(), owner: owner.clone(), buy, price, total: qty, visible: ro_visible(peak, qty), peak, time: b.clock })
+    ev.push("rest $id $qty")
+}
+
+priv fn ro_sweep(mut b: Book, mut ev: Vec<str>, id: str, owner: str, buy: bool, price: u64, qty: u64) -> u64 {
+    let rem = qty
+    loop {
+        if rem == 0 { return 0 }
+        let .Some(i) = ro_pick(b, buy, price) else { return rem }
+        if b.rs[i].owner == owner {
+            ev.push("cancelled ${b.rs[i].id} ${b.rs[i].total}")
+            ro_remove(mut b, i)
+            continue
+        }
+        let take = if rem < b.rs[i].visible { rem } else { b.rs[i].visible }
+        ev.push("trade ${b.rs[i].id} $id ${b.rs[i].price} $take")
+        rem = rem - take
+        b.rs[i].total = b.rs[i].total - take
+        b.rs[i].visible = b.rs[i].visible - take
+        if b.rs[i].total == 0 {
+            ro_remove(mut b, i)
+        } else if b.rs[i].visible == 0 {
+            b.clock += 1
+            b.rs[i].time = b.clock
+            b.rs[i].visible = ro_visible(b.rs[i].peak, b.rs[i].total)
+        }
+    }
+}
+
+priv fn ro_crossing_other_total(b: Book, buy: bool, price: u64, owner: str) -> u64 {
+    let sum: u64 = 0
+    for i in 0..b.rs.len() {
+        if b.rs[i].buy != buy && b.rs[i].owner != owner && ro_reaches(buy, price, b.rs[i].price) {
+            sum += b.rs[i].total
+        }
+    }
+    sum
+}
+
+priv fn ro_any_crossing(b: Book, buy: bool, price: u64) -> bool {
+    for i in 0..b.rs.len() {
+        if b.rs[i].buy != buy && ro_reaches(buy, price, b.rs[i].price) { return true }
+    }
+    false
+}
+
+priv fn ro_new(mut b: Book, mut ev: Vec<str>, id: str, owner: str, buy: bool, price: u64, qty: u64, kind: u64, peak: u64) {
+    if b.ids.contains(id) {
+        ev.push("reject $id duplicate")
+        return
+    }
+    b.ids.push(id.clone())
+    if kind == 0 {
+        let rem = ro_sweep(mut b, mut ev, id, owner, buy, price, qty)
+        if rem > 0 { ro_rest(mut b, mut ev, id, owner, buy, price, rem, peak) }
+    } else if kind == 1 {
+        let rem = ro_sweep(mut b, mut ev, id, owner, buy, price, qty)
+        if rem > 0 { ev.push("killed $id $rem") }
+    } else if kind == 2 {
+        if ro_crossing_other_total(b, buy, price, owner) < qty {
+            ev.push("killed $id $qty")
+        } else {
+            let _ = ro_sweep(mut b, mut ev, id, owner, buy, price, qty)
+        }
+    } else {
+        if ro_any_crossing(b, buy, price) {
+            ev.push("reject $id cross")
+        } else {
+            ro_rest(mut b, mut ev, id, owner, buy, price, qty, peak)
+        }
+    }
+}
+
+priv fn ro_find(b: Book, id: str, owner: str) -> Option<u64> {
+    for i in 0..b.rs.len() {
+        if b.rs[i].id == id && b.rs[i].owner == owner { return .Some(i) }
+    }
+    .None
+}
+
+priv fn ro_cancel(mut b: Book, mut ev: Vec<str>, id: str, owner: str) {
+    let .Some(i) = ro_find(b, id, owner) else {
+        ev.push("reject $id unknown")
+        return
+    }
+    ev.push("cancelled $id ${b.rs[i].total}")
+    ro_remove(mut b, i)
+}
+
+priv fn ro_amend(mut b: Book, mut ev: Vec<str>, id: str, owner: str, price: u64, qty: u64) {
+    let .Some(i) = ro_find(b, id, owner) else {
+        ev.push("reject $id unknown")
+        return
+    }
+    if b.rs[i].price == price && qty <= b.rs[i].total {
+        if qty < b.rs[i].visible { b.rs[i].visible = qty }
+        b.rs[i].total = qty
+        ev.push("rest $id $qty")
+        return
+    }
+    let buy = b.rs[i].buy
+    let peak = b.rs[i].peak
+    let oid = b.rs[i].id.clone()
+    let oowner = b.rs[i].owner.clone()
+    ro_remove(mut b, i)
+    let rem = ro_sweep(mut b, mut ev, oid, oowner, buy, price, qty)
+    if rem > 0 { ro_rest(mut b, mut ev, id, owner, buy, price, rem, peak) }
+}
+
+priv fn ro_levels(b: Book, buy: bool) -> Vec<u64> {
+    let ps: Vec<u64> = Vec.new()
+    for i in 0..b.rs.len() {
+        if b.rs[i].buy == buy && !ps.contains(b.rs[i].price) { ps.push(b.rs[i].price) }
+    }
+    ps.sort()
+    if buy { ps.reverse() }
+    ps
+}
+
+priv fn ro_depth(b: Book, mut ev: Vec<str>, buy: bool, n: u64) {
+    let lv = ro_levels(b, buy)
+    let k: u64 = 0
+    while k < n && k < lv.len() {
+        let p = lv[k]
+        let q: u64 = 0
+        for i in 0..b.rs.len() {
+            if b.rs[i].buy == buy && b.rs[i].price == p { q += b.rs[i].visible }
+        }
+        ev.push("level $p $q")
+        k += 1
+    }
+}
+
+priv fn ro_text(ev: Vec<str>) -> str {
+    if ev.len() == 0 { "-" } else { std.text.join(ev, ";") }
+}
+
+priv fn run_schedule(mut t: std.Tape, steps: u64, profile: u64, planted: bool) -> bool {
+    let m = solution.new()
+    let b = Book { rs: Vec.new(), ids: Vec.new(), clock: 0, planted }
+    let pool: u64 = if profile == 1 { 3 } else { 12 }
+    let ok = true
+    for _ in 0..steps {
+        if !ok { break }
+        let op = t.pick(10)
+        let k = t.pick(pool)
+        let id = "o${k}"
+        let owner_i = t.pick(3)
+        let owner = owner_name(owner_i)
+        let buy = t.bool()
+        let kind = t.pick(4)
+        let peak_draw = t.pick(3)
+        let dn = 1 + t.pick(4)
+        let qty: u64 = if profile == 3 { 1 + t.pick(1000000000000) } else { 1 + t.pick(20) }
+        let price: u64 = if profile == 3 { 1000000000000 - t.pick(3) } else { 95 + t.pick(11) }
+        let peak: u64 = if peak_draw == 0 || kind == 1 || kind == 2 { 0 } else { 1 + t.pick(qty) }
+        let line: str = if op < 6 {
+            "new $id $owner ${side_name(buy)} $price $qty ${kind_name(kind)} $peak"
+        } else if op == 6 {
+            "cancel $id $owner"
+        } else if op == 7 {
+            "amend $id $owner $price $qty"
+        } else {
+            "depth ${side_name(buy)} $dn"
+        }
+        let ev: Vec<str> = Vec.new()
+        if op < 6 {
+            ro_new(mut b, mut ev, id, owner, buy, price, qty, kind, peak)
+        } else if op == 6 {
+            ro_cancel(mut b, mut ev, id, owner)
+        } else if op == 7 {
+            ro_amend(mut b, mut ev, id, owner, price, qty)
+        } else {
+            ro_depth(b, mut ev, buy, dn)
+        }
+        let expected = ro_text(ev)
+        let got = solution.answer(mut m, line)
+        if got != expected {
+            ok = false
+        }
+    }
+    ok
+}
+
+test "R1 trades, rests, kills and cancels match the reference" {
+    verify.property(seed: 101, trials: 1000) { mut t => run_schedule(mut t, 30, 0, false) }
+}
+
+test "R2 duplicate, unknown and cross rejects match the reference" {
+    verify.property(seed: 202, trials: 1000) { mut t => run_schedule(mut t, 30, 1, false) }
+}
+
+test "R3 depth matches the reference" {
+    verify.property(seed: 303, trials: 1000) { mut t => run_schedule(mut t, 30, 2, false) }
+}
+
+test "R4 large prices and quantities match the reference" {
+    verify.property(seed: 404, trials: 1000) { mut t => run_schedule(mut t, 300, 3, false) }
+}
+
+test "the reference oracle catches a planted priority bug" {
+    let caught = verify.check(.{ name: "planted", seed: 505, trials: 300 }) { mut t => run_schedule(mut t, 30, 0, true) }
+    assert caught is .Violated { .. }
+}
+
+
+test "R4 sums of 10000 maximal orders are exact" {
+    let m = solution.new()
+    for k in 0..10000 {
+        let line = "new o$k a buy 1000000000000 1000000000000 gtc 0"
+        let _ = solution.answer(mut m, line)
+    }
+    assert solution.answer(mut m, "depth buy 1") == "level 1000000000000 10000000000000000"
+    assert solution.answer(mut m, "new x1 b sell 1 1000000000000 ioc 0") == "trade o0 x1 1000000000000 1000000000000"
+    assert solution.answer(mut m, "depth buy 1") == "level 1000000000000 9999000000000000"
+}

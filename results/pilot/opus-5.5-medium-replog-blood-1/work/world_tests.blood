@@ -1,0 +1,372 @@
+namespace solution
+
+@derive(Eq, Ord, Hash, Show)
+pub struct Packet {
+    pub from: u64
+    pub to: u64
+    pub payload: str
+}
+
+@derive(Eq, Hash, Show)
+pub struct Slot {
+    pub machine: str
+    pub blob: str
+    pub committed: u64
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Cut { Never, BeforePersist, BeforeAccept }
+
+priv fn cut_at(cut: Cut, parts: Vec<str>) -> Option<u64> {
+    for k in 0..parts.len() {
+        if cut is .BeforePersist && parts[k].starts_with("persist ") { return .Some(k) }
+        if cut is .BeforeAccept && parts[k] == "accept" { return .Some(k) }
+    }
+    .None
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Rule { Agreement, Honest, OneAnswer, Format }
+
+priv fn rule_bit(r: Rule) -> u64 {
+    match r { .Agreement => 1, .Honest => 2, .OneAnswer => 4, .Format => 8 }
+}
+
+pub fn rule_name(r: Rule) -> str {
+    match r { .Agreement => "R1", .Honest => "R2", .OneAnswer => "R4", .Format => "format" }
+}
+
+@derive(Eq, Hash, Show)
+pub struct World {
+    pub slots: Vec<Slot>
+    pub net: Vec<Packet>
+    pub chain: Vec<str>
+    pub accepted: Vec<str>
+    pub broken: u64
+    pub crashes: u64
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Mutant { Clean, PersistLast, AcceptLast, AnswerTwice, NoPersist, IgnoreTimeout }
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Act {
+    Timeout { node: u64, cut: Cut }
+    Beat { node: u64, cut: Cut }
+    Deliver { k: u64, cut: Cut }
+    Propose { node: u64, value: u64, cut: Cut }
+    Crash(u64)
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub struct Bounds {
+    pub n: u64
+    pub values: u64
+    pub copies: u64
+    pub max_term: u64
+    pub timers: u64
+    pub crashes: u64
+    pub mutant: Mutant
+}
+
+pub const VALUES: [str; 8] = ["a", "b", "c", "d", "e", "f", "g", "h"]
+
+pub fn world_new(b: Bounds) -> World {
+    let slots: Vec<Slot> = []
+    for i in 1..=b.n {
+        let m = new()
+        let _ = answer(mut m, "start $i ${b.n} -")
+        slots.push(Slot { machine: pack_machine(m), blob: "-", committed: 0 })
+    }
+    World { slots, net: [], chain: [], accepted: [], broken: 0, crashes: 0 }
+}
+
+priv fn moved_last(parts: Vec<str>, last: str -> bool) -> Vec<str> {
+    let front: Vec<str> = []
+    let back: Vec<str> = []
+    for p in parts { if last(p) { back.push(p.clone()) } else { front.push(p.clone()) } }
+    for p in back { front.push(p.clone()) }
+    front
+}
+
+priv fn rewrite(mutant: Mutant, out: str) -> Vec<str> {
+    let parts: Vec<str> = if out == "-" { [] } else { out.split(";") }
+    match mutant {
+        .Clean => parts,
+        .PersistLast => moved_last(parts) { p => p.starts_with("persist ") },
+        .AcceptLast => moved_last(parts) { p => p == "accept" },
+        .AnswerTwice => {
+            let res: Vec<str> = []
+            for p in parts {
+                res.push(p.clone())
+                if p == "accept" || p == "refuse" { res.push(p.clone()) }
+            }
+            res
+        },
+        .NoPersist => {
+            let res: Vec<str> = []
+            for p in parts { if !p.starts_with("persist ") { res.push(p.clone()) } }
+            res
+        },
+        .IgnoreTimeout => parts,
+    }
+}
+
+pub fn is_wire_text(s: str) -> bool {
+    if s.is_empty() || s.len() > 100000 { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == ':' || c == ',' || c == '.' || c == '=' || c == '/' || c == '+' || c == '-'
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn well_formed(action: str, me: u64, n: u64) -> bool {
+    if action == "accept" || action == "refuse" { return true }
+    let w = action.split(" ")
+    if w.len() == 2 && w[0] == "persist" { return is_wire_text(w[1]) && w[1] != "-" }
+    if w.len() == 2 && w[0] == "commit" { return is_value(w[1]) }
+    if w.len() == 3 && w[0] == "send" {
+        let to = std.num.parse_u64(w[1]) ?? 0
+        return to >= 1 && to <= n && to != me && is_wire_text(w[2])
+    }
+    false
+}
+
+priv fn mark(mut w: World, r: Rule) { w.broken |= rule_bit(r) }
+
+pub fn request(b: Bounds, mut w: World, i: u64, line: str, propose: str, cut: Cut) -> bool {
+    if b.mutant is .IgnoreTimeout && line == "timeout" { return cut is .Never }
+    let m = unpack_machine(w.slots[i].machine)
+    let out = answer(mut m, line)
+    w.slots[i].machine = pack_machine(m)
+    let parts = rewrite(b.mutant, out)
+    let answers: u64 = 0
+    for p in parts {
+        if p == "accept" || p == "refuse" { answers += 1 }
+        if !well_formed(p, i + 1, b.n) { mark(mut w, .Format) }
+    }
+    if (!propose.is_empty() && answers != 1) || (propose.is_empty() && answers != 0) { mark(mut w, .OneAnswer) }
+    let limit = if cut is .Never { parts.len() } else { cut_at(cut, parts) ?? std.u64.MAX }
+    if limit > parts.len() { return false }
+    for k in 0..limit { perform(mut w, i, parts[k], propose) }
+    if !(cut is .Never) {
+        w.crashes += 1
+        crash(b, mut w, i)
+    }
+    true
+}
+
+priv fn count_of(xs: Vec<str>, v: str) -> u64 {
+    let c: u64 = 0
+    for x in xs { if x == v { c += 1 } }
+    c
+}
+
+priv fn add_packet(mut w: World, move p: Packet) {
+    for q in w.net { if q == p { return } }
+    w.net.push(p)
+    w.net.sort()
+}
+
+priv fn perform(mut w: World, i: u64, action: str, propose: str) {
+    let parts = action.split(" ")
+    if action == "accept" {
+        w.accepted.push(propose.clone())
+        w.accepted.sort()
+    } else if parts.len() == 2 && parts[0] == "persist" {
+        w.slots[i].blob = parts[1].clone()
+    } else if parts.len() == 2 && parts[0] == "commit" {
+        let v = parts[1].clone()
+        let at = w.slots[i].committed
+        w.slots[i].committed += 1
+        if at < w.chain.len() {
+            if w.chain[at] != v { mark(mut w, .Agreement) }
+        } else {
+            w.chain.push(v.clone())
+        }
+        if count_of(w.chain, v) > count_of(w.accepted, v) { mark(mut w, .Honest) }
+    } else if parts.len() == 3 && parts[0] == "send" {
+        let to = std.num.parse_u64(parts[1]) ?? 0
+        add_packet(mut w, Packet { from: i + 1, to, payload: parts[2].clone() })
+    }
+}
+
+pub fn crash(b: Bounds, mut w: World, i: u64) {
+    w.slots[i].committed = 0
+    w.slots[i].machine = pack_machine(new())
+    let blob = w.slots[i].blob.clone()
+    let _ = request(b, mut w, i, "start ${i + 1} ${b.n} $blob", "", .Never)
+}
+
+priv fn cut_ok(b: Bounds, w: World, cut: Cut) -> bool { cut is .Never || w.crashes < b.crashes }
+
+priv fn unchanged(before: World, after: World, i: u64) -> bool {
+    after.slots[i] == before.slots[i] && after.broken == before.broken && after.net == before.net && after.chain == before.chain && after.crashes == before.crashes
+}
+
+priv fn may_time_out(b: Bounds, w: World, i: u64) -> bool { b.timers & (1 << i) != 0 && term_of(w, i) < b.max_term }
+
+pub fn term_of(w: World, i: u64) -> u64 {
+    let m = unpack_machine(w.slots[i].machine)
+    if m.node is .Some(node) { node.term } else { 0 }
+}
+
+priv fn is_dead(machines: Vec<Machine>, p: Packet) -> bool {
+    let .Some(msg) = decode_msg(p.payload) else { return false }
+    let .Some(node) = machines[p.to - 1].node else { return false }
+    match msg {
+        .Ballot { term, granted } => term < node.term || (term == node.term && (!granted || !(node.role is .Candidate(_)))),
+        .Ack { term, ok, index } => {
+            if term < node.term { return true }
+            if term > node.term { return false }
+            let .Leader { peers } = node.role else { return true }
+            ok && index <= peers[p.from].matched
+        },
+        _ => false,
+    }
+}
+
+priv fn forget_dead(mut w: World) {
+    let machines: Vec<Machine> = []
+    for slot in w.slots { machines.push(unpack_machine(slot.machine)) }
+    let keep: Vec<Packet> = []
+    for p in w.net { if !is_dead(machines, p) { keep.push(p.clone()) } }
+    w.net = keep
+}
+
+pub fn world_step(b: Bounds, w: World, act: Act) -> Option<World> {
+    let x = w.clone()
+    let ok = match act {
+        .Timeout { node, cut } => {
+            if node >= b.n || !cut_ok(b, x, cut) || !may_time_out(b, x, node) { return .None }
+            request(b, mut x, node, "timeout", "", cut)
+        },
+        .Beat { node, cut } => {
+            if node >= b.n || !cut_ok(b, x, cut) { return .None }
+            request(b, mut x, node, "beat", "", cut)
+        },
+        .Deliver { k, cut } => {
+            if k >= x.net.len() || !cut_ok(b, x, cut) { return .None }
+            let p = x.net[k].clone()
+            if p.to == 0 || p.to > b.n { return .None }
+            request(b, mut x, p.to - 1, "recv ${p.from} ${p.payload}", "", cut)
+        },
+        .Propose { node, value, cut } => {
+            if node >= b.n || !cut_ok(b, x, cut) || value >= b.values { return .None }
+            if count_of(x.accepted, VALUES[value]) >= b.copies { return .None }
+            request(b, mut x, node, "propose ${VALUES[value]}", VALUES[value], cut)
+        },
+        .Crash(i) => {
+            if i >= b.n || x.crashes >= b.crashes { return .None }
+            x.crashes += 1
+            crash(b, mut x, i)
+            true
+        },
+    }
+    if !ok { return .None }
+    forget_dead(mut x)
+    let touched = match act {
+        .Timeout { node, .. } => node,
+        .Beat { node, .. } => node,
+        .Propose { node, .. } => node,
+        .Deliver { k, .. } => w.net[k].to - 1,
+        .Crash(i) => i,
+    }
+    if unchanged(w, x, touched) { return .Some(w.clone()) }
+    .Some(x)
+}
+
+priv fn push_cuts(b: Bounds, w: World, mut out: Vec<Act>, make: Cut -> Act) {
+    out.push(make(.Never))
+    if w.crashes < b.crashes {
+        out.push(make(.BeforePersist))
+        out.push(make(.BeforeAccept))
+    }
+}
+
+pub fn world_actions(b: Bounds, w: World, mut out: Vec<Act>) {
+    for i in 0..b.n {
+        if may_time_out(b, w, i) { push_cuts(b, w, mut out) { c => .Timeout { node: i, cut: c } } }
+        push_cuts(b, w, mut out) { c => .Beat { node: i, cut: c } }
+        for v in 0..b.values {
+            if count_of(w.accepted, VALUES[v]) < b.copies { push_cuts(b, w, mut out) { c => .Propose { node: i, value: v, cut: c } } }
+        }
+        if w.crashes < b.crashes { out.push(.Crash(i)) }
+    }
+    for k in 0..w.net.len() { push_cuts(b, w, mut out) { c => .Deliver { k, cut: c } } }
+}
+
+pub fn broken_rules(w: World) -> Vec<Rule> {
+    let all: [Rule; 4] = [.Agreement, .Honest, .OneAnswer, .Format]
+    let res: Vec<Rule> = []
+    for i in 0..4 { if w.broken & rule_bit(all[i]) != 0 { res.push(all[i]) } }
+    res
+}
+
+priv fn cut_text(cut: Cut) -> str {
+    match cut { .Never => "", .BeforePersist => ", crashing before it persists", .BeforeAccept => ", crashing before it accepts" }
+}
+
+impl verify.Named<Act> for Bounds {
+    fn action_name(_m: Self, act: Act) -> str {
+        match act {
+            .Timeout { node, cut } => "timeout on node ${node + 1}${cut_text(cut)}",
+            .Beat { node, cut } => "beat on node ${node + 1}${cut_text(cut)}",
+            .Deliver { k, cut } => "deliver message #$k${cut_text(cut)}",
+            .Propose { node, value, cut } => "propose ${VALUES[value]} to node ${node + 1}${cut_text(cut)}",
+            .Crash(i) => "node ${i + 1} crashes and restarts",
+        }
+    }
+}
+
+impl verify.Model<World, Act> for Bounds {
+    fn init(m: Self, mut out: Vec<World>) { out.push(world_new(m)) }
+    fn actions(m: Self, w: World, mut out: Vec<Act>) { world_actions(m, w, mut out) }
+    fn step(m: Self, w: World, act: Act) -> Option<World> { world_step(m, w, act) }
+    fn check(_m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        for r in broken_rules(w) {
+            broken.push(verify.FailureId.invariant(rule_name(r), verify.FailureKind.Custom("rule broken")))
+        }
+    }
+}
+
+pub fn pack_machine(m: Machine) -> str {
+    let .Some(node) = m.node else { return "-" }
+    let role = match node.role {
+        .Follower => "F|0",
+        .Candidate(votes) => "C|$votes",
+        .Leader { peers } => {
+            let r = "L|"
+            for k in 0..peers.len() {
+                if k > 0 { r.push("/") }
+                r.push("${peers[k].next}:${peers[k].matched}")
+            }
+            r
+        },
+    }
+    "${node.me}|${node.n}|${node.term}|${node.voted}|${flag(node.heard)}|${node.commit}|$role|${encode_entries(node.log)}"
+}
+
+priv fn field(s: str) -> u64 { std.num.parse_u64(s) ?? 0 }
+
+pub fn unpack_machine(s: str) -> Machine {
+    if s == "-" { return new() }
+    let f = s.split("|")
+    let role: Role = if f[6] == "F" {
+        .Follower
+    } else if f[6] == "C" {
+        .Candidate(field(f[7]))
+    } else {
+        let peers: Vec<Peer> = []
+        let items = f[7].split("/")
+        for k in 0..items.len() {
+            let q = items[k].split(":")
+            peers.push(Peer { next: field(q[0]), matched: field(q[1]) })
+        }
+        .Leader(peers)
+    }
+    let log = decode_entries(f[8]) ?? []
+    Machine { node: .Some(Node { me: field(f[0]), n: field(f[1]), term: field(f[2]), voted: field(f[3]), heard: f[4] == "1", commit: field(f[5]), role, log }) }
+}

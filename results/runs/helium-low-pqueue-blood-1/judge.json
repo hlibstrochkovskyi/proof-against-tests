@@ -1,0 +1,163 @@
+{
+ "episodes": 21041,
+ "families": {
+  "chaos": {
+   "broken": 0,
+   "episodes": 6000
+  },
+  "few switches at the worst moments": {
+   "broken": 0,
+   "episodes": 3000
+  },
+  "many requests": {
+   "broken": 0,
+   "episodes": 1
+  },
+  "one thread": {
+   "broken": 0,
+   "episodes": 100
+  },
+  "one thread is left far behind": {
+   "broken": 33,
+   "episodes": 600
+  },
+  "power loss at every step": {
+   "broken": 0,
+   "episodes": 5340
+  },
+  "threads freeze at the worst moments": {
+   "broken": 0,
+   "episodes": 6000
+  }
+ },
+ "rules": {
+  "R0": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R1": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R2": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R3": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R4": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R5": {
+   "count": 33,
+   "ok": false,
+   "trace": [
+    "thread 0 <- start 0 2",
+    "thread 0 : load 0 -> 0",
+    "thread 0 : ready 0 0",
+    "thread 0 <- put 1",
+    "thread 0 : load 0 -> 0",
+    "thread 1 <- start 1 2",
+    "thread 1 : load 0 -> 0",
+    "thread 1 : ready 0 0",
+    "thread 1 <- put 2",
+    "thread 1 : load 0 -> 0",
+    "thread 1 : cas 0 0 336592898 -> 0",
+    "thread 1 : save 0 -> ok",
+    "thread 1 : done",
+    "thread 1 <- put 3",
+    "thread 1 : load 1 -> 0",
+    "thread 1 : save 0 -> ok",
+    "thread 1 : cas 1 0 337641475 -> 0",
+    "thread 1 : save 1 -> ok",
+    "thread 1 : done",
+    "thread 1 <- take",
+    "thread 1 : load 2 -> 0",
+    "thread 1 : save 1 -> ok",
+    "thread 1 : cas 2 0 70254592 -> 0",
+    "thread 1 : save 2 -> ok",
+    "thread 1 : done 2",
+    "thread 1 <- put 4",
+    "thread 1 : load 3 -> 0",
+    "thread 1 : save 2 -> ok",
+    "thread 1 : cas 3 0 339738628 -> 0",
+    "thread 1 : save 3 -> ok",
+    "thread 1 : done",
+    "thread 1 <- put 5",
+    "thread 1 : load 4 -> 0",
+    "thread 1 : save 3 -> ok",
+    "thread 1 : cas 4 0 340787205 -> 0",
+    "thread 1 : save 4 -> ok",
+    "thread 1 : done",
+    "thread 1 <- take",
+    "thread 1 : load 5 -> 0",
+    "thread 1 : save 4 -> ok",
+    "thread 1 : cas 5 0 73400320 -> 0",
+    "thread 1 : save 5 -> ok",
+    "thread 1 : done 3",
+    "thread 1 <- put 6",
+    "thread 1 : load 6 -> 0",
+    "thread 1 : save 5 -> ok",
+    "thread 1 : cas 6 0 342884358 -> 0",
+    "thread 1 : save 6 -> ok",
+    "thread 1 : done",
+    "thread 1 <- put 7",
+    "thread 1 : load 7 -> 0",
+    "thread 1 : save 6 -> ok",
+    "thread 1 : cas 7 0 343932935 -> 0",
+    "thread 1 : save 7 -> ok",
+    "thread 1 : done",
+    "thread 1 <- put 8",
+    "thread 1 : load 8 -> 0",
+    "thread 1 : save 7 -> ok",
+    "thread 1 : cas 8 0 344981512 -> 0",
+    "thread 1 : save 8 -> ok",
+    "thread 1 : done",
+    "thread 1 <- put 9",
+    "thread 1 : load 9 -> 0",
+    "thread 1 : save 8 -> ok",
+    "thread 1 : cas 9 0 346030089 -> 0",
+    "thread 1 : save 9 -> ok",
+    "thread 1 : done",
+    "thread 0 : cas 0 0 269484033 -> 336592898",
+    "thread 0 : save 0 -> ok",
+    "thread 0 : cas 1 0 269484033 -> 337641475",
+    "thread 0 : save 1 -> ok",
+    "thread 0 : cas 2 0 269484033 -> 70254592",
+    "thread 0 : save 2 -> ok",
+    "thread 0 : cas 3 0 269484033 -> 339738628",
+    "thread 0 : save 3 -> ok",
+    "thread 0 : cas 4 0 269484033 -> 340787205",
+    "thread 0 : save 4 -> ok",
+    "thread 0 : cas 5 0 269484033 -> 73400320",
+    "thread 0 : save 5 -> ok",
+    "thread 0 : cas 6 0 269484033 -> 342884358",
+    "thread 0 : save 6 -> ok",
+    "thread 0 : cas 7 0 269484033 -> 343932935",
+    "thread 0 : save 7 -> ok",
+    "thread 0 : cas 8 0 269484033 -> 344981512",
+    "thread 0 : save 8 -> ok",
+    "thread 0 : cas 9 0 269484033 -> 346030089",
+    "thread 0 : save 9 -> ok",
+    "thread 0 : cas 10 0 269484033 -> 0"
+   ],
+   "why": "thread 0 saved more than 10 times during `put 1`, although nobody else moved"
+  }
+ },
+ "solved": false,
+ "task": "pqueue",
+ "threads_from": 0
+}

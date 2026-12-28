@@ -1,0 +1,24 @@
+namespace lock_tests
+
+test "parse reads every line of the protocol" {
+    assert solution.parse("thread 6") == .Some(.Ask(.Thread(.T6)))
+    assert solution.parse("lock_read") == .Some(.Ask(.Lock(.Read)))
+    assert solution.parse("lock_write") == .Some(.Ask(.Lock(.Write)))
+    assert solution.parse("unlock") == .Some(.Ask(.Unlock))
+    assert solution.parse("4294967295") == .Some(.Value(4294967295))
+    assert solution.parse("ok") == .Some(.Stored)
+    assert solution.parse("stale") == .Some(.Stale)
+    assert solution.parse("woke") == .Some(.Woke)
+    assert solution.parse("cancel") == .Some(.Cancel)
+}
+
+test "a free lock is taken and released in two operations each" {
+    let m = solution.new()
+    assert solution.answer(mut m, "thread 1") == "done"
+    assert solution.answer(mut m, "lock_write") == "load 0"
+    assert solution.answer(mut m, "0") == "cas 0 0 134217728"
+    assert solution.answer(mut m, "0") == "done"
+    assert solution.answer(mut m, "unlock") == "load 0"
+    assert solution.answer(mut m, "134217728") == "cas 0 134217728 0"
+    assert solution.answer(mut m, "134217728") == "done"
+}

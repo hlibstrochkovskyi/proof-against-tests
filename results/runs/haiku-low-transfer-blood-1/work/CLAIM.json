@@ -1,0 +1,11 @@
+{
+  "rules": {
+    "R1": { "status": "proved", "how": "Exhaustive model check of solution.answer driven by an adversary with 2 workers, 2 transfers (a to b 3, b to a 4), up to 2 begins per transfer and 2 crashes (897178 states): every debit needs the balance read at the CAS to cover the amount, and every balance stays below 10^15." },
+    "R2": { "status": "proved", "how": "Same exhaustive check (2 workers, 2 transfers, 2 begins each, 2 crashes): every debit and credit marker is added at most once, each changes the balance by exactly the amount, done is replied only after one debit and one credit, rejected never moves money, and nothing is added after a reply." },
+    "R3": { "status": "proved", "how": "Same exhaustive check: every reply for a transfer is compared with the first reply, and a flipped second reply is caught." },
+    "R4": { "status": "proved", "how": "Same exhaustive check: a rejection marker is only added when the balance read at that CAS is below the amount and the transfer has been begun; a rejected reply also needs a moment where the balance was below the amount after the first begin." },
+    "R5": { "status": "tested", "how": "1000 random trials (seed 11): a random prefix of schedules with 3 workers and 3 transfers, then one worker runs alone and must reply within 200 steps; a stall fault (every CAS conflicts) makes this check fail." },
+    "R6": { "status": "tested", "how": "Account value length is checked on every state of the exhaustive run (2 transfers, so at most 2 waiting transfers per account), and on 1000 random schedules with 3 workers and 3 transfers; markers are removed before each reply, so at most the waiting transfers' markers are present, and the 8-transfer limit is not model-checked." }
+  },
+  "bugs": []
+}

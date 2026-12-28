@@ -1,0 +1,122 @@
+namespace solution
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Mode { Read, Write }
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Thread { pub id: u64 }
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Queue { pub bits: u64 }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Exit { Release, Cancel }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Change { Join(Mode), Leave(Exit) }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Job { Update(Change), Inspect(Mode) }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Event { Lock(Mode), Unlock, Cancel, Result(Queue) }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Op {
+    Load(Job),
+    Cas(Change, Queue, Queue),
+    Wait(Mode, Queue),
+    Wake(Exit),
+    Done,
+    GaveUp,
+}
+
+@derive(Copy)
+pub struct Machine { who: Thread, op: Op }
+
+pub fn new() -> Machine { Machine { who: Thread { id: 0 }, op: .Done } }
+
+fn finish(reason: Exit) -> Op {
+    match reason { .Release => .Done, .Cancel => .GaveUp }
+}
+
+fn admission(who: Thread, mode: Mode, q: Queue) -> Op {
+    let older = q.bits
+    while older % 8 != who.id { older /= 16 }
+    older /= 16
+    while older > 0 {
+        let entry = older % 16
+        if mode == .Write || entry >= 8 { return .Wait(mode, q) }
+        older /= 16
+    }
+    .Done
+}
+
+fn plan(who: Thread, job: Change, q: Queue) -> Op {
+    match job {
+        .Join(mode) => {
+            let digit = who.id + if mode == .Write { 8 } else { 0 }
+            .Cas(job, q, Queue { bits: q.bits * 16 + digit })
+        },
+        .Leave(_) => {
+            let scale: u64 = 1
+            while q.bits / scale % 8 != who.id { scale *= 16 }
+            let rest = q.bits / scale / 16 * scale + q.bits % scale
+            .Cas(job, q, Queue { bits: rest })
+        },
+    }
+}
+
+fn reply(who: Thread, op: Op, seen: Queue) -> Op {
+    match op {
+        .Load(.Inspect(mode)) => admission(who, mode, seen),
+        .Load(.Update(job)) => plan(who, job, seen),
+        .Cas(job, old, updated) => {
+            if old != seen { return plan(who, job, seen) }
+            match job {
+                .Join(mode) => admission(who, mode, updated),
+                .Leave(reason) => if updated.bits == 0 { finish(reason) } else { .Wake(reason) },
+            }
+        },
+        .Wake(reason) => finish(reason),
+        .Wait(mode, _) => .Load(.Inspect(mode)),
+        .Done => op,
+        .GaveUp => op,
+    }
+}
+
+fn render(op: Op) -> str {
+    match op {
+        .Load(_) => "load 0",
+        .Cas(_, old, updated) => "cas 0 ${old.bits} ${updated.bits}",
+        .Wait(_, q) => "wait 0 ${q.bits}",
+        .Wake(_) => "wake 0 6",
+        .Done => "done",
+        .GaveUp => "gave_up",
+    }
+}
+
+pub fn respond(who: Thread, op: Op, event: Event) -> Op {
+    match event {
+        .Lock(mode) => .Load(.Update(.Join(mode))),
+        .Unlock => .Load(.Update(.Leave(.Release))),
+        .Cancel => .Load(.Update(.Leave(.Cancel))),
+        .Result(q) => reply(who, op, q),
+    }
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    if line.starts_with("thread ") {
+        m.who = Thread { id: std.num.parse_u64(line[7..line.len()]) ?? 0 }
+        return "done"
+    }
+    let event: Event = match line {
+        "lock_read" => .Lock(.Read),
+        "lock_write" => .Lock(.Write),
+        "unlock" => .Unlock,
+        "cancel" => .Cancel,
+        _ => .Result(Queue { bits: std.num.parse_u64(line) ?? 0 }),
+    }
+    m.op = respond(m.who, m.op, event)
+    render(m.op)
+}

@@ -1,0 +1,33 @@
+{
+  "rules": {
+    "R1": {
+      "status": "tested",
+      "how": "1000 proptest schedules with random puts, dels, batches, and adversarial power losses verify every acknowledged change survives subsequent crashes and opens."
+    },
+    "R2": {
+      "status": "tested",
+      "how": "1000 proptest schedules inject power losses mid-operation (including batches) with partial 4-byte block and length tearing, verifying recovery yields either the full pre-state or full post-state."
+    },
+    "R3": {
+      "status": "tested",
+      "how": "1000 proptest schedules compare every get reply against an in-memory reference model across puts, dels, batches, and crashes."
+    },
+    "R4": {
+      "status": "tested",
+      "how": "1000 proptest schedules trigger back-to-back power losses immediately after open returns reply ready and verify the recovered state is identical."
+    },
+    "R5": {
+      "status": "tested",
+      "how": "Every reply in all 1000 proptest schedules and the 500-batch stress test asserts total bytes across all files on disk is at most 4096."
+    },
+    "R6": {
+      "status": "tested",
+      "how": "A 500-change max-size 6-pair batch stress test verifies average bytes written per change is at most 128."
+    },
+    "R7": {
+      "status": "tested",
+      "how": "Every request and open in all 1000 proptest schedules, including crashes during open, asserts completion within 200 disk operations."
+    }
+  },
+  "bugs": []
+}

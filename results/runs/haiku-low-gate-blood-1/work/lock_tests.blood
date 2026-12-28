@@ -1,0 +1,30 @@
+namespace lock_tests
+
+fn explore(n: u64, rounds: u64, mutant: u64) -> verify.Proof<lock_world.Act> {
+    verify.spec<lock_world.Lock, lock_world.World, lock_world.Act>(lock_world.Lock { n, rounds, mutant }).try_explore(.{ name: "lock", deadlock: false }).verdict
+}
+
+fn tell(proof: verify.Proof<lock_world.Act>) -> str {
+    match proof {
+        .Proved { stats: .Graph { states, edges, depth, .. } } => "PROVED $states states, $edges edges, depth $depth",
+        .Bounded { states, depth, .. } => "NOT A PROOF, stopped after $states states at depth $depth",
+        .Violated { id, .. } => "VIOLATED ${id.text()}",
+        _ => "NO VERDICT",
+    }
+}
+
+test "exhaustive: two threads, one lock request each, with cancels and spurious wakeups" {
+    explore(2, 1, 0).assert_proved()
+}
+
+test "exhaustive: two threads, two lock requests each, with cancels and spurious wakeups" {
+    explore(2, 2, 0).assert_proved()
+}
+
+test "mutation gate: a lost wake is caught by R2" {
+    verify.assert_all_break([verify.breaks("lost wake", explore(2, 1, 1), op: .None)])
+}
+
+test "mutation gate: a lost compare-and-swap is caught by R1" {
+    verify.assert_all_break([verify.breaks("lost cas", explore(2, 1, 2), op: .None)])
+}

@@ -1,0 +1,29 @@
+{
+  "rules": {
+    "R1": {
+      "status": "tested",
+      "how": "Checked on every lock acquisition across 1500 randomized 6-thread schedules with cancels and spurious wakes, plus a planted-bug test."
+    },
+    "R2": {
+      "status": "tested",
+      "how": "Checked whenever all threads are asleep or idle across 1500 randomized 6-thread schedules, plus a planted-bug test."
+    },
+    "R3": {
+      "status": "tested",
+      "how": "Tracked FCFS obligations for every sleeping waiter against conflicting arrivals across 1500 randomized schedules, plus a planted-bug test."
+    },
+    "R4": {
+      "status": "tested",
+      "how": "Checked that lock_read never calls wait when no writer holds, locks, or unlocks across 1500 randomized schedules, plus a planted-bug test."
+    },
+    "R5": {
+      "status": "tested",
+      "how": "Checked that any running thread finishes or sleeps within 60 solo steps across 1500 randomized schedules, plus a planted-bug test."
+    },
+    "R6": {
+      "status": "tested",
+      "how": "Checked that locking and unlocking never call wait or wake when no other thread is active or holding across 1500 randomized schedules, plus a planted-bug test."
+    }
+  },
+  "bugs": []
+}

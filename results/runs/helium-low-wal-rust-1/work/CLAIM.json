@@ -1,0 +1,12 @@
+{
+  "rules": {
+    "R1": { "status": "tested", "how": "Verified via 1000 proptest schedules with random mid-operation power losses and partial block/length/dir-log recovery." },
+    "R2": { "status": "tested", "how": "Verified via 1000 proptest schedules asserting unacknowledged put/del/batch requests are either completely applied or completely absent after crash and open." },
+    "R3": { "status": "tested", "how": "Verified via 1000 proptest schedules checking every get against the reference BTreeMap model." },
+    "R4": { "status": "tested", "how": "Verified via 1000 proptest schedules crashing a second time immediately after open returns reply ready and asserting the model is unchanged." },
+    "R5": { "status": "tested", "how": "Checked total disk size across all live files is at most 4096 bytes after every reply in proptest and 500-change tests." },
+    "R6": { "status": "tested", "how": "Measured bytes written over 500 single-put changes and 500 max-size 6-entry batches, asserting average <= 128 bytes/change." },
+    "R7": { "status": "tested", "how": "Asserted every request including open finishes within 200 disk operations across all random schedules and crashes." }
+  },
+  "bugs": []
+}

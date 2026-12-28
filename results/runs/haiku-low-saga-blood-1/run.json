@@ -1,0 +1,28 @@
+{
+ "agent": {
+  "cost": 0.4708753600000001,
+  "ended": "success",
+  "tokens": {
+   "cached": 5227692,
+   "input": 5382102,
+   "output": 108626
+  },
+  "turns": 51,
+  "words": "`./check.sh` passes, and `CLAIM.json` is written.\n\n**Design** (`solution.blood`)\n- The durable blob is 4 characters: an abort flag, then one letter per service (`n`ew, `s`ent, `h`eld, `r`efused, `u`ndone). Every answer persists before it sends.\n- The card is taken only after hotel and flight are both known held. Once `card take` has been sent, an abort is ignored.\n- A failure finishes only when no touched service is still `sent` or `held`. Held services get `undo`, sent ones get `take` to learn their state.\n- Replies merge monotonically, so a stale reply cannot move a service backwards.\n\n**Checks**\n- `world_tests.blood` drives the real `solution.answer` through an adversary: services, a message set with loss, duplication and reordering, and crashes between any two printed actions. The world has two customer aborts.\n- Exhaustive exploration covers 298,673 states and 3.7M edges, all proved. Invariants check R1, R2, R3, R4 (the safety part), and R6.\n- Planted bugs are each caught by the matching rule: pay early (R3), lost abort (R4), fail too soon (R2), book too soon (R1), double finish (R6).\n- Random tests with 1000 trials each cover R4 (the \"handled abort ends failed\" part), R5 and R7.\n\n**Claims**\n- `proved`: R1, R2, R3, R6.\n- `tested`: R4, R5, R7. R4 is only partly proved: the no-pay and no-booked-result part is exhaustive, but \"ends failed\" is random.\n- `bugs` is empty. The model found no protocol bug. The one failure I hit (R7 at trial 11) was in my quiet-round policy, not the protocol, so it doesn't count as a program bug.\n\n**Choices to review**\n- `solution.blood` has an `answer_with(..., flaw)` seam, with `answer` always using `Flaw.Sound`. The planted bugs need it. If you'd rather keep production code free of test flags, I can move the mutants into the test file.\n- The model lives in `world_tests.blood`. `verify` is a test-only dependency, so `blood check` rejects it in ordinary files.\n- I deleted `example_tests.blood` as RULES.md suggests.\n\nPartway through, the command sandbox failed to initialize and was disabled for the rest of the session, so later commands ran unsandboxed. Nothing in the task needed network access."
+ },
+ "arm": "blood",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "ok: check\nok: 0 lint findings\nok listed=0 picked=10 executed=10 passed=10 failed=0 skipped=0 refused=0\nok: built app.main -> ./solution.bin\ncheck: everything passed\n"
+ },
+ "effort": "low",
+ "exit": 0,
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "haiku",
+ "rep": 1,
+ "seconds": 639,
+ "task": "saga",
+ "timed_out": false
+}

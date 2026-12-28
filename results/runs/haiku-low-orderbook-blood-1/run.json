@@ -1,0 +1,28 @@
+{
+ "agent": {
+  "cost": 0.32857131999999994,
+  "ended": "success",
+  "tokens": {
+   "cached": 4374876,
+   "input": 4507554,
+   "output": 63168
+  },
+  "turns": 48,
+  "words": "`./check.sh` passes with exit 0. The matching engine is in `solution.blood`, and the tests and claims are in place.\n\n**What's there**\n- **`solution.blood`**: the engine. Requests are parsed once into an enum at the edge. Matching, icebergs, the four kinds, cancel, amend and depth are all implemented.\n- **`matching_tests.blood`**: a randomized world that drives the real `solution.answer` and compares every reply string against a separate reference book. It has one test per rule (R1 to R4, 1000 cases each), a planted-bug check that the reference catches a flipped priority, and an exact test of 10000 maximal orders (sum 10^16).\n- **`CLAIM.json`**: all four rules are `tested`. The one bug listed is an FOK pre-check that summed same-side orders instead of opposite-side ones. The R1 random test caught it, and it is fixed.\n\n**What's not done**\n- I did not build a `verify.spec` model check, so no rule is `proved`. The randomized tests compare against a second implementation I wrote from the same spec, so a misreading of the spec would show up in both.\n- `example_tests.blood` (the toy airlock) is moved to `$TMPDIR`, not deleted, since its `dbg` warning made the release build noisy.\n- Lint leaves one advice, `silent_try_discard` in `drop_at`. The index is always valid there, so it can't fail, but the advice stands.\n\n**Readings I chose where TASK.md was open**\n- `rest` carries the remaining quantity. Nothing is emitted when a gtc order is fully filled.\n- An amend that re-enters the book gets a fresh queue position; an amend that keeps its place keeps it.\n- A rejected `new` (duplicate, cross) still counts its id as used.\n- An empty result prints `-`."
+ },
+ "arm": "blood",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "ok: check\nsolution.blood:123:13: advice lint[silent_try_discard] (solution.drop_at): discarded `try` result silently swallows any failure | fix: propagate with `?`, handle expected failures in `catch { ... }`, or log the error\nok listed=0 picked=6 executed=6 passed=6 failed=0 skipped=0 refused=0\nok: built app.main -> ./solution.bin\ncheck: everything passed\n"
+ },
+ "effort": "low",
+ "exit": 0,
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "haiku",
+ "rep": 1,
+ "seconds": 332,
+ "task": "orderbook",
+ "timed_out": false
+}

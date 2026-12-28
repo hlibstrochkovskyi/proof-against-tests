@@ -1,0 +1,111 @@
+namespace solution
+
+fn big(fair: bool) -> Setup {
+    Setup {
+        apps: 4,
+        objects: 16,
+        fields: 2,
+        quota: 1000000,
+        collects: 1000000,
+        tags: 2,
+        tamper: .Honest,
+        heaps: 1,
+        fair,
+        text: true,
+        first: 0,
+    }
+}
+
+fn wander(s: Setup, mut t: std.Tape, length: u64) -> World {
+    let w = blank(s)
+    let slow: u64 = 99
+    for step in 0..length {
+        if step % 64u64 == 0u64 { slow = t.pick(5) }
+        let acts: Vec<Act> = []
+        offered(s, w, mut acts)
+        if acts.len() == 0u64 { break }
+        let at = t.pick(acts.len())
+        let act = acts[at]
+        let stalled = match act {
+            .Begin(i, _) => i.to_u64() == slow,
+            .Step(i, _) => i.to_u64() == slow,
+            .Idle(_) => false,
+        }
+        if stalled && !s.fair && t.pick(16) != 0u64 { continue }
+        if act is .Idle(_) && at + 1u64 == acts.len() && acts.len() > 1u64 && t.pick(4) != 0u64 {
+            apply(s, mut w, acts[0])
+        } else {
+            apply(s, mut w, act)
+        }
+    }
+    w
+}
+
+test "random: 4 apps and 16 objects, stalls, no rule breaks" {
+    verify.property(seed: 7, trials: 1000) { mut t =>
+        let s = big(false)
+        s.first = narrow(t.pick(2))
+        if t.bool() { s.objects = 4u32 + narrow(t.pick(5)) }
+        wander(s, mut t, 1500u64).broken == 0u32
+    }
+}
+
+test "random: taking turns, collections end in time" {
+    verify.property(seed: 11, trials: 1000) { mut t =>
+        let s = big(true)
+        s.first = narrow(t.pick(2))
+        s.apps = 1u32 + narrow(t.pick(4))
+        wander(s, mut t, 2500u64).broken == 0u32
+    }
+}
+
+fn narrow(n: u64) -> u32 {
+    let v: u32 = 0
+    for _ in 0..n { v += 1u32 }
+    v
+}
+
+fn say(mut m: Machine, line: str, expected: str) needs { std.test.Asserts } {
+    let got = answer(mut m, line)
+    if got != expected { std.test.fail_msg("$line: got $got, expected $expected") }
+}
+
+test "text: an allocation and a write speak the protocol" {
+    let m = new()
+    say(mut m, "app 2 4 16", "done")
+    say(mut m, "rest", "done")
+    say(mut m, "new", "store 3 1")
+    say(mut m, "ok", "load 0")
+    say(mut m, "0", "load 13")
+    say(mut m, "0", "take")
+    say(mut m, "16", "store 31 1")
+    say(mut m, "ok", "store 13 32768")
+    say(mut m, "ok", "store 8 32769")
+    say(mut m, "ok", "store 3 2")
+    say(mut m, "ok", "done 16")
+}
+
+test "text: a lone collector frees what nobody holds" {
+    let m = new()
+    say(mut m, "collector 1 4", "done")
+    say(mut m, "collect", "load 11")
+    say(mut m, "0", "load 12")
+    say(mut m, "0", "store 0 1")
+    say(mut m, "ok", "load 1")
+    say(mut m, "0", "load 2")
+    say(mut m, "0", "load 17")
+    say(mut m, "1", "load 18")
+    say(mut m, "0", "load 19")
+    say(mut m, "0", "pause")
+    say(mut m, "ok", "get 1 0")
+    say(mut m, "0", "get 1 1")
+    say(mut m, "0", "load 1")
+    say(mut m, "0", "load 2")
+    say(mut m, "0", "load 6")
+    say(mut m, "1", "load 11")
+    say(mut m, "0", "load 7")
+    say(mut m, "0", "load 12")
+    say(mut m, "0", "store 17 0")
+    say(mut m, "ok", "free 2")
+    say(mut m, "ok", "done")
+}

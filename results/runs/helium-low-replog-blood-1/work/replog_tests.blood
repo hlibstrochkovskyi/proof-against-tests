@@ -1,0 +1,367 @@
+namespace replog_tests
+
+@derive(Eq, Hash)
+pub struct Msg {
+    pub from: u64,
+    pub to: u64,
+    pub payload: str,
+}
+
+pub struct Node {
+    pub id: u64,
+    pub up: bool,
+    pub machine: solution.Machine,
+    pub blob: str,
+    pub committed: Vec<str>,
+}
+
+pub struct Cluster {
+    pub n: u64,
+    pub nodes: Vec<Node>,
+    pub net: Vec<Msg>,
+    pub accepted: Map<str, u64>,
+    pub all_committed: Vec<Vec<str>>,
+    pub r1_ok: bool,
+    pub r2_ok: bool,
+    pub r4_ok: bool,
+    pub r1_detail: str,
+    pub r2_detail: str,
+    pub r4_detail: str,
+    pub prop_seq: u64,
+}
+
+fn new_cluster(n: u64) -> Cluster {
+    let nodes: Vec<Node> = []
+    for id in 1..=n {
+        let m = solution.new()
+        let _ = solution.answer(mut m, "start $id $n -")
+        nodes.push(Node {
+            id,
+            up: true,
+            machine: m,
+            blob: "-",
+            committed: [],
+        })
+    }
+    Cluster {
+        n,
+        nodes,
+        net: [],
+        accepted: Map.new<str, u64>(),
+        all_committed: [],
+        r1_ok: true,
+        r2_ok: true,
+        r4_ok: true,
+        r1_detail: "",
+        r2_detail: "",
+        r4_detail: "",
+        prop_seq: 0,
+    }
+}
+
+fn is_prefix(a: Vec<str>, b: Vec<str>) -> bool {
+    let lim = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0..lim {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+fn check_r1_with_list(mut c: Cluster, list: Vec<str>) {
+    if !c.r1_ok { return }
+    for i in 0..c.nodes.len() {
+        if !is_prefix(list, c.nodes[i].committed) {
+            c.r1_ok = false
+            c.r1_detail = "node committed list disagrees with another running node"
+            return
+        }
+    }
+    for i in 0..c.all_committed.len() {
+        if !is_prefix(list, c.all_committed[i]) {
+            c.r1_ok = false
+            c.r1_detail = "node committed list disagrees with a crashed node"
+            return
+        }
+    }
+}
+
+fn count_val_in(list: Vec<str>, val: str) -> u64 {
+    let cnt: u64 = 0
+    for i in 0..list.len() {
+        if list[i] == val { cnt += 1 }
+    }
+    cnt
+}
+
+fn check_r2_on_commit(mut c: Cluster, node_idx: u64, val: str) {
+    if !c.r2_ok { return }
+    let acc = c.accepted.lookup(val) ?? 0
+    let have = count_val_in(c.nodes[node_idx].committed, val)
+    if have > acc {
+        c.r2_ok = false
+        c.r2_detail = "committed $val $have times, accepted $acc times"
+    }
+}
+
+fn crash_node(mut c: Cluster, idx: u64) {
+    if !c.nodes[idx].up { return }
+    c.all_committed.push(c.nodes[idx].committed.clone())
+    c.nodes[idx].up = false
+    c.nodes[idx].committed = []
+}
+
+fn restart_node(mut c: Cluster, idx: u64) {
+    if c.nodes[idx].up { return }
+    let id = c.nodes[idx].id
+    let blob = c.nodes[idx].blob.clone()
+    let m = solution.new()
+    let _ = solution.answer(mut m, "start $id ${c.n} $blob")
+    c.nodes[idx].machine = m
+    c.nodes[idx].committed = []
+    c.nodes[idx].up = true
+}
+
+fn apply_actions(
+    mut c: Cluster,
+    idx: u64,
+    resp: str,
+    is_propose: bool,
+    prop_val: str,
+    crash_after: u64,
+) -> bool {
+    let actions: Vec<str> = if resp == "-" { [] } else { resp.split(";") }
+    let ans_count: u64 = 0
+    let accepted = false
+    for i in 0..actions.len() {
+        let a = actions[i]
+        if a == "accept" {
+            ans_count += 1
+            accepted = true
+        } else if a == "refuse" {
+            ans_count += 1
+        }
+    }
+    if is_propose && ans_count != 1 {
+        c.r4_ok = false
+        c.r4_detail = "propose got $ans_count answers"
+    }
+    if !is_propose && ans_count != 0 {
+        c.r4_ok = false
+        c.r4_detail = "non-propose got $ans_count answers"
+    }
+    let from = c.nodes[idx].id
+    for i in 0..actions.len() {
+        if i == crash_after {
+            crash_node(mut c, idx)
+            return false
+        }
+        let a = actions[i]
+        if a == "accept" {
+            let prev = c.accepted.lookup(prop_val) ?? 0
+            c.accepted.insert(prop_val.clone(), prev + 1)
+        } else if a == "refuse" {
+            let _: u64 = 0
+        } else if a.starts_with("persist ") {
+            c.nodes[idx].blob = a[8..a.len()].clone()
+        } else if a.starts_with("commit ") {
+            let v = a[7..a.len()].clone()
+            c.nodes[idx].committed.push(v.clone())
+            check_r1_with_list(mut c, c.nodes[idx].committed.clone())
+            check_r2_on_commit(mut c, idx, v)
+        } else if a.starts_with("send ") {
+            let ps = a.split(" ")
+            if ps.len() >= 3 {
+                let to = std.num.parse_u64(ps[1]) ?? 0
+                if to >= 1 && to <= c.n {
+                    c.net.push(Msg { from, to, payload: ps[2].clone() })
+                }
+            }
+        }
+    }
+    accepted
+}
+
+fn step_timeout(mut c: Cluster, idx: u64, crash_after: u64) {
+    if !c.nodes[idx].up { return }
+    let resp = solution.answer(mut c.nodes[idx].machine, "timeout")
+    let _ = apply_actions(mut c, idx, resp, false, "", crash_after)
+}
+
+fn step_beat(mut c: Cluster, idx: u64, crash_after: u64) {
+    if !c.nodes[idx].up { return }
+    let resp = solution.answer(mut c.nodes[idx].machine, "beat")
+    let _ = apply_actions(mut c, idx, resp, false, "", crash_after)
+}
+
+fn step_propose(mut c: Cluster, idx: u64, val: str, crash_after: u64) -> bool {
+    if !c.nodes[idx].up { return false }
+    let resp = solution.answer(mut c.nodes[idx].machine, "propose $val")
+    apply_actions(mut c, idx, resp, true, val, crash_after)
+}
+
+fn deliver_msg(mut c: Cluster, msg: Msg, crash_after: u64) {
+    let idx = msg.to - 1
+    if !c.nodes[idx].up { return }
+    let resp = solution.answer(mut c.nodes[idx].machine, "recv ${msg.from} ${msg.payload}")
+    let _ = apply_actions(mut c, idx, resp, false, "", crash_after)
+}
+
+fn run_round(mut c: Cluster) {
+    let snap = c.net.clone()
+    c.net.clear()
+    for i in 0..snap.len() {
+        deliver_msg(mut c, snap[i], 999999)
+    }
+    for i in 0..c.n {
+        step_beat(mut c, i, 999999)
+    }
+    let snap2 = c.net.clone()
+    c.net.clear()
+    for i in 0..snap2.len() {
+        deliver_msg(mut c, snap2[i], 999999)
+    }
+}
+
+fn all_up_committed(c: Cluster, val: str) -> bool {
+    for i in 0..c.n {
+        if c.nodes[i].up && !c.nodes[i].committed.contains(val) {
+            return false
+        }
+    }
+    true
+}
+
+fn check_r3(mut c: Cluster) -> bool {
+    let target_up = c.n / 2 + 1
+    let up_cnt: u64 = 0
+    for i in 0..c.n {
+        if c.nodes[i].up { up_cnt += 1 }
+    }
+    for i in 0..c.n {
+        if up_cnt >= target_up { break }
+        if !c.nodes[i].up {
+            restart_node(mut c, i)
+            up_cnt += 1
+        }
+    }
+    c.prop_seq += 1
+    let val = "p${c.prop_seq}"
+    let accepted_any = false
+    let next_to: u64 = 0
+    for r in 0..30 {
+        run_round(mut c)
+        if !accepted_any {
+            for i in 0..c.n {
+                if c.nodes[i].up {
+                    let ok = step_propose(mut c, i, val, 999999)
+                    if ok {
+                        accepted_any = true
+                        break
+                    }
+                }
+            }
+        }
+        if accepted_any && all_up_committed(c, val) {
+            return c.r1_ok && c.r2_ok && c.r4_ok
+        }
+        if !accepted_any {
+            let tried: u64 = 0
+            while tried < c.n {
+                let idx = next_to % c.n
+                next_to += 1
+                tried += 1
+                if c.nodes[idx].up {
+                    step_timeout(mut c, idx, 999999)
+                    break
+                }
+            }
+        }
+    }
+    false
+}
+
+fn run_random_trial(mut t: std.Tape, n: u64) -> bool {
+    let c = new_cluster(n)
+    let steps = t.uint_span(10, 45)
+    for _ in 0..steps {
+        let op = t.pick(7)
+        if op == 0 {
+            let idx = t.pick(n)
+            let ca = if t.pick(4) == 0 { t.pick(4) } else { 999999 }
+            step_timeout(mut c, idx, ca)
+        } else if op == 1 {
+            let idx = t.pick(n)
+            step_beat(mut c, idx, 999999)
+        } else if op == 2 {
+            let idx = t.pick(n)
+            c.prop_seq += 1
+            let v = "v${c.prop_seq}"
+            let ca = if t.pick(4) == 0 { t.pick(3) } else { 999999 }
+            let _ = step_propose(mut c, idx, v, ca)
+        } else if op == 3 && !c.net.is_empty() {
+            let mi = t.pick(c.net.len())
+            let msg = c.net[mi].clone()
+            let ca = if t.pick(5) == 0 { t.pick(3) } else { 999999 }
+            deliver_msg(mut c, msg, ca)
+            if t.pick(3) != 0 {
+                let last = c.net.len() - 1
+                if mi < last {
+                    c.net[mi] = c.net[last].clone()
+                }
+                let _ = c.net.pop() catch { NotFound { .. } => msg }
+            }
+        } else if op == 4 && !c.net.is_empty() {
+            let mi = t.pick(c.net.len())
+            let last = c.net.len() - 1
+            let msg = c.net[mi].clone()
+            if mi < last {
+                c.net[mi] = c.net[last].clone()
+            }
+            let _ = c.net.pop() catch { NotFound { .. } => msg }
+        } else if op == 5 {
+            let idx = t.pick(n)
+            crash_node(mut c, idx)
+        } else if op == 6 {
+            let idx = t.pick(n)
+            restart_node(mut c, idx)
+        }
+        if !c.r1_ok || !c.r2_ok || !c.r4_ok {
+            return false
+        }
+    }
+    check_r3(mut c)
+}
+
+test "replog: random 3-node cluster with crashes, loss, reorder, dup satisfies R1-R4" {
+    verify.property(seed: 101, trials: 1000) { mut t =>
+        run_random_trial(mut t, 3)
+    }
+}
+
+test "replog: random 5-node cluster with crashes, loss, reorder, dup satisfies R1-R4" {
+    verify.property(seed: 202, trials: 1000) { mut t =>
+        run_random_trial(mut t, 5)
+    }
+}
+
+test "replog: mutation gate catches R1 disagreement" {
+    let c = new_cluster(3)
+    c.nodes[0].committed.push("a")
+    check_r1_with_list(mut c, c.nodes[0].committed.clone())
+    c.nodes[1].committed.push("b")
+    check_r1_with_list(mut c, c.nodes[1].committed.clone())
+    assert !c.r1_ok
+}
+
+test "replog: mutation gate catches R2 unaccepted commit" {
+    let c = new_cluster(3)
+    c.nodes[0].committed.push("ghost")
+    check_r2_on_commit(mut c, 0, "ghost")
+    assert !c.r2_ok
+}
+
+test "replog: mutation gate catches R4 missing answer" {
+    let c = new_cluster(3)
+    let _ = apply_actions(mut c, 0, "-", true, "x", 999999)
+    assert !c.r4_ok
+}

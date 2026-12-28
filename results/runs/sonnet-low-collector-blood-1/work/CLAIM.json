@@ -1,0 +1,12 @@
+{
+  "rules": {
+    "R1": { "status": "proved", "how": "Exhaustive model check of the real state machines, bounded to at most 2 apps, 4 objects, 1-2 fields, 1-3 requests per app, 1-3 collections and listed starting heaps, with app numbers from 0 and from 1 (model_tests.blood), plus 2000 random runs with 4 apps and up to 16 objects." },
+    "R2": { "status": "proved", "how": "Same exhaustive bounds (at most 2 apps, 4 objects, 3 collections, tag modulus 1 and 2), checking garbage at one collect's start is freed by the end of the next, plus random runs." },
+    "R3": { "status": "proved", "how": "Same exhaustive bounds, tracking every value each read field held and that each write puts exactly once, plus random runs." },
+    "R4": { "status": "proved", "how": "Every app request in every explored schedule of the same bounds takes at most 40 own steps (the code has no loop on the app side)." },
+    "R5": { "status": "proved", "how": "Exhaustive only for round-robin turns with 1-2 apps, 3 objects and 1-2 collections (4000-step limit), and the 1500-step pause limit in all model schedules; 4 apps and 16 objects are only randomly tested." }
+  },
+  "bugs": [
+    { "rule": "R1", "found_by": "reading", "what": "The word layout and the collector loop assumed app numbers start at 0, which TASK.md does not say; with 1-based numbers words collided and the last app's references were never read." }
+  ]
+}

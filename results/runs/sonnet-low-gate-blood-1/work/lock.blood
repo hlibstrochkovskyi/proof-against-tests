@@ -1,0 +1,161 @@
+namespace lock
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Mode { Read, Write }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Tid { T1, T2, T3, T4, T5, T6 }
+
+pub fn number(t: Tid) -> u32 {
+    match t { .T1 => 1, .T2 => 2, .T3 => 3, .T4 => 4, .T5 => 5, .T6 => 6 }
+}
+
+pub fn tid_of(n: u32) -> Option<Tid> {
+    match n {
+        1 => .Some(.T1),
+        2 => .Some(.T2),
+        3 => .Some(.T3),
+        4 => .Some(.T4),
+        5 => .Some(.T5),
+        6 => .Some(.T6),
+        _ => .None,
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Holders { Free, Readers { count: u32 }, Writer }
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Queue { priv bits: u32 }
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Waiter { tid: Tid, mode: Mode }
+
+fn slot_of(w: Waiter) -> u32 {
+    match w.mode { .Read => number(w.tid), .Write => number(w.tid) | 8 }
+}
+
+fn waiter_of(slot: u32) -> Option<Waiter> {
+    let mode: Mode = if (slot & 8) == 0 { .Read } else { .Write }
+    match tid_of(slot & 7) { .Some(tid) => .Some(Waiter { tid, mode }), .None => .None }
+}
+
+pub fn empty_queue() -> Queue { Queue { bits: 0 } }
+
+pub fn front(q: Queue) -> Option<Waiter> { waiter_of(q.bits & 15) }
+
+fn behind_front(q: Queue) -> Queue { Queue { bits: q.bits >> 4 } }
+
+pub fn joined(q: Queue, w: Waiter) -> Queue {
+    let shift: u32 = 0
+    while shift < 24 && ((q.bits >> shift) & 15) != 0 { shift += 4 }
+    if shift == 24 { return q }
+    Queue { bits: q.bits | (slot_of(w) << shift) }
+}
+
+pub fn queued(q: Queue, t: Tid) -> bool {
+    let rest = q.bits
+    while rest != 0 {
+        if (rest & 7) == number(t) { return true }
+        rest = rest >> 4
+    }
+    false
+}
+
+pub fn left(q: Queue, t: Tid) -> Queue {
+    let kept: u32 = 0
+    let into: u32 = 0
+    let rest = q.bits
+    while rest != 0 {
+        if (rest & 7) != number(t) {
+            kept = kept | ((rest & 15) << into)
+            into += 4
+        }
+        rest = rest >> 4
+    }
+    Queue { bits: kept }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct State { holders: Holders, queue: Queue }
+
+pub fn encode(s: State) -> u32 {
+    let held: u32 = match s.holders { .Free => 0, .Readers(count) => count, .Writer => 8 }
+    s.queue.bits | (held << 24)
+}
+
+pub fn decode(word: u32) -> State {
+    let held = word >> 24
+    let holders: Holders = if held == 0 {
+        .Free
+    } else if held == 8 {
+        .Writer
+    } else {
+        .Readers(held)
+    }
+    State { holders, queue: Queue { bits: word & 16777215 } }
+}
+
+fn admit(h: Holders, mode: Mode) -> Option<Holders> {
+    match h {
+        .Free => match mode { .Read => .Some(.Readers(1)), .Write => .Some(.Writer) },
+        .Readers(count) => match mode { .Read => .Some(.Readers(count + 1)), .Write => .None },
+        .Writer => .None,
+    }
+}
+
+@derive(Copy)
+pub struct Settled { state: State, admitted: bool }
+
+pub fn settle(s: State) -> Settled {
+    let now = s
+    let admitted = false
+    while true {
+        let .Some(w) = front(now.queue) else { break }
+        let .Some(holders) = admit(now.holders, w.mode) else { break }
+        now = State { holders, queue: behind_front(now.queue) }
+        admitted = true
+    }
+    Settled { state: now, admitted }
+}
+
+fn released(h: Holders, mode: Mode) -> Holders {
+    match mode {
+        .Write => .Free,
+        .Read => match h {
+            .Readers(count) => if count > 1 { .Readers(count - 1) } else { .Free },
+            .Free => .Free,
+            .Writer => .Writer,
+        },
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Goal { Acquire(Mode), Release(Mode), Withdraw(Mode) }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Then { Hold(Mode), Sleep(Mode), Free, GaveUp }
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Change { next: u32, wakes: bool, then: Then }
+
+pub fn plan(word: u32, me: Tid, goal: Goal) -> Change {
+    let s = decode(word)
+    match goal {
+        .Acquire(mode) => {
+            let done = settle(State { holders: s.holders, queue: joined(s.queue, Waiter { tid: me, mode }) })
+            let waiting = queued(done.state.queue, me)
+            let then: Then = if waiting { .Sleep(mode) } else { .Hold(mode) }
+            Change { next: encode(done.state), wakes: false, then }
+        },
+        .Release(mode) => {
+            let done = settle(State { holders: released(s.holders, mode), queue: s.queue })
+            Change { next: encode(done.state), wakes: done.admitted, then: .Free }
+        },
+        .Withdraw(mode) => {
+            if !queued(s.queue, me) { return Change { next: word, wakes: false, then: .Hold(mode) } }
+            let done = settle(State { holders: s.holders, queue: left(s.queue, me) })
+            Change { next: encode(done.state), wakes: done.admitted, then: .GaveUp }
+        },
+    }
+}

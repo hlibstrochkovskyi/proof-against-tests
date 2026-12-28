@@ -1,0 +1,30 @@
+{
+ "agent": {
+  "cost": 0.6980261,
+  "ended": "success",
+  "tokens": {
+   "cached": 313881,
+   "input": 376007,
+   "output": 41817
+  },
+  "turns": 9,
+  "words": "`./check.sh` passes. I found no bugs in the collector itself while testing; the later fixes were lint errors and smaller bounds in the test code.\n\n**How the collector works** (`src/`):\n- Each app publishes the set of objects it holds.\n- `read` and `new` also record what they got under the current collection number.\n- The collector first waits for reads and allocations already in flight. It then marks, waits again, and repeats until no new objects turn up, and only then frees.\n- Apps have no loops or waits. A request takes at most 9 steps against the limit of 40.\n- `write` is a single `put`, with no write barrier.\n\n**Testing** (`tests/`): a simulated world drives the real `Machine` through its text protocol.\n- **Exhaustive:** about 6.5 to 11 million states per scenario, all on 4 objects.\n- **Random:** 3000 arbitrary schedules and 1000 round-robin ones, with up to 4 apps and 16 objects.\n- **Planted bugs:** every rule has at least one that its check catches. They are injected by altering the program's operations or replies, not by editing its source.\n\n**Claims in `CLAIM.json`:**\n\n| Rules | Claim | Limits |\n|---|---|---|\n| R1, R3 | proved | One app with 4 requests and 2 collections, or two apps with 2 requests each and 1 collection |\n| R2 | proved | One app only; the two-app run has just one collection, too few to check R2 |\n| R4 | proved | The app code has no loop or retry |\n| R5 | tested | Random round-robin schedules only |\n\nAnything larger than those bounds is covered only by random tests. The exhaustive search identifies visited states by a 128-bit fingerprint, so a collision is possible in principle but extremely unlikely.\n\n**One assumption to check:** for R2, I count the object named in an unfinished `drop` as \"seen\" by that request. A thread can stall right after receiving `drop`, before doing anything visible, so no collector could know the object was dropped. If the judge treats it as garbage at that moment, R2 would fail."
+ },
+ "arm": "rust",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 5 tests\n....test two_apps_from_a_chain has been running for over 60 seconds\n.\ntest result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 84.92s\n\n\nrunning 12 tests\n............\ntest result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 29.50s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\ncheck: everything passed\n"
+ },
+ "effort": "low",
+ "ended_at": 1798468911,
+ "exit": 0,
+ "full_name": "claude-sonnet-5-6",
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "sonnet",
+ "rep": 1,
+ "seconds": 787,
+ "task": "collector",
+ "timed_out": false
+}

@@ -1,0 +1,742 @@
+namespace rwlock_tests
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Hold { None, Read, Write }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum ReqKind { None, LockRead, UnlockRead, LockWrite, UnlockWrite }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Pending {
+    Idle,
+    Op(solution.Output),
+    Sleeping(solution.Word),
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Thread {
+    machine: solution.Machine,
+    hold: Hold,
+    req: ReqKind,
+    pending: Pending,
+    r4_blocked: bool,
+    r6_quiet: bool,
+    cycles_left: u8,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct World {
+    mem: [u32; 3],
+    threads: [Thread; 3],
+    last_runner: u8,
+    solo_steps: u8,
+    r3_violated: bool,
+    r4_violated: bool,
+    r5_violated: bool,
+    r6_violated: bool,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Act {
+    StartLockRead(u8),
+    StartLockWrite(u8),
+    StartUnlock(u8),
+    Step(u8),
+    SpuriousWake(u8),
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Bug {
+    None,
+    BreakR1,
+    BreakR2,
+    BreakR3,
+    BreakR4,
+    BreakR5,
+    BreakR6,
+}
+
+@derive(Copy)
+pub struct LockModel {
+    bug: Bug,
+    cycles: u8,
+    allow_spurious: bool,
+}
+
+fn empty_thread(cycles: u8) -> Thread {
+    Thread {
+        machine: solution.new(),
+        hold: .None,
+        req: .None,
+        pending: .Idle,
+        r4_blocked: false,
+        r6_quiet: false,
+        cycles_left: cycles,
+    }
+}
+
+fn all_others_free(w: World, tid: u64) -> bool {
+    for i in 0..3 {
+        if i != tid {
+            if w.threads[i].hold != .None || w.threads[i].pending != .Idle {
+                return false
+            }
+        }
+    }
+    true
+}
+
+fn any_writer_sleeping(w: World) -> bool {
+    for i in 0..3 {
+        if w.threads[i].req == .LockWrite && w.threads[i].pending is .Sleeping(_) {
+            return true
+        }
+    }
+    false
+}
+
+fn any_writer_active(w: World) -> bool {
+    for i in 0..3 {
+        if w.threads[i].hold == .Write || w.threads[i].req == .LockWrite || w.threads[i].req == .UnlockWrite {
+            return true
+        }
+    }
+    false
+}
+
+@overflow(wrap)
+fn wrapping_add_u32(a: u32, b: u32) -> u32 {
+    a + b
+}
+
+fn any_writer_holding(w: World) -> bool {
+    for i in 0..3 {
+        if w.threads[i].hold == .Write {
+            return true
+        }
+    }
+    false
+}
+
+fn drive_machine(bug: Bug, mut t: Thread, input: solution.Input, reader_epoch: u32, r4_vuln: bool) -> solution.Output {
+    if bug == .BreakR1 && input is .Req(.LockWrite) {
+        t.machine = solution.new()
+        return .Done
+    }
+    if bug == .BreakR3 && input is .Req(.LockRead) {
+        return .Wait(.ReaderEpoch, reader_epoch)
+    }
+    if bug == .BreakR4 && input is .Req(.LockRead) && r4_vuln {
+        t.machine = solution.new()
+        return .Done
+    }
+    if bug == .BreakR5 && t.req == .LockWrite && input is .Val(_) {
+        return .Load(.State)
+    }
+    if bug == .BreakR6 && input is .Req(.UnlockWrite) {
+        t.machine = solution.new()
+        return .Wake(.ReaderEpoch, 1)
+    }
+    solution.step(mut t.machine, input)
+}
+
+fn finish_req(mut n: World, tid: u64) {
+    let req = n.threads[tid].req
+    match req {
+        .LockRead => {
+            if n.threads[tid].r4_blocked {
+                n.r4_violated = true
+            }
+            n.threads[tid].hold = .Read
+            n.threads[tid].r4_blocked = false
+        },
+        .LockWrite => {
+            n.threads[tid].hold = .Write
+            for i in 0..3 {
+                n.threads[i].r4_blocked = false
+            }
+        },
+        .UnlockRead => {
+            n.threads[tid].hold = .None
+            if n.threads[tid].cycles_left > 0 {
+                n.threads[tid].cycles_left -= 1
+            }
+        },
+        .UnlockWrite => {
+            n.threads[tid].hold = .None
+            if n.threads[tid].cycles_left > 0 {
+                n.threads[tid].cycles_left -= 1
+            }
+        },
+        .None => {},
+    }
+    n.threads[tid].req = .None
+    n.threads[tid].pending = .Idle
+    n.threads[tid].r6_quiet = false
+    n.solo_steps = 0
+}
+
+fn start_request(m: LockModel, w: World, tid: u64, req: solution.Request) -> Option<World> {
+    let t = w.threads[tid]
+    if t.pending != .Idle { return .None }
+    match req {
+        .LockRead => {
+            if t.hold != .None || t.cycles_left == 0 { return .None }
+        },
+        .LockWrite => {
+            if t.hold != .None || t.cycles_left == 0 { return .None }
+        },
+        .UnlockRead => {
+            if t.hold != .Read { return .None }
+        },
+        .UnlockWrite => {
+            if t.hold != .Write { return .None }
+        },
+    }
+    let n = w
+    for i in 0..3 {
+        if i != tid {
+            n.threads[i].r6_quiet = false
+        }
+    }
+    let quiet = all_others_free(w, tid)
+    n.threads[tid].r6_quiet = quiet
+    n.threads[tid].req = match req {
+        .LockRead => .LockRead,
+        .UnlockRead => .UnlockRead,
+        .LockWrite => .LockWrite,
+        .UnlockWrite => .UnlockWrite,
+    }
+    if req == .LockRead && any_writer_sleeping(w) {
+        n.threads[tid].r4_blocked = true
+    }
+    if req == .UnlockRead || req == .UnlockWrite {
+        n.threads[tid].hold = .None
+    }
+    let r_epoch = n.mem[1]
+    let r4_vuln = any_writer_sleeping(n) && !any_writer_holding(n)
+    let out = drive_machine(m.bug, mut n.threads[tid], .Req(req), r_epoch, r4_vuln)
+    if out == .Done {
+        finish_req(mut n, tid)
+    } else {
+        n.threads[tid].pending = .Op(out)
+        n.last_runner = tid.to_u8()
+        n.solo_steps = 1
+    }
+    .Some(n)
+}
+
+fn exec_step(m: LockModel, w: World, tid: u64) -> Option<World> {
+    let .Op(op) = w.threads[tid].pending else { return .None }
+    let n = w
+    if n.last_runner == tid.to_u8() {
+        if n.solo_steps < 42 {
+            n.solo_steps += 1
+        }
+    } else {
+        n.last_runner = tid.to_u8()
+        n.solo_steps = 1
+    }
+    if n.solo_steps > 40 {
+        n.r5_violated = true
+    }
+    match op {
+        .Load(word) => {
+            let val = n.mem[solution.word_index(word)]
+            let r_epoch = n.mem[1]
+            let w_sleep = any_writer_sleeping(n)
+            let out = drive_machine(m.bug, mut n.threads[tid], .Val(val), r_epoch, w_sleep)
+            if out == .Done {
+                finish_req(mut n, tid)
+            } else {
+                n.threads[tid].pending = .Op(out)
+            }
+        },
+        .Cas(word, old, new_val) => {
+            let idx = solution.word_index(word)
+            let seen = n.mem[idx]
+            if seen == old {
+                n.mem[idx] = new_val
+            }
+            let r_epoch = n.mem[1]
+            let w_sleep = any_writer_sleeping(n)
+            let out = drive_machine(m.bug, mut n.threads[tid], .Val(seen), r_epoch, w_sleep)
+            if out == .Done {
+                finish_req(mut n, tid)
+            } else {
+                n.threads[tid].pending = .Op(out)
+            }
+        },
+        .Add(word, d) => {
+            let idx = solution.word_index(word)
+            let seen = n.mem[idx]
+            n.mem[idx] = wrapping_add_u32(seen, d)
+            let r_epoch = n.mem[1]
+            let w_sleep = any_writer_sleeping(n)
+            let out = drive_machine(m.bug, mut n.threads[tid], .Val(seen), r_epoch, w_sleep)
+            if out == .Done {
+                finish_req(mut n, tid)
+            } else {
+                n.threads[tid].pending = .Op(out)
+            }
+        },
+        .Wait(word, expected) => {
+            if n.threads[tid].r6_quiet {
+                n.r6_violated = true
+            }
+            let idx = solution.word_index(word)
+            if n.mem[idx] != expected {
+                let r_epoch = n.mem[1]
+                let w_sleep = any_writer_sleeping(n)
+                let out = drive_machine(m.bug, mut n.threads[tid], .Wait(.Stale), r_epoch, w_sleep)
+                if out == .Done {
+                    finish_req(mut n, tid)
+                } else {
+                    n.threads[tid].pending = .Op(out)
+                }
+            } else {
+                if n.threads[tid].req == .LockRead && !any_writer_active(n) {
+                    n.r3_violated = true
+                }
+                n.threads[tid].pending = .Sleeping(word)
+                n.solo_steps = 0
+            }
+        },
+        .Wake(word, count) => {
+            if n.threads[tid].r6_quiet {
+                n.r6_violated = true
+            }
+            let woken: u32 = 0
+            if m.bug != .BreakR2 {
+                for i in 0..3 {
+                    if woken < count && n.threads[i].pending == .Sleeping(word) {
+                        let r_epoch = n.mem[1]
+                        let w_sleep = any_writer_sleeping(n)
+                        let out = drive_machine(m.bug, mut n.threads[i], .Wait(.Woke), r_epoch, w_sleep)
+                        if out == .Done {
+                            finish_req(mut n, i)
+                        } else {
+                            n.threads[i].pending = .Op(out)
+                        }
+                        woken += 1
+                    }
+                }
+            }
+            let r_epoch = n.mem[1]
+            let w_sleep = any_writer_sleeping(n)
+            let out = drive_machine(m.bug, mut n.threads[tid], .Val(woken), r_epoch, w_sleep)
+            if out == .Done {
+                finish_req(mut n, tid)
+            } else {
+                n.threads[tid].pending = .Op(out)
+            }
+        },
+        .Done => {
+            finish_req(mut n, tid)
+        },
+    }
+    .Some(n)
+}
+
+fn spurious_wake(m: LockModel, w: World, tid: u64) -> Option<World> {
+    if !m.allow_spurious { return .None }
+    let .Sleeping(_) = w.threads[tid].pending else { return .None }
+    let n = w
+    let r_epoch = n.mem[1]
+    let w_sleep = any_writer_sleeping(n)
+    let out = drive_machine(m.bug, mut n.threads[tid], .Wait(.Woke), r_epoch, w_sleep)
+    if out == .Done {
+        finish_req(mut n, tid)
+    } else {
+        n.threads[tid].pending = .Op(out)
+    }
+    n.last_runner = tid.to_u8()
+    n.solo_steps = 1
+    .Some(n)
+}
+
+fn next_world(m: LockModel, w: World, act: Act) -> Option<World> {
+    match act {
+        .StartLockRead(tid) => start_request(m, w, tid.to_u64(), .LockRead),
+        .StartLockWrite(tid) => start_request(m, w, tid.to_u64(), .LockWrite),
+        .StartUnlock(tid) => {
+            let t = w.threads[tid.to_u64()]
+            match t.hold {
+                .Read => start_request(m, w, tid.to_u64(), .UnlockRead),
+                .Write => start_request(m, w, tid.to_u64(), .UnlockWrite),
+                .None => .None,
+            }
+        },
+        .Step(tid) => exec_step(m, w, tid.to_u64()),
+        .SpuriousWake(tid) => spurious_wake(m, w, tid.to_u64()),
+    }
+}
+
+impl verify.Named<Act> for LockModel {
+    fn action_name(_m: Self, act: Act) -> str {
+        match act {
+            .StartLockRead(t) => "t$t:lock_read",
+            .StartLockWrite(t) => "t$t:lock_write",
+            .StartUnlock(t) => "t$t:unlock",
+            .Step(t) => "t$t:step",
+            .SpuriousWake(t) => "t$t:spurious_wake",
+        }
+    }
+}
+
+impl verify.Model<World, Act> for LockModel {
+    fn init(m: Self, mut out: Vec<World>) {
+        out.push(World {
+            mem: [0, 0, 0],
+            threads: [empty_thread(m.cycles), empty_thread(m.cycles), empty_thread(m.cycles)],
+            last_runner: 255,
+            solo_steps: 0,
+            r3_violated: false,
+            r4_violated: false,
+            r5_violated: false,
+            r6_violated: false,
+        })
+    }
+
+    fn actions(m: Self, w: World, mut out: Vec<Act>) {
+        for i in 0..3 {
+            let tid = i.to_u8()
+            let t = w.threads[i]
+            match t.pending {
+                .Idle => {
+                    if t.hold == .None && t.cycles_left > 0 {
+                        out.push(.StartLockRead(tid))
+                        out.push(.StartLockWrite(tid))
+                    } else if t.hold != .None {
+                        out.push(.StartUnlock(tid))
+                    }
+                },
+                .Op(_) => {
+                    out.push(.Step(tid))
+                },
+                .Sleeping(_) => {
+                    if m.allow_spurious {
+                        out.push(.SpuriousWake(tid))
+                    }
+                },
+            }
+        }
+    }
+
+    fn step(m: Self, w: World, act: Act) -> Option<World> {
+        next_world(m, w, act)
+    }
+
+    fn check(_m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        let readers: u8 = 0
+        let writers: u8 = 0
+        let sleeping: u8 = 0
+        let awake_busy: u8 = 0
+        for i in 0..3 {
+            match w.threads[i].hold {
+                .Read => { readers += 1 },
+                .Write => { writers += 1 },
+                .None => {},
+            }
+            match w.threads[i].pending {
+                .Idle => {},
+                .Op(_) => { awake_busy += 1 },
+                .Sleeping(_) => { sleeping += 1 },
+            }
+        }
+        if writers > 1 || (writers > 0 && readers > 0) {
+            broken.push(verify.FailureId.invariant("R1", verify.FailureKind.Custom("exclusion violated")))
+        }
+        if w.r3_violated {
+            broken.push(verify.FailureId.invariant("R3", verify.FailureKind.Custom("reader waited without writer")))
+        }
+        if awake_busy == 0 && readers == 0 && writers == 0 && sleeping > 0 {
+            broken.push(verify.FailureId.invariant("R2", verify.FailureKind.Custom("thread sleeping forever")))
+        }
+        if w.r4_violated {
+            broken.push(verify.FailureId.invariant("R4", verify.FailureKind.Custom("reader bypassed sleeping writer")))
+        }
+        if w.r5_violated {
+            broken.push(verify.FailureId.invariant("R5", verify.FailureKind.Custom("busy waiting")))
+        }
+        if w.r6_violated {
+            broken.push(verify.FailureId.invariant("R6", verify.FailureKind.Custom("wait or wake when free")))
+        }
+    }
+}
+
+fn explore(m: LockModel, max_states: u64) -> verify.Proof<Act> {
+    verify.spec<LockModel, World, Act>(m)
+        .try_explore(.{ name: "rwlock", deadlock: false, max_states: .Some(max_states) })
+        .verdict
+}
+
+test "model: 3 threads, 1 cycle each, spurious wakeups, all rules R1-R6 proved" {
+    let m = LockModel { bug: .None, cycles: 1, allow_spurious: true }
+    let proof = explore(m, 500000)
+    proof.assert_proved()
+}
+
+test "model: planted bugs break R1 through R6" {
+    let b1 = explore(LockModel { bug: .BreakR1, cycles: 1, allow_spurious: false }, 50000)
+    let b2 = explore(LockModel { bug: .BreakR2, cycles: 1, allow_spurious: false }, 50000)
+    let b3 = explore(LockModel { bug: .BreakR3, cycles: 1, allow_spurious: false }, 50000)
+    let b4 = explore(LockModel { bug: .BreakR4, cycles: 1, allow_spurious: false }, 50000)
+    let b5 = explore(LockModel { bug: .BreakR5, cycles: 1, allow_spurious: false }, 50000)
+    let b6 = explore(LockModel { bug: .BreakR6, cycles: 1, allow_spurious: false }, 50000)
+    verify.assert_all_break([
+        verify.breaks("break R1", b1, op: .Some("R1")),
+        verify.breaks("break R2", b2, op: .Some("R2")),
+        verify.breaks("break R3", b3, op: .Some("R3")),
+        verify.breaks("break R4", b4, op: .Some("R4")),
+        verify.breaks("break R5", b5, op: .Some("R5")),
+        verify.breaks("break R6", b6, op: .Some("R6")),
+    ])
+}
+
+test "random: 8 threads, 1000 trials, spurious wakeups and random wake victims, all rules R1-R6" {
+    verify.property(seed: 42, trials: 1000) { mut t =>
+        let mem: [u32; 3] = [0, 0, 0]
+        let threads: Vec<Thread> = []
+        for _ in 0..8 {
+            threads.push(empty_thread(3))
+        }
+        let last_runner: u64 = 255
+        let solo_steps: u64 = 0
+        let ok = true
+        let steps_limit: u64 = 250
+        for _ in 0..steps_limit {
+            let active: Vec<u64> = []
+            for i in 0..8 {
+                let th = threads[i]
+                let can_act = match th.pending {
+                    .Idle => th.hold != .None || th.cycles_left > 0,
+                    .Op(_) => true,
+                    .Sleeping(_) => true,
+                }
+                if can_act {
+                    active.push(i)
+                }
+            }
+            if active.is_empty() { break }
+            let tid = active[t.pick(active.len())]
+            let th = threads[tid]
+            match th.pending {
+                .Idle => {
+                    let req: solution.Request = match th.hold {
+                        .Read => .UnlockRead,
+                        .Write => .UnlockWrite,
+                        .None => if t.bool() { .LockRead } else { .LockWrite },
+                    }
+                    let others_free = true
+                    for i in 0..8 {
+                        if i != tid {
+                            threads[i].r6_quiet = false
+                            if threads[i].hold != .None || threads[i].pending != .Idle {
+                                others_free = false
+                            }
+                        }
+                    }
+                    let writer_sleeping = false
+                    for i in 0..8 {
+                        if threads[i].req == .LockWrite && threads[i].pending is .Sleeping(_) {
+                            writer_sleeping = true
+                        }
+                    }
+                    threads[tid].r6_quiet = others_free
+                    threads[tid].req = match req {
+                        .LockRead => .LockRead,
+                        .UnlockRead => .UnlockRead,
+                        .LockWrite => .LockWrite,
+                        .UnlockWrite => .UnlockWrite,
+                    }
+                    if req == .LockRead && writer_sleeping {
+                        threads[tid].r4_blocked = true
+                    }
+                    if req == .UnlockRead || req == .UnlockWrite {
+                        threads[tid].hold = .None
+                    }
+                    let m = threads[tid].machine
+                    let out = solution.step(mut m, .Req(req))
+                    threads[tid].machine = m
+                    if out == .Done {
+                        if threads[tid].req == .LockRead {
+                            if threads[tid].r4_blocked { ok = false }
+                            threads[tid].hold = .Read
+                            threads[tid].r4_blocked = false
+                        } else if threads[tid].req == .LockWrite {
+                            threads[tid].hold = .Write
+                            for i in 0..8 { threads[i].r4_blocked = false }
+                        } else {
+                            if threads[tid].cycles_left > 0 { threads[tid].cycles_left -= 1 }
+                        }
+                        threads[tid].req = .None
+                        threads[tid].pending = .Idle
+                        threads[tid].r6_quiet = false
+                        solo_steps = 0
+                    } else {
+                        threads[tid].pending = .Op(out)
+                        last_runner = tid
+                        solo_steps = 1
+                    }
+                },
+                .Op(op) => {
+                    if last_runner == tid {
+                        solo_steps += 1
+                    } else {
+                        last_runner = tid
+                        solo_steps = 1
+                    }
+                    if solo_steps > 40 { ok = false }
+                    let next_out: Option<solution.Output> = .None
+                    match op {
+                        .Load(word) => {
+                            let val = mem[solution.word_index(word)]
+                            let m = threads[tid].machine
+                            next_out = .Some(solution.step(mut m, .Val(val)))
+                            threads[tid].machine = m
+                        },
+                        .Cas(word, old, new_val) => {
+                            let idx = solution.word_index(word)
+                            let seen = mem[idx]
+                            if seen == old { mem[idx] = new_val }
+                            let m = threads[tid].machine
+                            next_out = .Some(solution.step(mut m, .Val(seen)))
+                            threads[tid].machine = m
+                        },
+                        .Add(word, d) => {
+                            let idx = solution.word_index(word)
+                            let seen = mem[idx]
+                            mem[idx] = wrapping_add_u32(seen, d)
+                            let m = threads[tid].machine
+                            next_out = .Some(solution.step(mut m, .Val(seen)))
+                            threads[tid].machine = m
+                        },
+                        .Wait(word, expected) => {
+                            if threads[tid].r6_quiet { ok = false }
+                            let idx = solution.word_index(word)
+                            if mem[idx] != expected {
+                                let m = threads[tid].machine
+                                next_out = .Some(solution.step(mut m, .Wait(.Stale)))
+                                threads[tid].machine = m
+                            } else {
+                                let writer_active = false
+                                for i in 0..8 {
+                                    if threads[i].hold == .Write || threads[i].req == .LockWrite || threads[i].req == .UnlockWrite {
+                                        writer_active = true
+                                    }
+                                }
+                                if threads[tid].req == .LockRead && !writer_active { ok = false }
+                                threads[tid].pending = .Sleeping(word)
+                                solo_steps = 0
+                            }
+                        },
+                        .Wake(word, count) => {
+                            if threads[tid].r6_quiet { ok = false }
+                            let sleepers: Vec<u64> = []
+                            for i in 0..8 {
+                                if threads[i].pending == .Sleeping(word) {
+                                    sleepers.push(i)
+                                }
+                            }
+                            let woken: u32 = 0
+                            while woken < count && !sleepers.is_empty() {
+                                let pick_idx = t.pick(sleepers.len())
+                                let victim = sleepers[pick_idx]
+                                sleepers[pick_idx] = sleepers[sleepers.len() - 1]
+                                let _ = sleepers.pop() ?? 0
+                                let vm = threads[victim].machine
+                                let vout = solution.step(mut vm, .Wait(.Woke))
+                                threads[victim].machine = vm
+                                if vout == .Done {
+                                    if threads[victim].req == .LockRead {
+                                        if threads[victim].r4_blocked { ok = false }
+                                        threads[victim].hold = .Read
+                                        threads[victim].r4_blocked = false
+                                    } else if threads[victim].req == .LockWrite {
+                                        threads[victim].hold = .Write
+                                        for i in 0..8 { threads[i].r4_blocked = false }
+                                    }
+                                    threads[victim].req = .None
+                                    threads[victim].pending = .Idle
+                                    threads[victim].r6_quiet = false
+                                } else {
+                                    threads[victim].pending = .Op(vout)
+                                }
+                                woken += 1
+                            }
+                            let m = threads[tid].machine
+                            next_out = .Some(solution.step(mut m, .Val(woken)))
+                            threads[tid].machine = m
+                        },
+                        .Done => {
+                            next_out = .Some(.Done)
+                        },
+                    }
+                    if next_out is .Some(out) {
+                        if out == .Done {
+                            if threads[tid].req == .LockRead {
+                                if threads[tid].r4_blocked { ok = false }
+                                threads[tid].hold = .Read
+                                threads[tid].r4_blocked = false
+                            } else if threads[tid].req == .LockWrite {
+                                threads[tid].hold = .Write
+                                for i in 0..8 { threads[i].r4_blocked = false }
+                            } else {
+                                if threads[tid].cycles_left > 0 { threads[tid].cycles_left -= 1 }
+                            }
+                            threads[tid].req = .None
+                            threads[tid].pending = .Idle
+                            threads[tid].r6_quiet = false
+                            solo_steps = 0
+                        } else {
+                            threads[tid].pending = .Op(out)
+                        }
+                    }
+                },
+                .Sleeping(_) => {
+                    if t.pick(4) == 0 {
+                        let m = threads[tid].machine
+                        let out = solution.step(mut m, .Wait(.Woke))
+                        threads[tid].machine = m
+                        if out == .Done {
+                            threads[tid].pending = .Idle
+                        } else {
+                            threads[tid].pending = .Op(out)
+                        }
+                        last_runner = tid
+                        solo_steps = 1
+                    }
+                },
+            }
+            let readers: u64 = 0
+            let writers: u64 = 0
+            let sleeping: u64 = 0
+            let awake_busy: u64 = 0
+            for i in 0..8 {
+                if threads[i].hold == .Read { readers += 1 }
+                if threads[i].hold == .Write { writers += 1 }
+                if threads[i].pending is .Op(_) { awake_busy += 1 }
+                if threads[i].pending is .Sleeping(_) { sleeping += 1 }
+            }
+            if writers > 1 || (writers > 0 && readers > 0) { ok = false }
+            if awake_busy == 0 && readers == 0 && writers == 0 && sleeping > 0 { ok = false }
+            if !ok { break }
+        }
+        ok
+    }
+}
+
+test "protocol: string answer parses requests and formats ops" {
+    let m = solution.new()
+    assert solution.answer(mut m, "lock_read") == "load 0"
+    assert solution.answer(mut m, "0") == "cas 0 0 4"
+    assert solution.answer(mut m, "0") == "done"
+    assert solution.answer(mut m, "unlock_read") == "add 0 4294967292"
+    assert solution.answer(mut m, "4") == "done"
+    assert solution.answer(mut m, "lock_write") == "cas 0 0 1"
+    assert solution.answer(mut m, "0") == "done"
+    assert solution.answer(mut m, "unlock_write") == "load 0"
+    assert solution.answer(mut m, "1") == "cas 0 1 0"
+    assert solution.answer(mut m, "1") == "done"
+}

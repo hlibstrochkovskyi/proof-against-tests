@@ -1,0 +1,30 @@
+{
+ "agent": {
+  "cost": null,
+  "ended": "success",
+  "tokens": {
+   "cached": 922120,
+   "input": 1014912,
+   "output": 31562
+  },
+  "turns": 24,
+  "words": "Implemented the fair reader-writer lock with cancellable waiters in [solution.blood](file:///home/user/.cache/verify-bench/runs/helium-low-gate-blood-1/work/solution.blood), added model-checking and property tests in [solution_tests.blood](file:///home/user/.cache/verify-bench/runs/helium-low-gate-blood-1/work/solution_tests.blood), removed `example_tests.blood`, and wrote [CLAIM.json](file:///home/user/.cache/verify-bench/runs/helium-low-gate-blood-1/work/CLAIM.json).\n\n### Design\n- **Word 0 (`STATE`)** packs the entire lock state and FIFO wait queue into 31 bits of a single 32-bit word:\n  - bits `0..2`: `readers` (0..6)\n  - bit `3`: `writer` (0 or 1)\n  - bits `4..6`: `qlen` (0..6)\n  - bits `7..30`: up to 6 queued entries (4 bits each: 3-bit `tid` + 1-bit `is_write`)\n- **Words `1..6`** are per-thread notification words (`0` = waiting, `1` = granted).\n- Both `unlock` and `cancel` call `grant_waiters` in the same CAS on word 0, handing off the lock directly to eligible front waiter(s) (one writer when idle, or all consecutive front readers whenever no writer holds the lock), then storing `1` and calling `wake <tid> 1` for each granted thread.\n- If a thread receives `cancel` after it was already removed from the queue (granted), it restores `m.holding`, clears its notification word to `0`, and finishes with `done` without calling `wait` again.\n\n### Verification\n- `blood check`, `blood lint`, `blood test --release` (4/4 passed, including exhaustive 2-thread model checking with spurious wakes and cancels, plus 1000 random 6-thread schedules), `blood build -o ./solution.bin`, and `claim.py` all passed via `./check.sh` (`check: everything passed`).\n"
+ },
+ "arm": "blood",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "ok: check\nsolution_tests.blood:84:1: advice lint[large_copy_struct] (solution_tests.World): `@derive(Copy)` struct `solution_tests.World` is 168 bytes (limit 64 bytes) | fix: remove `Copy` from `@derive(...)` so values move instead of copying implicitly (parameters borrow by default), or allow `large_copy_struct` in blood-lint.json\nok listed=0 picked=4 executed=4 passed=4 failed=0 skipped=0 refused=0\nok: built app.main -> ./solution.bin\ncheck: everything passed\n"
+ },
+ "effort": "low",
+ "ended_at": 1798466730,
+ "exit": 0,
+ "full_name": "gemini-helium",
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "helium",
+ "rep": 1,
+ "seconds": 157,
+ "task": "gate",
+ "timed_out": false
+}

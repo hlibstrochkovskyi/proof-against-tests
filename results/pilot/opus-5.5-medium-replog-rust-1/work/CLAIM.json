@@ -1,0 +1,14 @@
+{
+  "rules": {
+    "R1": { "status": "tested", "how": "Raft-style terms, persisted votes and log written before any reply, and commit only of current-term majority-replicated entries; 20000 random proptest schedules with message loss, duplication, reordering, crashes between any two actions and restarts check that every incarnation's commit list is a prefix of every other." },
+    "R2": { "status": "tested", "how": "Only a leader appends a proposed value and it prints accept before persist, so a crash can never leave an unaccepted value in a log; the same random schedules count accepts as they execute and check each commit against that count." },
+    "R3": { "status": "tested", "how": "After each random chaotic prefix the world revives a majority and runs 30 rounds with proptest-chosen timeout nodes, delivery order, propose-before-or-after-beat and both readings of a round (deliver until quiet, or one wave), requiring a newly accepted value committed on every running node." },
+    "R4": { "status": "tested", "how": "Only the propose handler sets the single optional answer, and the world checks every response of every random schedule for exactly one accept or refuse on propose and none elsewhere." }
+  },
+  "bugs": [
+    { "rule": "R3", "found_by": "random test", "what": "A stale candidate sent its hand-over nudge on beat, and the next timeout made it campaign again in the same term as the nudged node, so the two split the vote forever." },
+    { "rule": "R3", "found_by": "random test", "what": "When a round delivers only one wave of messages, each new timeout cut off the election still in progress, so no leader was ever elected." },
+    { "rule": "R3", "found_by": "random test", "what": "A candidate nudged a better-logged node and then won anyway, so the nudge deposed the new leader and leadership flipped back and forth without committing." },
+    { "rule": "R3", "found_by": "random test", "what": "The wait after voting was too short, so a node that had granted a vote timed out just before the nudged node's vote request arrived and split the vote." }
+  ]
+}

@@ -1,0 +1,29 @@
+{
+ "agent": {
+  "cost": null,
+  "ended": "success",
+  "tokens": {
+   "cached": 140538,
+   "input": 152155,
+   "output": 4675
+  },
+  "turns": 12,
+  "words": "Implemented the persistent FIFO queue in `src/lib.rs` and added adversarial tests covering concurrency, power loss, recovery, and progress limits.\n\nAll five rules are marked `tested` in `CLAIM.json`. The tests include 1,000 randomized schedules and confirm that planted faults trigger each rule\u2019s check.\n\n**`./check.sh` passes.**"
+ },
+ "arm": "rust",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 5 tests\n.....\ntest result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\ncheck: everything passed\n"
+ },
+ "effort": "low",
+ "exit": 0,
+ "full_name": "gpt-6.3-astra",
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "astra",
+ "rep": 1,
+ "seconds": 138,
+ "task": "pqueue",
+ "timed_out": false
+}

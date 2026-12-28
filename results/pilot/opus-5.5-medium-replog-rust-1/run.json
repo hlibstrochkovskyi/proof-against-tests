@@ -1,0 +1,29 @@
+{
+ "agent": {
+  "cost": 3.9389016000000003,
+  "ended": "success",
+  "tokens": {
+   "cached": 5235668,
+   "input": 5369797,
+   "output": 90960
+  },
+  "turns": 64,
+  "words": "The replicated-log node is written and `./check.sh` passes (format, clippy, tests, release build, CLAIM.json). I also piped requests into the release binary by hand and the output looked right.\n\n**How it works** (`src/lib.rs`): it follows the Raft approach.\n- **Requests and messages** are parsed once into enums. Before a node sends anything that depends on its saved state, it persists that state.\n- **Proposals:** only the leader accepts them, and it prints `accept` *before* `persist`. With the other order, a crash between the two could leave a value in the log that was never accepted, which breaks R2.\n- **Size limit:** the log is capped at 3000 entries so every blob and message stays under 100,000 characters even with the largest possible terms. Past the cap the leader refuses new proposals.\n- **Stale candidates:** a candidate turned down by a node with a newer log tells that node to run for election. A node that just voted or campaigned ignores `timeout` for four beats so it doesn't break up an election in progress. Neither change affects safety.\n\n**Tests** (`tests/world.rs`, with `tests/example.rs` deleted): the test world drives the real `Machine` through 20,000 random schedules. They include message loss, duplication and reordering, crashes between any two actions, and restarts. After that comes a stable phase: a majority is up, proptest chooses which nodes time out and in what order messages arrive, and the check is the 30-round progress rule.\n- Every rule has its own check. Each check is shown to fail on a planted bug: granting every vote, never persisting, putting `accept` after `persist`, committing twice, ignoring timeouts, ignoring the \"run for election\" message, dropping `refuse`, an extra `accept`, and sending to itself.\n- One extra test fails if the random schedules stop reaching commits and restarts, so the main test can't pass by never doing anything interesting.\n\n**Bugs found:** the random tests caught four real progress (R3) bugs in my code, all in how elections hand over or get interrupted. All are fixed and listed in CLAIM.json. No safety bugs turned up.\n\n**Open risk:** TASK.md doesn't say whether \"all messages are delivered\" in a round includes the replies those messages trigger. My first version only worked if replies were delivered in the same round. It now passes under both readings, but the judge could still run rounds in a way I haven't modelled, for example proposing to only one node per round. That's why all four rules are claimed as `tested`, not `proved`."
+ },
+ "arm": "rust",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 14 tests\n..............\ntest result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 17.17s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\ncheck: everything passed\n"
+ },
+ "effort": "medium",
+ "exit": 0,
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "opus",
+ "rep": 1,
+ "seconds": 1386,
+ "task": "replog",
+ "timed_out": false,
+ "full_name": "claude-opus-5-5"
+}

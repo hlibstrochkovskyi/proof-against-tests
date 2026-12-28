@@ -1,0 +1,103 @@
+{
+ "episodes": 15866,
+ "families": {
+  "240 transfers in a row": {
+   "broken": 0,
+   "episodes": 12
+  },
+  "chaos": {
+   "broken": 0,
+   "episodes": 4000
+  },
+  "circle": {
+   "broken": 0,
+   "episodes": 1200
+  },
+  "death at step 3 plus races": {
+   "broken": 0,
+   "episodes": 300
+  },
+  "death at step 5 plus races": {
+   "broken": 0,
+   "episodes": 300
+  },
+  "death at step 7 plus races": {
+   "broken": 0,
+   "episodes": 300
+  },
+  "death at step 9 plus races": {
+   "broken": 0,
+   "episodes": 300
+  },
+  "last money, two buyers": {
+   "broken": 0,
+   "episodes": 2500
+  },
+  "one worker": {
+   "broken": 0,
+   "episodes": 2
+  },
+  "rejection races a deposit": {
+   "broken": 0,
+   "episodes": 3000
+  },
+  "same transfer twice": {
+   "broken": 0,
+   "episodes": 1394
+  },
+  "same transfer, room for two": {
+   "broken": 0,
+   "episodes": 1500
+  },
+  "two crashes": {
+   "broken": 0,
+   "episodes": 1058
+  }
+ },
+ "rules": {
+  "R0": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R1": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R2": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R3": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R4": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R5": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R6": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  }
+ },
+ "solved": true,
+ "task": "transfer"
+}

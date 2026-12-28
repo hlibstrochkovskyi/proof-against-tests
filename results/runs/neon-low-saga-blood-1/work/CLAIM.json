@@ -1,0 +1,33 @@
+{
+  "rules": {
+    "R1": {
+      "status": "proved",
+      "how": "Exhaustively proved by verify over the full adversary model (unbounded delay, duplication, reordering, loss, crashes between actions, aborts, refusals; full state space exhausted under max_states=500000), verified with a planted bug and 1000 random wire-protocol trials."
+    },
+    "R2": {
+      "status": "proved",
+      "how": "Exhaustively proved by verify over the full adversary model (unbounded delay, duplication, reordering, loss, crashes between actions, aborts, refusals; full state space exhausted under max_states=500000), verified with a planted bug and 1000 random wire-protocol trials."
+    },
+    "R3": {
+      "status": "proved",
+      "how": "Exhaustively proved by verify over the full adversary model (full state space exhausted under max_states=500000), verified with a planted bug and 1000 random wire-protocol trials."
+    },
+    "R4": {
+      "status": "proved",
+      "how": "Exhaustively proved by verify over the full adversary model including mid-action crashes on abort (full state space exhausted under max_states=500000), verified with a planted bug and 1000 random wire-protocol trials."
+    },
+    "R5": {
+      "status": "proved",
+      "how": "Exhaustively proved by verify over the full adversary model (full state space exhausted under max_states=500000), verified with a planted bug and 1000 random wire-protocol trials."
+    },
+    "R6": {
+      "status": "proved",
+      "how": "Exhaustively proved by verify over the full adversary model (full state space exhausted under max_states=500000), verified with a planted bug and 1000 random wire-protocol trials."
+    },
+    "R7": {
+      "status": "proved",
+      "how": "Exhaustively checked from every reachable state of the full adversary space across all 8 service refusal masks that reliable delivery finishes within 40 timers, verified with a planted bug and 1000 random wire-protocol trials."
+    }
+  },
+  "bugs": []
+}

@@ -1,0 +1,9 @@
+{
+  "rules": {
+    "R1": { "status": "tested", "how": "Checked prefix agreement across all running nodes and historical pre-crash runs in 1000 proptest schedules each for n=3 and n=5." },
+    "R2": { "status": "tested", "how": "Checked committed value counts never exceed accepted counts across 1000 proptest schedules each for n=3 and n=5." },
+    "R3": { "status": "tested", "how": "Checked progress within 30 rounds after stopping crashes and losses with a majority up across 1000 proptest schedules each for n=3 and n=5." },
+    "R4": { "status": "tested", "how": "Checked every propose returns exactly one accept or refuse and non-propose requests return neither across all test runs." }
+  },
+  "bugs": []
+}

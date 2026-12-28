@@ -1,0 +1,21 @@
+{
+  "rules": {
+    "R1": {
+      "status": "tested",
+      "how": "2000 random trials across 3-node and 5-node clusters with mid-action crashes, restarts, message loss, duplication, and reordering checked prefix agreement across all running and crashed node histories, plus a mutation gate."
+    },
+    "R2": {
+      "status": "tested",
+      "how": "2000 random trials across 3-node and 5-node clusters verified every committed value was previously accepted and committed at most as often as accepted, plus a mutation gate."
+    },
+    "R3": {
+      "status": "tested",
+      "how": "Each of the 2000 random trials healed a majority of nodes, stopped crashes and losses, and verified a new value was accepted and committed by all running nodes within 30 rounds."
+    },
+    "R4": {
+      "status": "tested",
+      "how": "Every request in 2000 random trials checked that propose returns exactly one accept or refuse and all other requests return neither, plus a mutation gate."
+    }
+  },
+  "bugs": []
+}

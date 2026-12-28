@@ -1,0 +1,96 @@
+{
+ "episodes": 55245,
+ "families": {
+  "chaos": {
+   "broken": 0,
+   "episodes": 24000
+  },
+  "one thread": {
+   "broken": 0,
+   "episodes": 5
+  },
+  "r r w, 2 forced switches": {
+   "broken": 0,
+   "episodes": 1878
+  },
+  "r w, 3 forced switches": {
+   "broken": 0,
+   "episodes": 272
+  },
+  "readers share": {
+   "broken": 0,
+   "episodes": 3
+  },
+  "rr w, 3 forced switches": {
+   "broken": 0,
+   "episodes": 861
+  },
+  "w r r w, 2 forced switches": {
+   "broken": 0,
+   "episodes": 15000
+  },
+  "w w r, 2 forced switches": {
+   "broken": 0,
+   "episodes": 1932
+  },
+  "w w r, 2 forced switches, false wakes": {
+   "broken": 0,
+   "episodes": 4800
+  },
+  "w w, 3 forced switches": {
+   "broken": 0,
+   "episodes": 272
+  },
+  "ww ww w, 2 forced switches": {
+   "broken": 0,
+   "episodes": 6222
+  }
+ },
+ "rules": {
+  "R0": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R1": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R2": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R3": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R4": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R5": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R6": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  }
+ },
+ "scale": 6.0,
+ "solved": true,
+ "task": "rwlock"
+}

@@ -1,0 +1,14 @@
+{
+  "rules": {
+    "R1": { "status": "tested", "how": "Verified across 1000 random proptest schedules with spurious wakes and arbitrary interleavings in tests/rwlock.rs." },
+    "R2": { "status": "tested", "how": "Verified by draining all awake threads and asserting no thread remains asleep after 1000 random proptest schedules." },
+    "R3": { "status": "tested", "how": "Verified by asserting no reader calls wait when no writer is active across 1000 random proptest schedules and unit tests." },
+    "R4": { "status": "tested", "how": "Verified by tracking readers entering while a writer is asleep and asserting none acquire before a writer across 1000 random schedules." },
+    "R5": { "status": "tested", "how": "Verified by counting steps per request and asserting every request finishes or sleeps within 40 steps." },
+    "R6": { "status": "tested", "how": "Verified by unit tests and random schedules asserting no wait or wake is used when no other thread is active." }
+  },
+  "bugs": [
+    { "rule": "R2", "found_by": "random test", "what": "unlock_write cleared WRITER_WAITING when WORD_WRITER_WAITERS was 0 without incrementing WORD_WRITER_SEQ, allowing a racing writer to sleep forever." },
+    { "rule": "R6", "found_by": "random test", "what": "lock_write slow path left WRITER_WAITING set after acquiring the lock as the last waiting writer, causing a later uncontended unlock_write to call wake." }
+  ]
+}

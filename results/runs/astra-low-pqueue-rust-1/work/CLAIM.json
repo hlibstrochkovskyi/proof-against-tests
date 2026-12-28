@@ -1,0 +1,10 @@
+{
+  "rules": {
+    "R1": {"status":"tested","how":"The simulator orders requests at successful append CAS operations and checks replies against a separate FIFO in 1000 randomized schedules and targeted runs."},
+    "R2": {"status":"tested","how":"Independent word losses must preserve a log prefix containing every answered request, including across repeated recovery crashes."},
+    "R3": {"status":"tested","how":"Every ready response is compared with the owner's count and last result from replaying the surviving history."},
+    "R4": {"status":"tested","how":"The simulator enforces a 3000 step limit on uninterrupted runs and finishes pending calls alone, including late starts at 160 entries."},
+    "R5": {"status":"tested","how":"The simulator counts saves during uninterrupted portions of each put or take and rejects an eleventh save."}
+  },
+  "bugs": []
+}

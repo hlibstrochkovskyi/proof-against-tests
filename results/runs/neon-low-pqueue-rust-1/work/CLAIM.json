@@ -1,0 +1,25 @@
+{
+  "rules": {
+    "R1": {
+      "status": "tested",
+      "how": "1000 random concurrent schedules with arbitrary power losses and per-word rollback choices pass an exact FIFO linearizability checker."
+    },
+    "R2": {
+      "status": "tested",
+      "how": "Every answered operation is tracked across arbitrary power losses and verified to remain counted and present in the linearized history."
+    },
+    "R3": {
+      "status": "tested",
+      "how": "Every ready response after power loss is checked against the thread's committed count, last return value, and interrupted operation."
+    },
+    "R4": {
+      "status": "tested",
+      "how": "Solo execution of any thread from arbitrary concurrent and post-crash states is verified to finish within 3000 steps."
+    },
+    "R5": {
+      "status": "tested",
+      "how": "Solo execution of put and take from arbitrary concurrent and post-crash states is verified to use at most 10 saves."
+    }
+  },
+  "bugs": []
+}

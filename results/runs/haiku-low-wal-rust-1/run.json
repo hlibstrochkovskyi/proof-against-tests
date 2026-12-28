@@ -1,0 +1,28 @@
+{
+ "agent": {
+  "cost": 0.23736353000000002,
+  "ended": "success",
+  "tokens": {
+   "cached": 2703355,
+   "input": 2821782,
+   "output": 93939
+  },
+  "turns": 42,
+  "words": "`./check.sh` passes, and `CLAIM.json` is written. The store is in `src/`, and the rule checks are in `tests/rules.rs` and `tests/support/mod.rs`.\n\n**What I built**\n- **Program:** the store keeps a snapshot file and an append-only log. Each record is checksummed and tagged with a generation number. A put or batch is one log record, synced before `reply ok`. When the log passes 3000 bytes, the store writes a new snapshot, renames it into place, syncs the directory, and resets the log.\n- **Interface change:** `answer` now takes a `Disk` trait, because disk operations go over the same stdin/stdout as requests. `main.rs` implements that trait over the wire.\n- **World:** a simulated disk models per-block torn writes, length choices, and namespace prefix loss. Proptest drives the real `Machine` with random requests and random power losses, with 1000 cases. It checks every rule that the harness can observe (R1\u2013R7).\n- **Planted bug:** a run where `sync` is ignored must fail. It does, so the checker can catch a missing sync.\n- **Lints:** the code passes clippy with the project's deny-level config and `cargo fmt --check`.\n\n**Bugs found while working** (listed in `CLAIM.json`)\n- Random testing found that a fresh open created `log` after its only `syncdir`. A power loss could then drop the file and an acknowledged put with it. Fixed with a second `syncdir` after the log is synced.\n- The field name `gen` is a reserved keyword in edition 2024, so the code did not compile. Renamed to `generation`.\n\n**Choices you should know about**\n- All rule claims are `tested`, not `proved`. The record checksum is a 32-bit FNV hash, so a torn record could in principle pass the check. I chose honesty over an overclaim.\n- R6 is per request. The worst case I worked out is about 121 bytes per 6-entry batch. The test with 500 batches stays under 128.\n- I deleted `tests/example.rs`, as RULES.md allows.\n- The judge's real adversary is not visible to me, so the results rest on my own simulator. A mismatch between my model of the disk and the judge's would not show up here."
+ },
+ "arm": "rust",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 3 tests\n...\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\ncheck: everything passed\n"
+ },
+ "effort": "low",
+ "exit": 0,
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "haiku",
+ "rep": 1,
+ "seconds": 444,
+ "task": "wal",
+ "timed_out": false
+}

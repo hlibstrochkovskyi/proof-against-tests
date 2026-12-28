@@ -1,0 +1,361 @@
+namespace solution
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Client {
+    Idle, Holding(Mode), Running(Mode, Op), Sleeping(Mode), Cancelling(Mode, Op), Releasing(Mode, Op)
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Fault { Clean, Overlap, MissWake, Bypass, Serialize, Spin, Noise }
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct World {
+    memory: Queue,
+    clients: [Client; 6],
+    owed: [u8; 6],
+    failure: Fault,
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Action { Read, Write, Unlock, Run, Spur, Cancel }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Act { i: u64, action: Action }
+
+@derive(Copy)
+pub struct Lab { count: u64, fault: Fault, full: bool = false, pattern: u64 = 0 }
+
+fn initial() -> World {
+    World {
+        memory: Queue { bits: 0 },
+        clients: [.Idle, .Idle, .Idle, .Idle, .Idle, .Idle],
+        owed: [0, 0, 0, 0, 0, 0],
+        failure: .Clean,
+    }
+}
+
+fn conflict(a: Mode, b: Mode) -> bool { a == .Write || b == .Write }
+
+fn clear_debt(mut w: World, i: u64) {
+    let bit: u8 = 1 << i.to_u8()
+    for j in 0..6 {
+        if w.owed[j] & bit != 0 { w.owed[j] -= bit }
+    }
+    w.owed[i] = 0
+}
+
+fn start(mut w: World, i: u64, mode: Mode) {
+    for j in 0..6 {
+        if w.clients[j] is .Sleeping(other) {
+            if conflict(mode, other) { w.owed[i] += 1 << j.to_u8() }
+        }
+    }
+    w.clients[i] = .Running(mode, respond(Thread { id: i + 1 }, .Done, .Lock(mode)))
+}
+
+fn active(c: Client) -> bool {
+    match c {
+        .Running(_, _) => true,
+        .Cancelling(_, _) => true,
+        .Releasing(_, _) => true,
+        _ => false,
+    }
+}
+
+fn resume(i: u64, mode: Mode) -> Op {
+    let zero = Queue { bits: 0 }
+    respond(Thread { id: i + 1 }, .Wait(mode, zero), .Result(zero))
+}
+
+fn advance(m: Lab, mut w: World, i: u64) {
+    let c = w.clients[i]
+    let (mode, op) = match c {
+        .Running(a, b) => (a, b),
+        .Cancelling(a, b) => (a, b),
+        .Releasing(a, b) => (a, b),
+        _ => return,
+    }
+    let before = w.memory
+    match op {
+        .Cas(_, old, updated) => { if before == old { w.memory = updated } },
+        .Wait(_, q) => {
+            if before == q { w.clients[i] = .Sleeping(mode); return }
+        },
+        .Wake(_) => {
+            if m.fault != .MissWake {
+                for j in 0..m.count {
+                    if w.clients[j] is .Sleeping(a) {
+                        w.clients[j] = .Running(a, resume(j, a))
+                    }
+                }
+            }
+        },
+        _ => (),
+    }
+    let result = respond(Thread { id: i + 1 }, op, .Result(before))
+    let alone = true
+    let held = false
+    for j in 0..m.count {
+        if j != i && w.clients[j] != .Idle { alone = false }
+        if w.clients[j] is .Holding(_) { held = true }
+    }
+    match m.fault {
+        .Overlap => { if result is .Wait(_, _) { result = .Done } },
+        .Bypass => { if !held && w.owed[i] != 0 && result is .Wait(_, _) { result = .Done } },
+        .Serialize => {
+            if held && result == .Done && c is .Running(.Read, _) { result = .Wait(.Read, w.memory) }
+        },
+        .Spin => { if result is .Wait(a, _) { result = .Load(.Inspect(a)) } },
+        .Noise => { if alone && c is .Releasing(_, .Cas(_, _, _)) { result = .Wake(.Release) } },
+        _ => (),
+    }
+    if alone {
+        if result is .Wait(_, _) { w.failure = .Noise }
+        if result is .Wake(_) { w.failure = .Noise }
+    }
+    if c is .Cancelling(_, _) {
+        assert result != .Done
+        assert !(result is .Wait(_, _))
+    } else {
+        assert result != .GaveUp
+    }
+    if result == .Done || result == .GaveUp {
+        if c is .Running(_, _) {
+            if w.owed[i] != 0 { w.failure = .Bypass }
+            w.clients[i] = .Holding(mode)
+            clear_debt(mut w, i)
+        } else {
+            w.clients[i] = .Idle
+        }
+        return
+    }
+    w.clients[i] = match c {
+        .Cancelling(_, _) => .Cancelling(mode, result),
+        .Releasing(_, _) => .Releasing(mode, result),
+        _ => .Running(mode, result),
+    }
+}
+
+fn transition(m: Lab, w: World, a: Act) -> World {
+    let n = w
+    let i = a.i
+    match a.action {
+        .Read => start(mut n, i, .Read),
+        .Write => start(mut n, i, .Write),
+        .Run => advance(m, mut n, i),
+        .Unlock => {
+            if w.clients[i] is .Holding(mode) {
+                n.clients[i] = .Releasing(mode, respond(Thread { id: i + 1 }, .Done, .Unlock))
+            }
+        },
+        .Spur => {
+            if w.clients[i] is .Sleeping(mode) { n.clients[i] = .Running(mode, resume(i, mode)) }
+        },
+        .Cancel => {
+            if w.clients[i] is .Sleeping(mode) {
+                clear_debt(mut n, i)
+                n.clients[i] = .Cancelling(mode, respond(Thread { id: i + 1 }, .Wait(mode, w.memory), .Cancel))
+            }
+        },
+    }
+    n
+}
+
+fn inspect(m: Lab, w: World) -> Fault {
+    if w.failure != .Clean { return w.failure }
+    let running = false
+    let sleeping = false
+    let reason = false
+    let writer = false
+    for i in 0..m.count {
+        let c = w.clients[i]
+        if active(c) { running = true }
+        match c {
+            .Idle => (),
+            .Holding(a) => {
+                for j in 0..m.count {
+                    if w.clients[j] is .Holding(b) {
+                        if i != j && conflict(a, b) { return .Overlap }
+                    }
+                    if w.clients[j] is .Sleeping(b) {
+                        if conflict(a, b) { reason = true }
+                    }
+                }
+                if a == .Write { writer = true }
+            },
+            .Sleeping(a) => { sleeping = true; if a == .Write { writer = true } },
+            .Running(a, _) => { if a == .Write { writer = true } },
+            .Releasing(a, _) => { if a == .Write { writer = true } },
+            .Cancelling(a, _) => { if a == .Write { writer = true } },
+        }
+    }
+    if sleeping && !running && !reason { return .MissWake }
+    for i in 0..m.count {
+        let solo = w
+        for _ in 0..60 {
+            if !active(solo.clients[i]) { break }
+            advance(m, mut solo, i)
+        }
+        if active(solo.clients[i]) { return .Spin }
+        if !writer && solo.clients[i] is .Sleeping(.Read) { return .Serialize }
+    }
+    .Clean
+}
+
+fn rule(f: Fault) -> str {
+    match f {
+        .Clean => "",
+        .Overlap => "R1",
+        .MissWake => "R2",
+        .Bypass => "R3",
+        .Serialize => "R4",
+        .Spin => "R5",
+        .Noise => "R6",
+    }
+}
+
+impl verify.Named<Act> for Lab {
+    fn action_name(_m: Self, a: Act) -> str { "$a" }
+}
+
+impl verify.Model<World, Act> for Lab {
+    fn init(m: Self, mut out: Vec<World>) {
+        if !m.full { out.push(initial()); return }
+        let mask: u64 = m.pattern * 2
+        let w = initial()
+        for i in 0..6 {
+            let mode: Mode = if i == 0 || mask & (1 << i) != 0 { .Write } else { .Read }
+            start(mut w, i, mode)
+            for _ in 0..60 {
+                if !active(w.clients[i]) { break }
+                advance(m, mut w, i)
+            }
+        }
+        out.push(w)
+    }
+    fn actions(m: Self, w: World, mut out: Vec<Act>) {
+        let exits: u64 = 0
+        if m.full {
+            for i in 0..6 {
+                match w.clients[i] {
+                    .Idle => { exits += 1 },
+                    .Cancelling(_, _) => { exits += 1 },
+                    .Releasing(_, _) => { exits += 1 },
+                    _ => (),
+                }
+            }
+        }
+        for i in 0..m.count {
+            match w.clients[i] {
+                .Idle => { if m.full { continue }; out.push(Act { i, action: .Read }); out.push(Act { i, action: .Write }) },
+                .Holding(_) => { if exits < 3 { out.push(Act { i, action: .Unlock }) } },
+                .Sleeping(_) => { out.push(Act { i, action: .Spur }); if exits < 3 { out.push(Act { i, action: .Cancel }) } },
+                _ => out.push(Act { i, action: .Run }),
+            }
+        }
+    }
+    fn step(m: Self, w: World, a: Act) -> Option<World> { .Some(transition(m, w, a)) }
+    fn check(m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        let f = inspect(m, w)
+        if f != .Clean { broken.push(verify.FailureId.invariant(rule(f), verify.FailureKind.Custom("lock"))) }
+    }
+}
+
+fn explore(m: Lab) -> verify.Proof<Act> {
+    verify.spec<Lab, World, Act>(m).try_explore(.{ name: "lock", max_states: .Some(850000) }).verdict
+}
+
+test "all schedules" {
+    let proof = explore(Lab { count: 3, fault: .Clean })
+    proof.assert_proved()
+}
+
+test "each invariant rejects its mutant" {
+    let faults: [Fault; 6] = [.Overlap, .MissWake, .Bypass, .Serialize, .Spin, .Noise]
+    for f in faults {
+        let proof = explore(Lab { count: 3, fault: f })
+        verify.assert_all_break([verify.breaks(rule(f), proof, op: .Some(rule(f)))])
+    }
+}
+
+fn full_queues(first: u64) needs { std.r#test.Asserts } {
+    for pattern in first..(first + 8) {
+        explore(Lab { count: 6, fault: .Clean, full: true, pattern }).assert_proved()
+    }
+}
+
+fn matches_wire(mut machine: Machine, input: str, expected: Client) -> bool {
+    let previous = machine.op
+    let line = answer(mut machine, input)
+    match expected {
+        .Holding(_) => line == "done",
+        .Idle => match previous {
+            .Cas(.Leave(.Cancel), _, _) => line == "gave_up",
+            .Wake(.Cancel) => line == "gave_up",
+            .Cas(.Leave(.Release), _, _) => line == "done",
+            .Wake(.Release) => line == "done",
+            _ => false,
+        },
+        .Running(_, op) => line == render(op),
+        .Cancelling(_, op) => line == render(op),
+        .Releasing(_, op) => line == render(op),
+        .Sleeping(_) => false,
+    }
+}
+
+test "six process wire schedules" {
+    verify.property(seed: 12451, trials: 1000) { mut t =>
+        let m = Lab { count: 6, fault: .Clean }
+        let w = initial()
+        let machines = [new(), new(), new(), new(), new(), new()]
+        let valid = true
+        for i in 0..6 {
+            if answer(mut machines[i], "thread ${i + 1}") != "done" { valid = false }
+        }
+        for _ in 0..500 {
+            let i = t.pick(6)
+            let action: Action = match w.clients[i] {
+                .Idle => if t.bool() { .Read } else { .Write },
+                .Holding(_) => .Unlock,
+                .Sleeping(_) => if t.bool() { .Spur } else { .Cancel },
+                _ => .Run,
+            }
+            let n = transition(m, w, Act { i, action })
+            let input = match action {
+                .Read => "lock_read",
+                .Write => "lock_write",
+                .Unlock => "unlock",
+                .Cancel => "cancel",
+                .Spur => "woke",
+                .Run => {
+                    let count: u64 = 0
+                    for j in 0..6 {
+                        if w.clients[j] is .Sleeping(_) && active(n.clients[j]) {
+                            count += 1
+                            if !matches_wire(mut machines[j], "woke", n.clients[j]) { valid = false }
+                        }
+                    }
+                    match machines[i].op {
+                        .Wait(_, _) => "stale",
+                        .Wake(_) => "$count",
+                        _ => "${w.memory.bits}",
+                    }
+                },
+            }
+            if !(n.clients[i] is .Sleeping(_)) {
+                if !matches_wire(mut machines[i], input, n.clients[i]) { valid = false }
+            }
+            if inspect(m, n) != .Clean { valid = false }
+            w = n
+        }
+        valid
+    }
+}
+
+test "full queues 0 through 7 with three departures" { full_queues(0) }
+
+test "full queues 8 through 15 with three departures" { full_queues(8) }
+
+test "full queues 16 through 23 with three departures" { full_queues(16) }
+
+test "full queues 24 through 31 with three departures" { full_queues(24) }

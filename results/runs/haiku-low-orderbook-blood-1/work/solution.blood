@@ -1,0 +1,280 @@
+namespace solution
+
+@derive(Copy, Eq)
+pub enum Side { Buy, Sell }
+
+@derive(Copy, Eq)
+pub enum Kind { Gtc, Ioc, Fok, Post }
+
+pub struct Order {
+    id: str
+    owner: str
+    side: Side
+    price: u64
+    total: u64
+    visible: u64
+    peak: u64
+    seq: u64
+}
+
+pub struct Ask {
+    id: str
+    owner: str
+    side: Side
+    price: u64
+    qty: u64
+    peak: u64
+}
+
+pub enum Req {
+    New { ask: Ask, kind: Kind },
+    Cancel { id: str, owner: str },
+    Amend { id: str, owner: str, price: u64, qty: u64 },
+    Depth { side: Side, n: u64 },
+}
+
+pub struct Machine {
+    orders: Vec<Order>
+    ids: Set<str>
+    seq: u64
+}
+
+pub fn new() -> Machine { Machine { orders: Vec.new(), ids: Set.new(), seq: 0 } }
+
+priv fn num(s: str) -> u64 { std.text.parse_u64(s) ?? 0 }
+
+priv fn side_of(s: str) -> Side {
+    if s == "buy" { .Buy } else { .Sell }
+}
+
+priv fn kind_of(s: str) -> Kind {
+    if s == "ioc" { .Ioc } else if s == "fok" { .Fok } else if s == "post" { .Post } else { .Gtc }
+}
+
+priv fn parse(line: str) -> Req {
+    let t: Vec<str> = line.split(" ")
+    if t[0] == "new" {
+        let ask = Ask { id: t[1].clone(), owner: t[2].clone(), side: side_of(t[3]), price: num(t[4]), qty: num(t[5]), peak: num(t[7]) }
+        return .New { ask, kind: kind_of(t[6]) }
+    }
+    if t[0] == "cancel" {
+        return .Cancel { id: t[1].clone(), owner: t[2].clone() }
+    }
+    if t[0] == "amend" {
+        return .Amend { id: t[1].clone(), owner: t[2].clone(), price: num(t[3]), qty: num(t[4]) }
+    }
+    .Depth { side: side_of(t[1]), n: num(t[2]) }
+}
+
+priv fn show(peak: u64, total: u64) -> u64 {
+    if peak == 0 { total } else { std.num.min(peak, total) }
+}
+
+priv fn crosses(side: Side, price: u64, resting: u64) -> bool {
+    match side {
+        .Buy => resting <= price,
+        .Sell => resting >= price,
+    }
+}
+
+priv fn beats(m: Machine, i: u64, j: u64, side: Side) -> bool {
+    let pi = m.orders[i].price
+    let pj = m.orders[j].price
+    if pi != pj {
+        return match side {
+            .Buy => pi < pj,
+            .Sell => pi > pj,
+        }
+    }
+    m.orders[i].seq < m.orders[j].seq
+}
+
+priv fn best(m: Machine, side: Side, price: u64) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..m.orders.len() {
+        if m.orders[i].side == side { continue }
+        if !crosses(side, price, m.orders[i].price) { continue }
+        found = match found {
+            .None => .Some(i),
+            .Some(j) => if beats(m, i, j, side) { .Some(i) } else { .Some(j) },
+        }
+    }
+    found
+}
+
+priv fn any_cross(m: Machine, side: Side, price: u64) -> bool {
+    for i in 0..m.orders.len() {
+        if m.orders[i].side != side && crosses(side, price, m.orders[i].price) { return true }
+    }
+    false
+}
+
+priv fn other_cross_total(m: Machine, side: Side, price: u64, owner: str) -> u64 {
+    let sum: u64 = 0
+    for i in 0..m.orders.len() {
+        if m.orders[i].side == side { continue }
+        if m.orders[i].owner == owner { continue }
+        if crosses(side, price, m.orders[i].price) { sum += m.orders[i].total }
+    }
+    sum
+}
+
+priv fn drop_at(mut m: Machine, i: u64) {
+    let _ = try m.orders.swap_remove(i)
+}
+
+priv fn sweep(mut m: Machine, mut ev: Vec<str>, id: str, owner: str, side: Side, price: u64, rem0: u64) -> u64 {
+    let rem = rem0
+    while rem > 0 {
+        let .Some(i) = best(m, side, price) else { return rem }
+        if m.orders[i].owner == owner {
+            ev.push("cancelled ${m.orders[i].id} ${m.orders[i].total}")
+            drop_at(mut m, i)
+            continue
+        }
+        let q = std.num.min(rem, m.orders[i].visible)
+        ev.push("trade ${m.orders[i].id} $id ${m.orders[i].price} $q")
+        rem -= q
+        m.orders[i].visible -= q
+        m.orders[i].total -= q
+        if m.orders[i].total == 0 {
+            drop_at(mut m, i)
+        } else if m.orders[i].visible == 0 {
+            m.seq += 1
+            m.orders[i].seq = m.seq
+            m.orders[i].visible = show(m.orders[i].peak, m.orders[i].total)
+        }
+    }
+    rem
+}
+
+priv fn rest(mut m: Machine, mut ev: Vec<str>, a: Ask, qty: u64) {
+    m.seq += 1
+    m.orders.push(Order {
+        id: a.id.clone(),
+        owner: a.owner.clone(),
+        side: a.side,
+        price: a.price,
+        total: qty,
+        visible: show(a.peak, qty),
+        peak: a.peak,
+        seq: m.seq,
+    })
+    ev.push("rest ${a.id} $qty")
+}
+
+priv fn place(mut m: Machine, mut ev: Vec<str>, a: Ask, kind: Kind) {
+    if m.ids.contains(a.id) {
+        ev.push("reject ${a.id} duplicate")
+        return
+    }
+    let _ = m.ids.insert(a.id.clone())
+    match kind {
+        .Gtc => {
+            let rem = sweep(mut m, mut ev, a.id, a.owner, a.side, a.price, a.qty)
+            if rem > 0 { rest(mut m, mut ev, a, rem) }
+        },
+        .Ioc => {
+            let rem = sweep(mut m, mut ev, a.id, a.owner, a.side, a.price, a.qty)
+            if rem > 0 { ev.push("killed ${a.id} $rem") }
+        },
+        .Fok => {
+            if other_cross_total(m, a.side, a.price, a.owner) >= a.qty {
+                let _ = sweep(mut m, mut ev, a.id, a.owner, a.side, a.price, a.qty)
+            } else {
+                ev.push("killed ${a.id} ${a.qty}")
+            }
+        },
+        .Post => {
+            if any_cross(m, a.side, a.price) {
+                ev.push("reject ${a.id} cross")
+            } else {
+                rest(mut m, mut ev, a, a.qty)
+            }
+        },
+    }
+}
+
+priv fn find(m: Machine, id: str, owner: str) -> Option<u64> {
+    for i in 0..m.orders.len() {
+        if m.orders[i].id == id && m.orders[i].owner == owner { return .Some(i) }
+    }
+    .None
+}
+
+priv fn cancel(mut m: Machine, mut ev: Vec<str>, id: str, owner: str) {
+    let .Some(i) = find(m, id, owner) else {
+        ev.push("reject $id unknown")
+        return
+    }
+    ev.push("cancelled $id ${m.orders[i].total}")
+    drop_at(mut m, i)
+}
+
+priv fn amend(mut m: Machine, mut ev: Vec<str>, id: str, owner: str, price: u64, qty: u64) {
+    let .Some(i) = find(m, id, owner) else {
+        ev.push("reject $id unknown")
+        return
+    }
+    if m.orders[i].price == price && qty <= m.orders[i].total {
+        if qty < m.orders[i].visible { m.orders[i].visible = qty }
+        m.orders[i].total = qty
+        ev.push("rest $id $qty")
+        return
+    }
+    let a = Ask { id: m.orders[i].id.clone(), owner: m.orders[i].owner.clone(), side: m.orders[i].side, price, qty, peak: m.orders[i].peak }
+    drop_at(mut m, i)
+    let rem = sweep(mut m, mut ev, a.id, a.owner, a.side, price, qty)
+    if rem > 0 { rest(mut m, mut ev, a, rem) }
+}
+
+priv fn better_price(side: Side, a: u64, b: u64) -> bool {
+    match side {
+        .Buy => a > b,
+        .Sell => a < b,
+    }
+}
+
+priv fn next_level(m: Machine, side: Side, last: Option<u64>) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..m.orders.len() {
+        if m.orders[i].side != side { continue }
+        let p = m.orders[i].price
+        let fresh = match last {
+            .None => true,
+            .Some(l) => better_price(side, l, p),
+        }
+        if !fresh { continue }
+        found = match found {
+            .None => .Some(p),
+            .Some(f) => if better_price(side, p, f) { .Some(p) } else { .Some(f) },
+        }
+    }
+    found
+}
+
+priv fn depth(m: Machine, mut ev: Vec<str>, side: Side, n: u64) {
+    let last: Option<u64> = .None
+    let k: u64 = 0
+    while k < n {
+        let .Some(p) = next_level(m, side, last) else { return }
+        let q: u64 = 0
+        for i in 0..m.orders.len() {
+            if m.orders[i].side == side && m.orders[i].price == p { q += m.orders[i].visible }
+        }
+        ev.push("level $p $q")
+        last = .Some(p)
+        k += 1
+    }
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    let ev: Vec<str> = Vec.new()
+    match parse(line) {
+        .New { ask, kind } => place(mut m, mut ev, ask, kind),
+        .Cancel { id, owner } => cancel(mut m, mut ev, id, owner),
+        .Amend { id, owner, price, qty } => amend(mut m, mut ev, id, owner, price, qty),
+        .Depth { side, n } => depth(m, mut ev, side, n),
+    }
+    if ev.len() == 0 { "-" } else { std.text.join(ev, ";") }
+}

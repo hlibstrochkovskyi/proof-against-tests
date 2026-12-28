@@ -1,0 +1,150 @@
+namespace solution
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Request { Thread(lock.Tid), Lock(lock.Mode), Unlock }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Input { Ask(Request), Value(u32), Stored, Stale, Woke, Cancel }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Command {
+    Load,
+    Cas { old: u32, new: u32 },
+    Wait { seen: u32 },
+    WakeAll,
+    Done,
+    GaveUp,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Phase {
+    Unnamed,
+    Idle { me: lock.Tid },
+    Holding { me: lock.Tid, mode: lock.Mode },
+    Reading { me: lock.Tid, goal: lock.Goal },
+    Swapping { me: lock.Tid, goal: lock.Goal, old: u32 },
+    Sleeping { me: lock.Tid, mode: lock.Mode },
+    Checking { me: lock.Tid, mode: lock.Mode },
+    Waking { me: lock.Tid, then: lock.Then, word: u32 },
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Machine { phase: Phase }
+
+pub fn new() -> Machine { Machine { phase: .Unnamed } }
+
+@derive(Copy)
+struct Turn { phase: Phase, command: Command }
+
+fn attempt(me: lock.Tid, goal: lock.Goal, word: u32) -> Turn {
+    let change = lock.plan(word, me, goal)
+    if change.next == word { return finish(me, change.then, word) }
+    Turn { phase: .Swapping { me, goal, old: word }, command: .Cas { old: word, new: change.next } }
+}
+
+fn finish(me: lock.Tid, then: lock.Then, word: u32) -> Turn {
+    match then {
+        .Hold(mode) => Turn { phase: .Holding { me, mode }, command: .Done },
+        .Sleep(mode) => Turn { phase: .Sleeping { me, mode }, command: .Wait { seen: word } },
+        .Free => Turn { phase: .Idle { me }, command: .Done },
+        .GaveUp => Turn { phase: .Idle { me }, command: .GaveUp },
+    }
+}
+
+fn begin(me: lock.Tid, goal: lock.Goal) -> Turn {
+    Turn { phase: .Reading { me, goal }, command: .Load }
+}
+
+fn turn(phase: Phase, input: Input) -> Turn {
+    let ignored = Turn { phase, command: .Done }
+    match phase {
+        .Unnamed => {
+            let .Ask(request) = input else { return ignored }
+            let .Thread(me) = request else { return ignored }
+            Turn { phase: .Idle { me }, command: .Done }
+        },
+        .Idle(me) => {
+            let .Ask(request) = input else { return ignored }
+            let .Lock(mode) = request else { return ignored }
+            begin(me, .Acquire(mode))
+        },
+        .Holding { me, mode } => {
+            let .Ask(request) = input else { return ignored }
+            let .Unlock = request else { return ignored }
+            begin(me, .Release(mode))
+        },
+        .Reading { me, goal } => {
+            let .Value(word) = input else { return ignored }
+            attempt(me, goal, word)
+        },
+        .Swapping { me, goal, old } => {
+            let .Value(seen) = input else { return ignored }
+            if seen != old { return attempt(me, goal, seen) }
+            let change = lock.plan(old, me, goal)
+            if change.wakes {
+                Turn { phase: .Waking { me, then: change.then, word: change.next }, command: .WakeAll }
+            } else {
+                finish(me, change.then, change.next)
+            }
+        },
+        .Sleeping { me, mode } => match input {
+            .Stale => Turn { phase: .Checking { me, mode }, command: .Load },
+            .Woke => Turn { phase: .Checking { me, mode }, command: .Load },
+            .Cancel => begin(me, .Withdraw(mode)),
+            _ => ignored,
+        },
+        .Checking { me, mode } => {
+            let .Value(word) = input else { return ignored }
+            let waiting = lock.queued(lock.decode(word).queue, me)
+            let then: lock.Then = if waiting { .Sleep(mode) } else { .Hold(mode) }
+            finish(me, then, word)
+        },
+        .Waking { me, then, word } => {
+            let .Value(_) = input else { return ignored }
+            finish(me, then, word)
+        },
+    }
+}
+
+fn number_of(text: str) -> Option<u32> {
+    let n = std.num.parse_u64(text) catch {
+        Malformed { .. } => { return .None },
+        std.Overflow { .. } => { return .None },
+    }
+    if n > 4294967295 { return .None }
+    .Some(n.to_u32())
+}
+
+pub fn parse(line: str) -> Option<Input> {
+    if line == "lock_read" { return .Some(.Ask(.Lock(.Read))) }
+    if line == "lock_write" { return .Some(.Ask(.Lock(.Write))) }
+    if line == "unlock" { return .Some(.Ask(.Unlock)) }
+    if line == "ok" { return .Some(.Stored) }
+    if line == "stale" { return .Some(.Stale) }
+    if line == "woke" { return .Some(.Woke) }
+    if line == "cancel" { return .Some(.Cancel) }
+    if line.starts_with("thread ") {
+        let .Some(n) = number_of(line[7..line.len()]) else { return .None }
+        let .Some(me) = lock.tid_of(n) else { return .None }
+        return .Some(.Ask(.Thread(me)))
+    }
+    match number_of(line) { .Some(n) => .Some(.Value(n)), .None => .None }
+}
+
+pub fn render(command: Command) -> str {
+    match command {
+        .Load => "load 0",
+        .Cas { old, new } => "cas 0 $old $new",
+        .Wait(seen) => "wait 0 $seen",
+        .WakeAll => "wake 0 6",
+        .Done => "done",
+        .GaveUp => "gave_up",
+    }
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    let .Some(input) = parse(line) else { return "done" }
+    let next = turn(m.phase, input)
+    m.phase = next.phase
+    render(next.command)
+}

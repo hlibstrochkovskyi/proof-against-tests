@@ -1,0 +1,17 @@
+{
+  "rules": {
+    "R1": { "status": "tested", "how": "Random schedules with crashes and stale workers; every account write is checked to parse as a balance below 10^15 and never goes below zero, and debits happen only when the balance covers the amount." },
+    "R2": { "status": "tested", "how": "Random schedules; after a final drain, each account balance must equal the initial balance minus the done transfers it sent plus those it received, and no marks remain." },
+    "R3": { "status": "tested", "how": "Random schedules; every reply recorded for a transfer id is compared with the first one and must be identical." },
+    "R4": { "status": "tested", "how": "Random schedules; each rejected reply is checked against the logged balance history of the from account since the first begin, which must have been below the amount at some moment." },
+    "R5": { "status": "tested", "how": "Random schedules followed by a run of each unfinished transfer alone with a 200-output limit; every transfer must reply within it." },
+    "R6": { "status": "tested", "how": "Random schedules; every account value is checked to stay under 200 bytes, and no marks may remain once all transfers have replied." }
+  },
+  "bugs": [
+    {
+      "rule": "R6",
+      "found_by": "random test",
+      "what": "A worker that read the accounts before observing a final transfer record could reply done while its debit or credit mark was still on the account, leaving marks behind; fixed by re-reading both accounts after observing the final record."
+    }
+  ]
+}

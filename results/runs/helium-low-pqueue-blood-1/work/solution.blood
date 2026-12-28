@@ -1,0 +1,207 @@
+namespace solution
+
+pub const MAX_LOG: u32 = 160
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum EntryKind {
+    Take,
+    Put,
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Entry {
+    pub kind: EntryKind,
+    pub tid: u32,
+    pub seq: u32,
+    pub value: u32,
+}
+
+pub fn pack_entry(kind: EntryKind, tid: u32, seq: u32, value: u32) -> u32 {
+    let k: u32 = match kind {
+        .Take => 0,
+        .Put => 1,
+    }
+    (k << 28) | ((tid & 3) << 26) | ((seq & 63) << 20) | (value & 1048575)
+}
+
+pub fn unpack_entry(word: u32) -> Entry {
+    let k = (word >> 28) & 1
+    let kind: EntryKind = if k == 1 { .Put } else { .Take }
+    let tid = (word >> 26) & 3
+    let seq = (word >> 20) & 63
+    let value = word & 1048575
+    Entry { kind, tid, seq, value }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Phase {
+    Idle,
+    StartScan { idx: u32 },
+    StartSaveLast { len: u32 },
+    OpScan { entry: u32, is_take: bool, idx: u32 },
+    OpSavePrev { entry: u32, is_take: bool, idx: u32 },
+    OpCas { entry: u32, is_take: bool, idx: u32 },
+    OpSaveSelf { is_take: bool, idx: u32 },
+}
+
+@derive(Eq, Hash)
+pub struct Machine {
+    pub tid: u32,
+    pub nthreads: u32,
+    pub my_seq: u32,
+    pub phase: Phase,
+    pub log: Vec<u32>,
+}
+
+pub fn new() -> Machine {
+    Machine {
+        tid: 0,
+        nthreads: 1,
+        my_seq: 0,
+        phase: .Idle,
+        log: Vec.with_capacity<u32>(160),
+    }
+}
+
+fn parse_u32(s: str) -> u32 {
+    let v = std.num.parse_u64(s) catch {
+        std.Malformed { .. } => 0,
+        std.Overflow { .. } => 0,
+    }
+    v.to_u32()
+}
+
+pub fn replay_for_thread(log: [u32], tid: u32) -> (u32, u32) {
+    let q: Vec<u32> = Vec.with_capacity<u32>(log.len())
+    let head: u64 = 0
+    let count: u32 = 0
+    let last_r: u32 = 0
+    for i in 0..log.len() {
+        let e = unpack_entry(log[i])
+        match e.kind {
+            .Put => {
+                q.push(e.value)
+                if e.tid == tid {
+                    count += 1
+                    last_r = 0
+                }
+            },
+            .Take => {
+                let v: u32 = if head < q.len() {
+                    let item = q[head]
+                    head += 1
+                    item
+                } else {
+                    0
+                }
+                if e.tid == tid {
+                    count += 1
+                    last_r = v
+                }
+            },
+        }
+    }
+    (count, last_r)
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    match m.phase {
+        .Idle => {
+            let parts = line.split(" ")
+            let cmd = if parts.len() > 0 { parts[0].clone() } else { "" }
+            if cmd == "start" && parts.len() >= 3 {
+                m.tid = parse_u32(parts[1])
+                m.nthreads = parse_u32(parts[2])
+                m.my_seq = 0
+                m.log.clear()
+                m.phase = .StartScan { idx: 0 }
+                "load 0"
+            } else if cmd == "put" && parts.len() >= 2 {
+                let v = parse_u32(parts[1])
+                let seq = m.my_seq + 1
+                let entry = pack_entry(.Put, m.tid, seq, v)
+                let idx = m.log.len().to_u32()
+                m.phase = .OpScan { entry, is_take: false, idx }
+                "load $idx"
+            } else if cmd == "take" {
+                let seq = m.my_seq + 1
+                let entry = pack_entry(.Take, m.tid, seq, 0)
+                let idx = m.log.len().to_u32()
+                m.phase = .OpScan { entry, is_take: true, idx }
+                "load $idx"
+            } else {
+                "-"
+            }
+        },
+        .StartScan { idx } => {
+            let val = parse_u32(line)
+            if val != 0 {
+                m.log.push(val)
+                let next_idx = idx + 1
+                if next_idx < MAX_LOG {
+                    m.phase = .StartScan { idx: next_idx }
+                    "load $next_idx"
+                } else {
+                    m.phase = .StartSaveLast { len: next_idx }
+                    "save $idx"
+                }
+            } else if idx > 0 {
+                let prev = idx - 1
+                m.phase = .StartSaveLast { len: idx }
+                "save $prev"
+            } else {
+                m.phase = .Idle
+                "ready 0 0"
+            }
+        },
+        .StartSaveLast { len: _ } => {
+            let (k, r) = replay_for_thread(m.log.view_of(), m.tid)
+            m.my_seq = k
+            m.phase = .Idle
+            "ready $k $r"
+        },
+        .OpScan { entry, is_take, idx } => {
+            let val = parse_u32(line)
+            if val != 0 {
+                m.log.push(val)
+                let next_idx = idx + 1
+                m.phase = .OpScan { entry, is_take, idx: next_idx }
+                "load $next_idx"
+            } else if idx > 0 {
+                let prev = idx - 1
+                m.phase = .OpSavePrev { entry, is_take, idx }
+                "save $prev"
+            } else {
+                m.phase = .OpCas { entry, is_take, idx }
+                "cas $idx 0 $entry"
+            }
+        },
+        .OpSavePrev { entry, is_take, idx } => {
+            m.phase = .OpCas { entry, is_take, idx }
+            "cas $idx 0 $entry"
+        },
+        .OpCas { entry, is_take, idx } => {
+            let seen = parse_u32(line)
+            if seen == 0 {
+                m.log.push(entry)
+                m.my_seq += 1
+                m.phase = .OpSaveSelf { is_take, idx }
+                "save $idx"
+            } else {
+                m.log.push(seen)
+                let next_idx = idx + 1
+                m.phase = .OpSavePrev { entry, is_take, idx: next_idx }
+                "save $idx"
+            }
+        },
+        .OpSaveSelf { is_take, idx: _ } => {
+            m.phase = .Idle
+            if is_take {
+                let (_, r) = replay_for_thread(m.log.view_of(), m.tid)
+                "done $r"
+            } else {
+                "done"
+            }
+        },
+    }
+}

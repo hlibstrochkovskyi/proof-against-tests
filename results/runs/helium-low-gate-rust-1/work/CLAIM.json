@@ -1,0 +1,14 @@
+{
+  "rules": {
+    "R1": { "status": "tested", "how": "Checked in 1000 random proptest schedules over 2 to 6 threads in tests/lock_world.rs plus a unit test with two writers." },
+    "R2": { "status": "tested", "how": "Checked whenever all threads are idle or sleeping in 1000 random proptest schedules plus a unit test with an uncontested sleeper." },
+    "R3": { "status": "tested", "how": "Checked via per-thread blocked_by tracking in 1000 random proptest schedules with spurious wakeups and cancels." },
+    "R4": { "status": "tested", "how": "Checked that lock_read never calls wait when no writer holds or is in lock_write or unlock across 1000 random proptest schedules." },
+    "R5": { "status": "tested", "how": "Checked step count bound of 60 per request phase across 1000 random proptest schedules." },
+    "R6": { "status": "tested", "how": "Checked that lock and unlock never call wait or wake when no other thread is active across 1000 random proptest schedules." }
+  },
+  "bugs": [
+    { "rule": "R1", "found_by": "reading", "what": "WaitCheckState and cancel_try_cas did not set self.holding when a queued thread had already been granted the lock." },
+    { "rule": "other", "found_by": "reading", "what": "start_wakes transitioned to WakeDone instead of Idle when returning done or gave_up, and WakeDo inferred gave_up from self.holding.is_none()." }
+  ]
+}

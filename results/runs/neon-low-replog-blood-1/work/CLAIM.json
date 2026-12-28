@@ -1,0 +1,21 @@
+{
+  "rules": {
+    "R1": {
+      "status": "proved",
+      "how": "Exhaustively proved by verify.Model on a 3-node cluster (max_term=2, max_proposals=2, max_crashes=1, max_steps=7) with message loss/delay/duplication/reordering and mid-action crashes, plus 2000 random wire-protocol trials (1000 for n=3 and 1000 for n=5) and a planted-bug mutation gate."
+    },
+    "R2": {
+      "status": "proved",
+      "how": "Exhaustively proved by verify.Model on a 3-node cluster (max_term=2, max_proposals=2, max_crashes=1, max_steps=7) including mid-action crashes during propose, plus 2000 random wire-protocol trials (n=3 and n=5) and a planted-bug mutation gate."
+    },
+    "R3": {
+      "status": "proved",
+      "how": "Exhaustively proved by verify.Model checking 30-round recovery from every reachable majority-up state of the 3-node cluster (max_term=2, max_proposals=2, max_crashes=1, max_steps=7), plus 2000 random wire-protocol trials (n=3 and n=5) and a planted-bug mutation gate."
+    },
+    "R4": {
+      "status": "proved",
+      "how": "Exhaustively proved by verify.Model on every step of the 3-node cluster (max_term=2, max_proposals=2, max_crashes=1, max_steps=7), plus 2000 random wire-protocol trials (n=3 and n=5) and a planted-bug mutation gate."
+    }
+  },
+  "bugs": []
+}

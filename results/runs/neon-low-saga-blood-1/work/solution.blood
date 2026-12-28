@@ -1,0 +1,321 @@
+namespace solution
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Service { Hotel, Flight, Card }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Op { Take, Undo }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Reply { Held, Refused, Undone, Unknown }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Outcome { Booked, Failed }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Durable { Reserving, Paying, Canceling, Booked, Failed }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Leg { Unknown, Held, Done }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Phase {
+    Reserving { hotel: Leg, flight: Leg },
+    Paying,
+    Canceling { hotel: Leg, flight: Leg },
+    Booked,
+    Failed,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Machine {
+    pub phase: Phase,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Request {
+    Start(Durable),
+    Timer,
+    Recv { service: Service, op: Op, reply: Reply },
+    Abort,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Action {
+    Send { service: Service, op: Op },
+    Persist(Durable),
+    Finish(Outcome),
+}
+
+pub fn new() -> Machine {
+    Machine { phase: .Reserving { hotel: .Unknown, flight: .Unknown } }
+}
+
+fn push_cancel_probes(hotel: Leg, flight: Leg, mut out: Vec<Action>) {
+    match hotel {
+        .Unknown => out.push(.Send { service: .Hotel, op: .Take }),
+        .Held => out.push(.Send { service: .Hotel, op: .Undo }),
+        .Done => {},
+    }
+    match flight {
+        .Unknown => out.push(.Send { service: .Flight, op: .Take }),
+        .Held => out.push(.Send { service: .Flight, op: .Undo }),
+        .Done => {},
+    }
+}
+
+fn enter_canceling(mut m: Machine, hotel: Leg, flight: Leg, mut out: Vec<Action>) {
+    if hotel == .Done && flight == .Done {
+        m.phase = .Failed
+        out.push(.Persist(.Failed))
+        out.push(.Finish(.Failed))
+        return
+    }
+    m.phase = .Canceling { hotel, flight }
+    out.push(.Persist(.Canceling))
+    push_cancel_probes(hotel, flight, mut out)
+}
+
+fn cancel_reply(leg: Leg, reply: Reply) -> Leg {
+    if leg == .Done { return .Done }
+    match reply {
+        .Refused => .Done,
+        .Undone => .Done,
+        .Held => .Held,
+        .Unknown => leg,
+    }
+}
+
+pub fn step(mut m: Machine, req: Request, mut out: Vec<Action>) {
+    match req {
+        .Start(durable) => match durable {
+            .Reserving => {
+                m.phase = .Reserving { hotel: .Unknown, flight: .Unknown }
+                out.push(.Send { service: .Hotel, op: .Take })
+                out.push(.Send { service: .Flight, op: .Take })
+            },
+            .Paying => {
+                m.phase = .Paying
+                out.push(.Send { service: .Card, op: .Take })
+            },
+            .Canceling => {
+                m.phase = .Canceling { hotel: .Unknown, flight: .Unknown }
+                out.push(.Send { service: .Hotel, op: .Take })
+                out.push(.Send { service: .Flight, op: .Take })
+            },
+            .Booked => {
+                m.phase = .Booked
+                out.push(.Finish(.Booked))
+            },
+            .Failed => {
+                m.phase = .Failed
+                out.push(.Finish(.Failed))
+            },
+        },
+        .Timer => match m.phase {
+            .Reserving { hotel, flight } => {
+                if hotel == .Unknown { out.push(.Send { service: .Hotel, op: .Take }) }
+                if flight == .Unknown { out.push(.Send { service: .Flight, op: .Take }) }
+            },
+            .Paying => {
+                out.push(.Send { service: .Card, op: .Take })
+            },
+            .Canceling { hotel, flight } => {
+                push_cancel_probes(hotel, flight, mut out)
+            },
+            .Booked => {},
+            .Failed => {},
+        },
+        .Abort => match m.phase {
+            .Reserving { hotel, flight } => {
+                enter_canceling(mut m, hotel, flight, mut out)
+            },
+            .Paying => {},
+            .Canceling { .. } => {},
+            .Booked => {},
+            .Failed => {},
+        },
+        .Recv { service, op: _, reply } => match m.phase {
+            .Reserving { hotel, flight } => match service {
+                .Hotel => match reply {
+                    .Held => {
+                        if flight == .Held {
+                            m.phase = .Paying
+                            out.push(.Persist(.Paying))
+                            out.push(.Send { service: .Card, op: .Take })
+                        } else {
+                            m.phase = .Reserving { hotel: .Held, flight }
+                        }
+                    },
+                    .Refused => enter_canceling(mut m, .Done, flight, mut out),
+                    .Undone => enter_canceling(mut m, .Done, flight, mut out),
+                    .Unknown => {},
+                },
+                .Flight => match reply {
+                    .Held => {
+                        if hotel == .Held {
+                            m.phase = .Paying
+                            out.push(.Persist(.Paying))
+                            out.push(.Send { service: .Card, op: .Take })
+                        } else {
+                            m.phase = .Reserving { hotel, flight: .Held }
+                        }
+                    },
+                    .Refused => enter_canceling(mut m, hotel, .Done, mut out),
+                    .Undone => enter_canceling(mut m, hotel, .Done, mut out),
+                    .Unknown => {},
+                },
+                .Card => {},
+            },
+            .Paying => match service {
+                .Card => match reply {
+                    .Held => {
+                        m.phase = .Booked
+                        out.push(.Persist(.Booked))
+                        out.push(.Finish(.Booked))
+                    },
+                    .Refused => enter_canceling(mut m, .Held, .Held, mut out),
+                    .Undone => enter_canceling(mut m, .Held, .Held, mut out),
+                    .Unknown => {},
+                },
+                .Hotel => {},
+                .Flight => {},
+            },
+            .Canceling { hotel, flight } => match service {
+                .Hotel => {
+                    let next_hotel = cancel_reply(hotel, reply)
+                    if next_hotel == .Done && flight == .Done {
+                        m.phase = .Failed
+                        out.push(.Persist(.Failed))
+                        out.push(.Finish(.Failed))
+                    } else {
+                        m.phase = .Canceling { hotel: next_hotel, flight }
+                        if hotel != .Held && next_hotel == .Held {
+                            out.push(.Send { service: .Hotel, op: .Undo })
+                        }
+                    }
+                },
+                .Flight => {
+                    let next_flight = cancel_reply(flight, reply)
+                    if hotel == .Done && next_flight == .Done {
+                        m.phase = .Failed
+                        out.push(.Persist(.Failed))
+                        out.push(.Finish(.Failed))
+                    } else {
+                        m.phase = .Canceling { hotel, flight: next_flight }
+                        if flight != .Held && next_flight == .Held {
+                            out.push(.Send { service: .Flight, op: .Undo })
+                        }
+                    }
+                },
+                .Card => {},
+            },
+            .Booked => {},
+            .Failed => {},
+        },
+    }
+}
+
+fn parse_durable(tok: str) -> Durable {
+    if tok == "P" { return .Paying }
+    if tok == "C" { return .Canceling }
+    if tok == "B" { return .Booked }
+    if tok == "F" { return .Failed }
+    .Reserving
+}
+
+fn format_durable(d: Durable) -> str {
+    match d {
+        .Reserving => "R",
+        .Paying => "P",
+        .Canceling => "C",
+        .Booked => "B",
+        .Failed => "F",
+    }
+}
+
+fn parse_service(tok: str) -> Option<Service> {
+    if tok == "hotel" { return .Some(.Hotel) }
+    if tok == "flight" { return .Some(.Flight) }
+    if tok == "card" { return .Some(.Card) }
+    .None
+}
+
+fn format_service(s: Service) -> str {
+    match s {
+        .Hotel => "hotel",
+        .Flight => "flight",
+        .Card => "card",
+    }
+}
+
+fn parse_op(tok: str) -> Option<Op> {
+    if tok == "take" { return .Some(.Take) }
+    if tok == "undo" { return .Some(.Undo) }
+    .None
+}
+
+fn format_op(op: Op) -> str {
+    match op {
+        .Take => "take",
+        .Undo => "undo",
+    }
+}
+
+fn parse_reply(tok: str) -> Option<Reply> {
+    if tok == "held" { return .Some(.Held) }
+    if tok == "refused" { return .Some(.Refused) }
+    if tok == "undone" { return .Some(.Undone) }
+    if tok == "unknown" { return .Some(.Unknown) }
+    .None
+}
+
+fn format_outcome(o: Outcome) -> str {
+    match o {
+        .Booked => "booked",
+        .Failed => "failed",
+    }
+}
+
+pub fn parse_request(line: str) -> Option<Request> {
+    let parts = line.trim().split(" ")
+    if parts.is_empty() { return .None }
+    let head = parts[0]
+    if head == "timer" { return .Some(.Timer) }
+    if head == "abort" { return .Some(.Abort) }
+    if head == "start" && parts.len() >= 2 {
+        return .Some(.Start(parse_durable(parts[1])))
+    }
+    if head == "recv" && parts.len() >= 4 {
+        let .Some(service) = parse_service(parts[1]) else { return .None }
+        let .Some(op) = parse_op(parts[2]) else { return .None }
+        let .Some(reply) = parse_reply(parts[3]) else { return .None }
+        return .Some(.Recv { service, op, reply })
+    }
+    .None
+}
+
+pub fn format_action(a: Action) -> str {
+    match a {
+        .Send { service, op } => "send ${format_service(service)} ${format_op(op)}",
+        .Persist(d) => "persist ${format_durable(d)}",
+        .Finish(o) => "finish ${format_outcome(o)}",
+    }
+}
+
+pub fn format_actions(actions: [Action]) -> str {
+    if actions.len() == 0 { return "-" }
+    let out = ""
+    for i in 0..actions.len() {
+        if i > 0 { out.push(";") }
+        out.push(format_action(actions[i]))
+    }
+    out
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    let .Some(req) = parse_request(line) else { return "-" }
+    let actions: Vec<Action> = []
+    step(mut m, req, mut actions)
+    format_actions(actions.view_of())
+}

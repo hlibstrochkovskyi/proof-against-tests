@@ -1,0 +1,28 @@
+{
+ "agent": {
+  "cost": null,
+  "ended": "success",
+  "tokens": {
+   "cached": 1830971,
+   "input": 1967951,
+   "output": 60650
+  },
+  "turns": 37,
+  "words": "I've written the Raft implementation in [solution.blood](file:///home/user/.cache/verify-bench/runs/neon-low-replog-blood-1/work/solution.blood) and the model-checking + mutation-gate test suite in [solution_tests.blood](file:///home/user/.cache/verify-bench/runs/neon-low-replog-blood-1/work/solution_tests.blood). Waiting for the exhaustive model check run to complete.\n`blood check`, `blood lint`, and `blood test --release` all passed. Waiting for `./check.sh` to finish building `./solution.bin` and validating [CLAIM.json](file:///home/user/.cache/verify-bench/runs/neon-low-replog-blood-1/work/CLAIM.json).\nImplemented a deterministic Raft replicated log in [solution.blood](file:///home/user/.cache/verify-bench/runs/neon-low-replog-blood-1/work/solution.blood), verified it with exhaustive model checking, mutation gates, and randomized wire-protocol simulations in [solution_tests.blood](file:///home/user/.cache/verify-bench/runs/neon-low-replog-blood-1/work/solution_tests.blood), and recorded the verification claims in [CLAIM.json](file:///home/user/.cache/verify-bench/runs/neon-low-replog-blood-1/work/CLAIM.json).\n\n### Summary\n- **Implementation ([solution.blood](file:///home/user/.cache/verify-bench/runs/neon-low-replog-blood-1/work/solution.blood))**:\n  - Typed `Request`, `Action`, `Msg`, `Durable`, and `Role` (`Follower`, `Candidate { votes }`, `Leader { next_index, match_index }`) parsed once at the edge in `answer`.\n  - Raft leader election with log up-to-date checks, fast conflict backtracking (`conflict_index` / `conflict_term`), current-term majority commit rule, and safe action ordering (`accept` before `persist` before `send` on `propose`, and `persist` before `send` on state transitions) to survive crashes between any two actions.\n- **Verification ([solution_tests.blood](file:///home/user/.cache/verify-bench/runs/neon-low-replog-blood-1/work/solution_tests.blood))**:\n  - Exhaustive `verify.Model` proof (`Proved`) of R1, R2, R3, and R4 on a 3-node cluster (`max_term=2`, `max_proposals=2`, `max_crashes=1`, `max_steps=7`) with message loss, delay, duplication, reordering, crashes, restarts, and mid-action crashes.\n  - Planted-bug mutation gate (`verify.assert_all_break`) confirming each of R1, R2, R3, and R4 catches a broken implementation.\n  - 2,000 randomized `verify.property` wire-protocol trials (1,000 for `n=3`, 1,000 for `n=5`) driving `solution.answer` end-to-end.\n- **Gate**: `./check.sh` passed (`blood check`, `blood lint`, `blood test --release`, `blood build -o ./solution.bin`, and `python3 claim.py`).\n"
+ },
+ "arm": "blood",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "ok: check\nok: 0 lint findings\nok listed=0 picked=4 executed=4 passed=4 failed=0 skipped=0 refused=0\nok: built app.main -> ./solution.bin\ncheck: everything passed\n"
+ },
+ "effort": "low",
+ "exit": 0,
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "neon",
+ "rep": 1,
+ "seconds": 520,
+ "task": "replog",
+ "timed_out": false
+}

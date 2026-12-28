@@ -1,0 +1,121 @@
+namespace solution
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Request { Start(u64), Put(u64), Take }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Output {
+    Load(u64), Save(u64), Append(u64, u64),
+    Ready(u64, u64), Done, Taken(u64)
+}
+
+@derive(Copy, Eq, Ord, Hash)
+enum Phase { Idle, Scan(Request), Seal(Request), Claim(Request), Commit(Output) }
+
+@derive(Eq, Ord, Hash)
+pub struct Machine {
+    owner: u64,
+    phase: Phase,
+    tail: u64,
+    puts: Vec<u64>,
+    head: u64,
+    count: u64,
+    last: u64
+}
+
+pub fn new() -> Machine {
+    Machine { owner: 0, phase: .Idle, tail: 0, puts: [], head: 0, count: 0, last: 0 }
+}
+
+pub fn begin(mut m: Machine, req: Request) -> Output {
+    if req is .Start(id) {
+        m = new()
+        m.owner = id
+    }
+    m.phase = .Scan(req)
+    .Load(m.tail)
+}
+
+fn encode(owner: u64, req: Request) -> u64 {
+    let payload: u64 = if req is .Put(v) { v } else { 0 }
+    owner * 1000001 + payload + 1
+}
+
+fn replay(mut m: Machine, word: u64) -> Output {
+    let value = (word - 1) % 1000001
+    let result: u64 = 0
+    if value > 0 {
+        m.puts.push(value)
+    } else if m.head < m.puts.len() {
+        result = m.puts[m.head]
+        m.head += 1
+    }
+    if (word - 1) / 1000001 == m.owner {
+        m.count += 1
+        m.last = result
+    }
+    m.tail += 1
+    if value > 0 { .Done } else { .Taken(result) }
+}
+
+fn sealed(mut m: Machine, req: Request) -> Output {
+    if req is .Start(_) {
+        m.phase = .Idle
+        return .Ready(m.count, m.last)
+    }
+    m.phase = .Claim(req)
+    .Append(m.tail, encode(m.owner, req))
+}
+
+pub fn resume(mut m: Machine, seen: u64) -> Output {
+    match m.phase {
+        .Scan(req) => {
+            if seen != 0 {
+                let _ = replay(mut m, seen)
+                return .Load(m.tail)
+            }
+            if m.tail == 0 { return sealed(mut m, req) }
+            m.phase = .Seal(req)
+            .Save(m.tail - 1)
+        },
+        .Seal(req) => sealed(mut m, req),
+        .Claim(req) => {
+            if seen != 0 {
+                let _ = replay(mut m, seen)
+                m.phase = .Scan(req)
+                return .Load(m.tail)
+            }
+            let word = encode(m.owner, req)
+            let reply = replay(mut m, word)
+            m.phase = .Commit(reply)
+            .Save(m.tail - 1)
+        },
+        .Commit(reply) => {
+            m.phase = .Idle
+            reply
+        },
+        .Idle => .Done,
+    }
+}
+
+fn number(s: str) -> u64 { std.num.parse_u64(s) ?? 0 }
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    let out = if line.starts_with("start ") {
+        begin(mut m, .Start(number(line.split(" ")[1])))
+    } else if line.starts_with("put ") {
+        begin(mut m, .Put(number(line[4..])))
+    } else if line == "take" {
+        begin(mut m, .Take)
+    } else {
+        resume(mut m, number(line))
+    }
+    match out {
+        .Load(i) => "load $i",
+        .Save(i) => "save $i",
+        .Append(i, v) => "cas $i 0 $v",
+        .Ready(k, r) => "ready $k $r",
+        .Done => "done",
+        .Taken(v) => "done $v",
+    }
+}

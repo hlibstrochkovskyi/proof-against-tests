@@ -1,0 +1,42 @@
+{
+  "rules": {
+    "R1": {
+      "status": "proved",
+      "how": "The verify model drives the real answer() for 3 nodes over every schedule, with messages lost, reordered and duplicated any number of times, unbounded beats and one crash before any persist or accept. Two configurations are Proved: terms <= 1 with all timers and 2 values (233776 states), and terms <= 2 with timers on nodes 1-2 and 1 value (359220 states). 1500 random swarm schedules of 3 and 5 nodes with up to 6 crashes and terms up to 12 add coverage, and the check is shown to catch planted persist-after-send and never-persist bugs."
+    },
+    "R2": {
+      "status": "proved",
+      "how": "Same two Proved model configurations and 1500 random schedules (values may be accepted twice), counting only accepts that actually happened before a crash; a planted accept-after-persist bug is caught by both the model and the random test."
+    },
+    "R3": {
+      "status": "tested",
+      "how": "1500 random trials (plus 10000 while developing, worst case 14 rounds): random chaos, then a majority of 3 or 5 nodes up, with snapshot or drain rounds, proposals to all nodes or one per round, and timeouts aimed at a random node, the lowest id, the current candidate or the stalest log; a planted ignore-timeout bug is caught."
+    },
+    "R4": {
+      "status": "proved",
+      "how": "Every request in both Proved model configurations and in the random schedules is checked for exactly one accept or refuse on propose and none otherwise, and a planted double answer is caught. Effects keep the answer in a single field that only propose sets."
+    }
+  },
+  "bugs": [
+    {
+      "rule": "R3",
+      "found_by": "random test",
+      "what": "When the judge always timed out the stalest node, every fresher node refused it and started an election at the same next term, so the votes split forever; nodes now jump their term by their own id when a stale candidate wakes them."
+    },
+    {
+      "rule": "R3",
+      "found_by": "reading",
+      "what": "A candidate restarted its election on the very next timeout, so with one timeout per round it never collected its ballots; a node now skips one timeout after it heard from a leader, granted a vote or started an election."
+    },
+    {
+      "rule": "R3",
+      "found_by": "reading",
+      "what": "Append messages carried at most 500 entries and only beats sent the next batch, so a follower far behind could need more than 30 rounds to catch up; the leader now sends the whole missing suffix, which the log size cap keeps under 100000 characters."
+    },
+    {
+      "rule": "other",
+      "found_by": "random test",
+      "what": "Numbers with 20 digits were rejected by the parser and an overflowing number would have read as 0, so the largest terms and indices did not read back as written."
+    }
+  ]
+}

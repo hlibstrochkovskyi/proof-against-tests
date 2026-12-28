@@ -1,0 +1,29 @@
+{
+ "agent": {
+  "cost": null,
+  "ended": "success",
+  "tokens": {
+   "cached": 200830,
+   "input": 214087,
+   "output": 4738
+  },
+  "turns": 15,
+  "words": "Implemented the fair, cancellable reader-writer lock using one shared 32-bit word.\n\nAdded 1,500 randomized schedules, six fault-injection tests covering R1\u2013R6, and a six-thread cancellation test. Recorded all rules as `tested` in `CLAIM.json`.\n\n**`./check.sh` passes.** All eight tests passed, including formatting, lint, and release-build checks."
+ },
+ "arm": "rust",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 8 tests\n........\ntest result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.35s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\ncheck: everything passed\n"
+ },
+ "effort": "low",
+ "exit": 0,
+ "full_name": "gpt-6.3-astra",
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "astra",
+ "rep": 1,
+ "seconds": 148,
+ "task": "gate",
+ "timed_out": false
+}

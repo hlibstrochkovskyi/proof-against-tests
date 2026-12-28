@@ -1,0 +1,904 @@
+namespace wal_tests
+
+@derive(Eq, Hash)
+pub struct BlockVersions {
+    pub versions: Vec<u32>,
+}
+
+@derive(Eq, Hash)
+pub struct Inode {
+    pub id: u64,
+    pub synced_data: Vec<u8>,
+    pub cur_data: Vec<u8>,
+    pub min_len: u64,
+    pub max_len: u64,
+    pub blocks: Vec<BlockVersions>,
+}
+
+@derive(Eq, Hash)
+pub struct DirEntry {
+    pub name: str,
+    pub inode_id: u64,
+}
+
+@derive(Eq, Hash)
+pub enum DirOp {
+    Create { name: str, inode_id: u64 },
+    Rename { from: str, to: str },
+    Unlink { name: str },
+}
+
+@derive(Eq, Hash)
+pub struct Disk {
+    pub next_id: u64,
+    pub inodes: Vec<Inode>,
+    pub synced_dir: Vec<DirEntry>,
+    pub cur_dir: Vec<DirEntry>,
+    pub dir_ops: Vec<DirOp>,
+    pub bytes_written: u64,
+}
+
+fn disk_new() -> Disk {
+    Disk {
+        next_id: 1,
+        inodes: [],
+        synced_dir: [],
+        cur_dir: [],
+        dir_ops: [],
+        bytes_written: 0,
+    }
+}
+
+fn block_at(data: [u8], blk_idx: u64) -> u32 {
+    let base = blk_idx * 4
+    let b0: u32 = if base < data.len() { data[base].to_u32() } else { 0 }
+    let b1: u32 = if base + 1 < data.len() { data[base + 1].to_u32() } else { 0 }
+    let b2: u32 = if base + 2 < data.len() { data[base + 2].to_u32() } else { 0 }
+    let b3: u32 = if base + 3 < data.len() { data[base + 3].to_u32() } else { 0 }
+    b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+fn block_byte(blk: u32, j: u64) -> u8 {
+    ((blk >> (j.to_u32() * 8)) & 255).to_u8()
+}
+
+fn blocks_from_data(data: [u8]) -> Vec<BlockVersions> {
+    let nblocks = (data.len() + 3) / 4
+    let out = Vec.with_capacity<BlockVersions>(nblocks)
+    for b in 0..nblocks {
+        out.push(BlockVersions { versions: [block_at(data, b)] })
+    }
+    out
+}
+
+fn record_block_version(mut inode: Inode, blk_idx: u64) {
+    while inode.blocks.len() <= blk_idx {
+        inode.blocks.push(BlockVersions { versions: [0] })
+    }
+    let val = block_at(inode.cur_data.view_of(), blk_idx)
+    let bv = inode.blocks[blk_idx].clone()
+    let found = false
+    for i in 0..bv.versions.len() {
+        if bv.versions[i] == val {
+            found = true
+            break
+        }
+    }
+    if !found {
+        bv.versions.push(val)
+        inode.blocks[blk_idx] = bv
+    }
+}
+
+fn dir_find(dir: [DirEntry], name: str) -> Option<u64> {
+    for i in 0..dir.len() {
+        if dir[i].name == name {
+            return .Some(dir[i].inode_id)
+        }
+    }
+    .None
+}
+
+fn dir_set(mut dir: Vec<DirEntry>, name: str, inode_id: u64) {
+    for i in 0..dir.len() {
+        if dir[i].name == name {
+            dir[i] = DirEntry { name: name.clone(), inode_id }
+            return
+        }
+    }
+    dir.push(DirEntry { name: name.clone(), inode_id })
+}
+
+fn dir_remove(mut dir: Vec<DirEntry>, name: str) -> Option<u64> {
+    let found: Option<u64> = .None
+    let next = Vec.with_capacity<DirEntry>(dir.len())
+    for i in 0..dir.len() {
+        if dir[i].name == name {
+            found = .Some(dir[i].inode_id)
+        } else {
+            next.push(dir[i].clone())
+        }
+    }
+    dir = next
+    found
+}
+
+fn apply_dir_op(mut dir: Vec<DirEntry>, op: DirOp) {
+    match op {
+        .Create { name, inode_id } => {
+            dir_set(mut dir, name, inode_id)
+        },
+        .Rename { from, to } => {
+            if dir_remove(mut dir, from) is .Some(id) {
+                dir_set(mut dir, to, id)
+            }
+        },
+        .Unlink { name } => {
+            let _ = dir_remove(mut dir, name)
+        },
+    }
+}
+
+fn disk_find_inode_idx(d: Disk, id: u64) -> Option<u64> {
+    for i in 0..d.inodes.len() {
+        if d.inodes[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+fn disk_ensure_file(mut d: Disk, name: str) -> u64 {
+    if dir_find(d.cur_dir.view_of(), name) is .Some(id) {
+        return id
+    }
+    let id = d.next_id
+    d.next_id += 1
+    d.inodes.push(Inode {
+        id,
+        synced_data: [],
+        cur_data: [],
+        min_len: 0,
+        max_len: 0,
+        blocks: [],
+    })
+    dir_set(mut d.cur_dir, name, id)
+    d.dir_ops.push(.Create { name: name.clone(), inode_id: id })
+    id
+}
+
+fn disk_total_bytes(d: Disk) -> u64 {
+    let total: u64 = 0
+    for i in 0..d.cur_dir.len() {
+        if disk_find_inode_idx(d, d.cur_dir[i].inode_id) is .Some(idx) {
+            total += d.inodes[idx].cur_data.len()
+        }
+    }
+    total
+}
+
+fn disk_exec(mut d: Disk, cmd: str) -> str {
+    let parts = cmd.split(" ")
+    let op = parts[0]
+    if op == "read" {
+        let name = parts[1]
+        let .Some(id) = dir_find(d.cur_dir.view_of(), name) else { return "none" }
+        let .Some(idx) = disk_find_inode_idx(d, id) else { return "none" }
+        let hex = solution.encode_hex(d.inodes[idx].cur_data.view_of())
+        return "data $hex"
+    }
+    if op == "write" {
+        let name = parts[1]
+        let off = std.num.parse_u64(parts[2]) catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+        let bytes = solution.decode_hex(parts[3])
+        d.bytes_written += bytes.len()
+        let id = disk_ensure_file(mut d, name)
+        let .Some(idx) = disk_find_inode_idx(d, id) else { return "ok" }
+        let inode = d.inodes[idx].clone()
+        let end = off + bytes.len()
+        while inode.cur_data.len() < end {
+            inode.cur_data.push(0)
+        }
+        for i in 0..bytes.len() {
+            inode.cur_data[off + i] = bytes[i]
+        }
+        if inode.cur_data.len() > inode.max_len {
+            inode.max_len = inode.cur_data.len()
+        }
+        if inode.cur_data.len() < inode.min_len {
+            inode.min_len = inode.cur_data.len()
+        }
+        let start_blk = off / 4
+        let end_blk = if end == 0 { 0 } else { (end - 1) / 4 }
+        for b in start_blk..=end_blk {
+            record_block_version(mut inode, b)
+        }
+        d.inodes[idx] = inode
+        return "ok"
+    }
+    if op == "trunc" {
+        let name = parts[1]
+        let new_len = std.num.parse_u64(parts[2]) catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+        let id = disk_ensure_file(mut d, name)
+        let .Some(idx) = disk_find_inode_idx(d, id) else { return "ok" }
+        let inode = d.inodes[idx].clone()
+        let old_len = inode.cur_data.len()
+        if new_len < old_len {
+            let next = Vec.with_capacity<u8>(new_len)
+            for i in 0..new_len {
+                next.push(inode.cur_data[i])
+            }
+            inode.cur_data = next
+            if (new_len % 4) != 0 {
+                record_block_version(mut inode, new_len / 4)
+            }
+        } else {
+            while inode.cur_data.len() < new_len {
+                inode.cur_data.push(0)
+            }
+        }
+        if new_len < inode.min_len { inode.min_len = new_len }
+        if new_len > inode.max_len { inode.max_len = new_len }
+        d.inodes[idx] = inode
+        return "ok"
+    }
+    if op == "sync" {
+        let name = parts[1]
+        if dir_find(d.cur_dir.view_of(), name) is .Some(id) {
+            if disk_find_inode_idx(d, id) is .Some(idx) {
+                let inode = d.inodes[idx].clone()
+                inode.synced_data = inode.cur_data.clone()
+                inode.min_len = inode.cur_data.len()
+                inode.max_len = inode.cur_data.len()
+                inode.blocks = blocks_from_data(inode.cur_data.view_of())
+                d.inodes[idx] = inode
+            }
+        }
+        return "ok"
+    }
+    if op == "rename" {
+        let from = parts[1]
+        let to = parts[2]
+        let op_entry: DirOp = .Rename { from: from.clone(), to: to.clone() }
+        apply_dir_op(mut d.cur_dir, op_entry)
+        d.dir_ops.push(op_entry)
+        return "ok"
+    }
+    if op == "unlink" {
+        let name = parts[1]
+        let op_entry: DirOp = .Unlink { name: name.clone() }
+        apply_dir_op(mut d.cur_dir, op_entry)
+        d.dir_ops.push(op_entry)
+        return "ok"
+    }
+    if op == "syncdir" {
+        d.synced_dir = d.cur_dir.clone()
+        d.dir_ops.clear()
+        return "ok"
+    }
+    "ok"
+}
+
+@derive(Copy, Eq, Hash)
+pub enum CrashMode {
+    AllOld,
+    AllNew,
+    MidLen,
+    TornEven,
+    TornOdd,
+}
+
+fn crash_inode_deterministic(inode: Inode, mode: CrashMode) -> Inode {
+    let target_len = match mode {
+        .AllOld => inode.synced_data.len(),
+        .AllNew => inode.cur_data.len(),
+        .MidLen => (inode.min_len + inode.max_len) / 2,
+        .TornEven => inode.cur_data.len(),
+        .TornOdd => inode.cur_data.len(),
+    }
+    let out = Vec.with_capacity<u8>(target_len)
+    let nblocks = (target_len + 3) / 4
+    for b in 0..nblocks {
+        let blk: u32 = if b < inode.blocks.len() && inode.blocks[b].versions.len() > 0 {
+            let vs = inode.blocks[b].versions.view_of()
+            let last = vs.len() - 1
+            match mode {
+                .AllOld => vs[0],
+                .AllNew => vs[last],
+                .MidLen => vs[last],
+                .TornEven => if (b % 2) == 0 { vs[last] } else { vs[0] },
+                .TornOdd => if (b % 2) == 1 { vs[last] } else { vs[0] },
+            }
+        } else {
+            0
+        }
+        for j in 0..4 {
+            if b * 4 + j < target_len {
+                out.push(block_byte(blk, j))
+            }
+        }
+    }
+    Inode {
+        id: inode.id,
+        synced_data: out.clone(),
+        cur_data: out.clone(),
+        min_len: target_len,
+        max_len: target_len,
+        blocks: blocks_from_data(out.view_of()),
+    }
+}
+
+fn disk_crash_deterministic(d: Disk, dir_prefix: u64, mode: CrashMode) -> Disk {
+    let dir = d.synced_dir.clone()
+    let limit = if dir_prefix < d.dir_ops.len() { dir_prefix } else { d.dir_ops.len() }
+    for i in 0..limit {
+        apply_dir_op(mut dir, d.dir_ops[i].clone())
+    }
+    let live_inodes: Vec<Inode> = []
+    for i in 0..dir.len() {
+        let id = dir[i].inode_id
+        if disk_find_inode_idx(d, id) is .Some(idx) {
+            live_inodes.push(crash_inode_deterministic(d.inodes[idx].clone(), mode))
+        }
+    }
+    Disk {
+        next_id: d.next_id,
+        inodes: live_inodes,
+        synced_dir: dir.clone(),
+        cur_dir: dir,
+        dir_ops: [],
+        bytes_written: d.bytes_written,
+    }
+}
+
+fn disk_crash_random(d: Disk, mut t: std.Tape) -> Disk {
+    let dir_prefix = t.pick(d.dir_ops.len() + 1)
+    let dir = d.synced_dir.clone()
+    for i in 0..dir_prefix {
+        apply_dir_op(mut dir, d.dir_ops[i].clone())
+    }
+    let live_inodes: Vec<Inode> = []
+    for i in 0..dir.len() {
+        let id = dir[i].inode_id
+        if disk_find_inode_idx(d, id) is .Some(idx) {
+            let inode = d.inodes[idx].clone()
+            let target_len = t.uint_span(inode.min_len, inode.max_len)
+            let out = Vec.with_capacity<u8>(target_len)
+            let nblocks = (target_len + 3) / 4
+            for b in 0..nblocks {
+                let blk: u32 = if b < inode.blocks.len() && inode.blocks[b].versions.len() > 0 {
+                    let vs = inode.blocks[b].versions.view_of()
+                    vs[t.pick(vs.len())]
+                } else {
+                    0
+                }
+                for j in 0..4 {
+                    if b * 4 + j < target_len {
+                        out.push(block_byte(blk, j))
+                    }
+                }
+            }
+            live_inodes.push(Inode {
+                id: inode.id,
+                synced_data: out.clone(),
+                cur_data: out.clone(),
+                min_len: target_len,
+                max_len: target_len,
+                blocks: blocks_from_data(out.view_of()),
+            })
+        }
+    }
+    Disk {
+        next_id: d.next_id,
+        inodes: live_inodes,
+        synced_dir: dir.clone(),
+        cur_dir: dir,
+        dir_ops: [],
+        bytes_written: d.bytes_written,
+    }
+}
+
+@derive(Eq, Hash)
+pub struct World {
+    pub machine: solution.Machine,
+    pub disk: Disk,
+    pub committed: Vec<solution.Entry>,
+    pub inflight: Option<Vec<solution.Entry>>,
+    pub stable_ref: Option<Vec<solution.Entry>>,
+    pub pending_out: str,
+    pub ops_used: u64,
+    pub reqs: u8,
+    pub crashes: u8,
+    pub bad_r1: bool,
+    pub bad_r2: bool,
+    pub bad_r3: bool,
+    pub bad_r4: bool,
+    pub bad_r5: bool,
+    pub bad_r7: bool,
+}
+
+@derive(Copy, Eq, Hash)
+pub enum Act {
+    Open,
+    PutA1,
+    PutA2,
+    DelA,
+    BatchAB,
+    GetA,
+    DiskStep,
+    Crash { dir_prefix: u8, mode: CrashMode },
+}
+
+@derive(Copy)
+pub struct Config {
+    pub max_reqs: u8,
+    pub max_crashes: u8,
+    pub wal_limit: u64,
+    pub bug: solution.Bug,
+}
+
+fn oracle_str_lt(a: str, b: str) -> bool {
+    let min_len = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0..min_len {
+        let ca = a.byte(i)
+        let cb = b.byte(i)
+        if ca < cb { return true }
+        if ca > cb { return false }
+    }
+    a.len() < b.len()
+}
+
+fn oracle_put(entries: [solution.Entry], key: str, val: str) -> Vec<solution.Entry> {
+    let out: Vec<solution.Entry> = []
+    let inserted = false
+    for i in 0..entries.len() {
+        if entries[i].key == key {
+            out.push(solution.Entry { key: key.clone(), val: val.clone() })
+            inserted = true
+        } else {
+            if !inserted && oracle_str_lt(key, entries[i].key) {
+                out.push(solution.Entry { key: key.clone(), val: val.clone() })
+                inserted = true
+            }
+            out.push(entries[i].clone())
+        }
+    }
+    if !inserted {
+        out.push(solution.Entry { key: key.clone(), val: val.clone() })
+    }
+    out
+}
+
+fn oracle_del(entries: [solution.Entry], key: str) -> Vec<solution.Entry> {
+    let out: Vec<solution.Entry> = []
+    for i in 0..entries.len() {
+        if entries[i].key != key {
+            out.push(entries[i].clone())
+        }
+    }
+    out
+}
+
+fn finish_reply(mut n: World, reply: str) {
+    if n.ops_used > 200 {
+        n.bad_r7 = true
+    }
+    if disk_total_bytes(n.disk) > 4096 {
+        n.bad_r5 = true
+    }
+    n.pending_out = ""
+    n.ops_used = 0
+    if reply == "reply ready" {
+        let got = n.machine.entries.clone()
+        if n.stable_ref is .Some(sref) {
+            if got != sref {
+                n.bad_r4 = true
+            }
+        } else {
+            match n.inflight {
+                .None => {
+                    if got != n.committed {
+                        n.bad_r1 = true
+                    }
+                },
+                .Some(inf) => {
+                    if got != n.committed && got != inf {
+                        n.bad_r2 = true
+                    }
+                },
+            }
+        }
+        n.committed = got.clone()
+        n.inflight = .None
+        n.stable_ref = .Some(got)
+    } else if reply == "reply ok" {
+        if n.inflight is .Some(inf) {
+            n.committed = inf.clone()
+        }
+        n.inflight = .None
+        n.stable_ref = .None
+    }
+}
+
+fn model_step(cfg: Config, w: World, act: Act) -> Option<World> {
+    match act {
+        .Open => {
+            if !(w.machine.phase is .BeforeOpen) { return .None }
+            let n = w.clone()
+            let out = solution.answer(mut n.machine, "open")
+            if out.starts_with("reply ") {
+                finish_reply(mut n, out)
+            } else {
+                n.pending_out = out
+            }
+            .Some(n)
+        },
+        .PutA1 => {
+            if !(w.machine.phase is .Idle) || w.reqs >= cfg.max_reqs { return .None }
+            let n = w.clone()
+            n.reqs += 1
+            n.inflight = .Some(oracle_put(n.committed.view_of(), "a", "1"))
+            n.stable_ref = .None
+            let out = solution.answer(mut n.machine, "put a 1")
+            if out.starts_with("reply ") {
+                finish_reply(mut n, out)
+            } else {
+                n.pending_out = out
+            }
+            .Some(n)
+        },
+        .PutA2 => {
+            if !(w.machine.phase is .Idle) || w.reqs >= cfg.max_reqs { return .None }
+            let n = w.clone()
+            n.reqs += 1
+            n.inflight = .Some(oracle_put(n.committed.view_of(), "a", "2"))
+            n.stable_ref = .None
+            let out = solution.answer(mut n.machine, "put a 2")
+            if out.starts_with("reply ") {
+                finish_reply(mut n, out)
+            } else {
+                n.pending_out = out
+            }
+            .Some(n)
+        },
+        .DelA => {
+            if !(w.machine.phase is .Idle) || w.reqs >= cfg.max_reqs { return .None }
+            let n = w.clone()
+            n.reqs += 1
+            n.inflight = .Some(oracle_del(n.committed.view_of(), "a"))
+            n.stable_ref = .None
+            let out = solution.answer(mut n.machine, "del a")
+            if out.starts_with("reply ") {
+                finish_reply(mut n, out)
+            } else {
+                n.pending_out = out
+            }
+            .Some(n)
+        },
+        .BatchAB => {
+            if !(w.machine.phase is .Idle) || w.reqs >= cfg.max_reqs { return .None }
+            let n = w.clone()
+            n.reqs += 1
+            let next1 = oracle_put(n.committed.view_of(), "a", "3")
+            let next2 = oracle_put(next1.view_of(), "b", "4")
+            n.inflight = .Some(next2)
+            n.stable_ref = .None
+            let out = solution.answer(mut n.machine, "batch 2 a 3 b 4")
+            if out.starts_with("reply ") {
+                finish_reply(mut n, out)
+            } else {
+                n.pending_out = out
+            }
+            .Some(n)
+        },
+        .GetA => {
+            if !(w.machine.phase is .Idle) || w.reqs >= cfg.max_reqs { return .None }
+            let n = w.clone()
+            n.reqs += 1
+            let out = solution.answer(mut n.machine, "get a")
+            let expected = match solution.entries_get(n.committed.view_of(), "a") {
+                .Some(v) => "reply val $v",
+                .None => "reply none",
+            }
+            if out != expected {
+                n.bad_r3 = true
+            }
+            .Some(n)
+        },
+        .DiskStep => {
+            if w.pending_out.is_empty() { return .None }
+            let n = w.clone()
+            n.ops_used += 1
+            if n.ops_used > 200 {
+                n.bad_r7 = true
+                n.pending_out = ""
+                return .Some(n)
+            }
+            let resp = disk_exec(mut n.disk, n.pending_out)
+            let out = solution.answer(mut n.machine, resp)
+            if out.starts_with("reply ") {
+                finish_reply(mut n, out)
+            } else {
+                n.pending_out = out
+            }
+            .Some(n)
+        },
+        .Crash { dir_prefix, mode } => {
+            if w.crashes >= cfg.max_crashes { return .None }
+            if w.machine.phase is .BeforeOpen { return .None }
+            if dir_prefix.to_u64() > w.disk.dir_ops.len() { return .None }
+            let n = w.clone()
+            n.disk = disk_crash_deterministic(n.disk, dir_prefix.to_u64(), mode)
+            n.machine = solution.new_with_config(cfg.wal_limit, cfg.bug)
+            n.pending_out = ""
+            n.ops_used = 0
+            n.crashes += 1
+            .Some(n)
+        },
+    }
+}
+
+impl verify.Named<Act> for Config {
+    fn action_name(_m: Self, act: Act) -> str {
+        match act {
+            .Open => "open",
+            .PutA1 => "put a 1",
+            .PutA2 => "put a 2",
+            .DelA => "del a",
+            .BatchAB => "batch 2 a 3 b 4",
+            .GetA => "get a",
+            .DiskStep => "disk_step",
+            .Crash { dir_prefix, .. } => "crash($dir_prefix)",
+        }
+    }
+}
+
+impl verify.Model<World, Act> for Config {
+    fn init(cfg: Self, mut out: Vec<World>) {
+        out.push(World {
+            machine: solution.new_with_config(cfg.wal_limit, cfg.bug),
+            disk: disk_new(),
+            committed: [],
+            inflight: .None,
+            stable_ref: .None,
+            pending_out: "",
+            ops_used: 0,
+            reqs: 0,
+            crashes: 0,
+            bad_r1: false,
+            bad_r2: false,
+            bad_r3: false,
+            bad_r4: false,
+            bad_r5: false,
+            bad_r7: false,
+        })
+    }
+
+    fn actions(cfg: Self, w: World, mut out: Vec<Act>) {
+        if w.machine.phase is .BeforeOpen {
+            out.push(.Open)
+            return
+        }
+        if !w.pending_out.is_empty() {
+            out.push(.DiskStep)
+        } else if w.reqs < cfg.max_reqs {
+            out.push(.PutA1)
+            out.push(.PutA2)
+            out.push(.DelA)
+            out.push(.BatchAB)
+            out.push(.GetA)
+        }
+        if w.crashes < cfg.max_crashes {
+            let modes: [CrashMode; 5] = [.AllOld, .AllNew, .MidLen, .TornEven, .TornOdd]
+            for dp in 0..=w.disk.dir_ops.len() {
+                for m in 0..5 {
+                    out.push(.Crash { dir_prefix: dp.to_u8(), mode: modes[m] })
+                }
+            }
+        }
+    }
+
+    fn step(cfg: Self, w: World, act: Act) -> Option<World> {
+        model_step(cfg, w, act)
+    }
+
+    fn check(_cfg: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        if w.bad_r1 {
+            broken.push(verify.FailureId.invariant("R1", verify.FailureKind.Custom("committed change lost")))
+        }
+        if w.bad_r2 {
+            broken.push(verify.FailureId.invariant("R2", verify.FailureKind.Custom("partial or corrupt change")))
+        }
+        if w.bad_r3 {
+            broken.push(verify.FailureId.invariant("R3", verify.FailureKind.Custom("wrong get answer")))
+        }
+        if w.bad_r4 {
+            broken.push(verify.FailureId.invariant("R4", verify.FailureKind.Custom("unstable after open")))
+        }
+        if w.bad_r5 {
+            broken.push(verify.FailureId.invariant("R5", verify.FailureKind.Custom("space exceeded 4096")))
+        }
+        if w.bad_r7 {
+            broken.push(verify.FailureId.invariant("R7", verify.FailureKind.Custom("disk ops exceeded 200")))
+        }
+    }
+}
+
+fn explore(cfg: Config) -> verify.Proof<Act> {
+    verify.spec<Config, World, Act>(cfg)
+        .try_explore(.{ name: "wal", deadlock: false })
+        .verdict
+}
+
+test "model: exhaustive crash safety R1 R2 R3 R4 R5 R7" {
+    let cfg = Config { max_reqs: 2, max_crashes: 2, wal_limit: 20, bug: .None }
+    let proof = explore(cfg)
+    proof.assert_proved()
+}
+
+test "model: planted bugs caught for R1 R2 R3 R4 R7" {
+    let p_r1 = explore(Config { max_reqs: 1, max_crashes: 1, wal_limit: 100, bug: .SkipWalSync })
+    let p_r2 = explore(Config { max_reqs: 1, max_crashes: 1, wal_limit: 100, bug: .PartialBatch })
+    let p_r3 = explore(Config { max_reqs: 2, max_crashes: 0, wal_limit: 100, bug: .WrongGet })
+    let p_r4 = explore(Config { max_reqs: 1, max_crashes: 2, wal_limit: 100, bug: .OpenUnsyncedWrite })
+    let p_r7 = explore(Config { max_reqs: 1, max_crashes: 0, wal_limit: 100, bug: .ExtraDiskOps })
+    verify.assert_all_break([
+        verify.breaks("skip_wal_sync", p_r1, op: .Some("R1")),
+        verify.breaks("partial_batch", p_r2, op: .Some("R2")),
+        verify.breaks("wrong_get", p_r3, op: .Some("R3")),
+        verify.breaks("open_unsynced_write", p_r4, op: .Some("R4")),
+        verify.breaks("extra_disk_ops", p_r7, op: .Some("R7")),
+    ])
+}
+
+fn run_request(mut m: solution.Machine, mut d: Disk, req: str) -> (str, u64) {
+    let out = solution.answer(mut m, req)
+    let ops: u64 = 0
+    while !out.starts_with("reply ") {
+        ops += 1
+        if ops > 205 { return (out, ops) }
+        let resp = disk_exec(mut d, out)
+        out = solution.answer(mut m, resp)
+    }
+    (out, ops)
+}
+
+fn rand_key(mut t: std.Tape) -> str {
+    let keys: [str; 20] = [
+        "k0", "k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8", "k9",
+        "key10abc", "key11abc", "key12abc", "key13abc", "key14abc",
+        "key15abc", "key16abc", "key17abc", "key18abc", "key19abc",
+    ]
+    keys[t.pick(20)].clone()
+}
+
+fn rand_val(mut t: std.Tape) -> str {
+    let vals: [str; 8] = ["v", "v1", "val123", "abcdefgh", "01234567", "z9", "hello", "world99"]
+    vals[t.pick(8)].clone()
+}
+
+fn check_r5_r6_run(wal_limit: u64, mut t: std.Tape) -> (bool, bool) {
+    let m = solution.new_with_config(wal_limit, .None)
+    let d = disk_new()
+    let _ = run_request(mut m, mut d, "open")
+    let r5_ok = true
+    let start_written = d.bytes_written
+    for _ in 0..500 {
+        let kind = t.pick(4)
+        let req = if kind == 0 {
+            let k = rand_key(mut t)
+            let v = rand_val(mut t)
+            "put $k $v"
+        } else if kind == 1 {
+            let k = rand_key(mut t)
+            "del $k"
+        } else if kind == 2 {
+            let v1 = rand_val(mut t)
+            let v2 = rand_val(mut t)
+            let v3 = rand_val(mut t)
+            let v4 = rand_val(mut t)
+            let v5 = rand_val(mut t)
+            let v6 = rand_val(mut t)
+            "batch 6 key10abc $v1 key11abc $v2 key12abc $v3 key13abc $v4 key14abc $v5 key15abc $v6"
+        } else {
+            let k1 = rand_key(mut t)
+            let v1 = rand_val(mut t)
+            "put $k1 $v1"
+        }
+        let (_, ops) = run_request(mut m, mut d, req)
+        if ops > 200 { r5_ok = false }
+        if disk_total_bytes(d) > 4096 { r5_ok = false }
+    }
+    let written = d.bytes_written - start_written
+    let r6_ok = written <= 500 * 128
+    (r5_ok, r6_ok)
+}
+
+test "random: crash recovery with arbitrary 4-byte block tearing" {
+    verify.property(seed: 42, trials: 1000) { mut t =>
+        let m = solution.new()
+        let d = disk_new()
+        let committed: Vec<solution.Entry> = []
+        let (rep0, ops0) = run_request(mut m, mut d, "open")
+        if rep0 != "reply ready" || ops0 > 200 { return false }
+        let steps = 5 + t.pick(20)
+        for _ in 0..steps {
+            let do_crash = t.pick(4) == 0
+            let k = rand_key(mut t)
+            let v = rand_val(mut t)
+            let req_kind = t.pick(3)
+            let (req, next_oracle) = if req_kind == 0 {
+                ("put $k $v", oracle_put(committed.view_of(), k, v))
+            } else if req_kind == 1 {
+                ("del $k", oracle_del(committed.view_of(), k))
+            } else {
+                let k2 = if k == "k0" { "k1" } else { "k0" }
+                let n1 = oracle_put(committed.view_of(), k, v)
+                let n2 = oracle_del(n1.view_of(), k2)
+                ("batch 2 $k $v $k2 -", n2)
+            }
+            if do_crash {
+                let out = solution.answer(mut m, req)
+                let crash_after = t.pick(5)
+                let i: u64 = 0
+                while !out.starts_with("reply ") && i < crash_after {
+                    let resp = disk_exec(mut d, out)
+                    out = solution.answer(mut m, resp)
+                    i += 1
+                }
+                let replied = out.starts_with("reply ")
+                d = disk_crash_random(d, mut t)
+                m = solution.new()
+                let (rep, ops) = run_request(mut m, mut d, "open")
+                if rep != "reply ready" || ops > 200 { return false }
+                if disk_total_bytes(d) > 4096 { return false }
+                if replied {
+                    if m.entries != next_oracle { return false }
+                } else {
+                    if m.entries != committed && m.entries != next_oracle { return false }
+                }
+                committed = m.entries.clone()
+                if t.bool() {
+                    d = disk_crash_random(d, mut t)
+                    m = solution.new()
+                    let (rep2, ops2) = run_request(mut m, mut d, "open")
+                    if rep2 != "reply ready" || ops2 > 200 { return false }
+                    if m.entries != committed { return false }
+                }
+            } else {
+                let (rep, ops) = run_request(mut m, mut d, req)
+                if rep != "reply ok" || ops > 200 { return false }
+                if disk_total_bytes(d) > 4096 { return false }
+                committed = next_oracle
+                let (grep, gops) = run_request(mut m, mut d, "get $k")
+                if gops > 200 { return false }
+                let expected = match solution.entries_get(committed.view_of(), k) {
+                    .Some(ev) => "reply val $ev",
+                    .None => "reply none",
+                }
+                if grep != expected { return false }
+            }
+        }
+        true
+    }
+}
+
+test "random: R5 space and R6 write amplification over 500 changes" {
+    verify.property(seed: 100, trials: 1000) { mut t =>
+        let (r5_ok, r6_ok) = check_r5_r6_run(3600, mut t)
+        r5_ok && r6_ok
+    }
+}
+
+test "random: planted bugs caught for R5 and R6" {
+    let p_r5 = verify.check(.{ name: "r5_bug", seed: 1, trials: 20 }) { mut t =>
+        let (r5_ok, _) = check_r5_r6_run(100000, mut t)
+        r5_ok
+    }
+    let p_r6 = verify.check(.{ name: "r6_bug", seed: 1, trials: 20 }) { mut t =>
+        let (_, r6_ok) = check_r5_r6_run(0, mut t)
+        r6_ok
+    }
+    verify.assert_all_break([
+        verify.breaks("no_checkpoint_r5", p_r5, op: .None),
+        verify.breaks("always_checkpoint_r6", p_r6, op: .None),
+    ])
+}

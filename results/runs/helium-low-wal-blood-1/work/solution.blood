@@ -1,0 +1,526 @@
+namespace solution
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Phase {
+    Idle,
+    OpenReadDb,
+    OpenReadWal,
+    OpenSyncWal,
+    OpenReplyReady,
+    WalWrite,
+    WalSync,
+    WalSyncDir,
+    CkptTruncTmp,
+    CkptSyncTmp,
+    CkptRename,
+    CkptSyncDir,
+    CkptTruncWal,
+    CkptSyncWal,
+}
+
+@derive(Eq, Hash)
+pub struct Entry {
+    pub key: Vec<u8>,
+    pub val: Vec<u8>,
+}
+
+pub struct Op {
+    pub key: Vec<u8>,
+    pub val: Option<Vec<u8>>,
+}
+
+pub struct Machine {
+    pub phase: Phase,
+    pub entries: Vec<Entry>,
+    pub base_seq: u64,
+    pub cur_seq: u64,
+    pub wal_len: u64,
+    pub wal_exists: bool,
+    pub wal_dir_synced: bool,
+    pub pending_ops: Vec<Op>,
+    pub pending_wal_len: u64,
+    pub pending_needs_syncdir: bool,
+    pub pending_ckpt_len: u64,
+    pub pending_ckpt_seq: u64,
+    pub pending_wal_had_records: bool,
+    pub open_good_wal_len: u64,
+}
+
+pub fn new() -> Machine {
+    Machine {
+        phase: .Idle,
+        entries: [],
+        base_seq: 0,
+        cur_seq: 0,
+        wal_len: 0,
+        wal_exists: false,
+        wal_dir_synced: false,
+        pending_ops: [],
+        pending_wal_len: 0,
+        pending_needs_syncdir: false,
+        pending_ckpt_len: 0,
+        pending_ckpt_seq: 0,
+        pending_wal_had_records: false,
+        open_good_wal_len: 0,
+    }
+}
+
+fn hex_digit(b: u8) -> u8 {
+    if b < 10 { 48 + b } else { 97 + (b - 10) }
+}
+
+fn from_hex_digit(c: u8) -> Option<u8> {
+    if c >= 48 && c <= 57 {
+        .Some(c - 48)
+    } else if c >= 97 && c <= 102 {
+        .Some(c - 97 + 10)
+    } else if c >= 65 && c <= 70 {
+        .Some(c - 65 + 10)
+    } else {
+        .None
+    }
+}
+
+pub fn encode_hex(data: [u8]) -> str {
+    if data.len() == 0 { return "-" }
+    let out = std.bytes.Bytes.with_capacity(data.len() * 2)
+    for i in 0..data.len() {
+        let b = data[i]
+        out.push_byte(hex_digit(b / 16))
+        out.push_byte(hex_digit(b % 16))
+    }
+    out.to_str() ?? "-"
+}
+
+pub fn decode_hex(s: str) -> Option<Vec<u8>> {
+    if s == "-" { return .Some([]) }
+    let n = s.len()
+    if n % 2 != 0 { return .None }
+    let out: Vec<u8> = Vec.with_capacity(n / 2)
+    let i: u64 = 0
+    while i < n {
+        let .Some(hi) = from_hex_digit(s.byte(i)) else { return .None }
+        let .Some(lo) = from_hex_digit(s.byte(i + 1)) else { return .None }
+        out.push(hi * 16 + lo)
+        i += 2
+    }
+    .Some(out)
+}
+
+pub fn crc32(data: [u8], start: u64, end: u64) -> u64 {
+    let crc: u64 = 0xFFFFFFFF
+    for i in start..end {
+        crc = crc ^ data[i].to_u64()
+        for _ in 0..8 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ 0xEDB88320
+            } else {
+                crc = crc >> 1
+            }
+        }
+    }
+    crc ^ 0xFFFFFFFF
+}
+
+fn push_u32(mut b: std.bytes.Bytes, v: u64) {
+    b.push_byte(((v >> 24) & 0xFF).to_u8())
+    b.push_byte(((v >> 16) & 0xFF).to_u8())
+    b.push_byte(((v >> 8) & 0xFF).to_u8())
+    b.push_byte((v & 0xFF).to_u8())
+}
+
+fn read_u32(data: [u8], off: u64) -> u64 {
+    (data[off].to_u64() << 24)
+        | (data[off + 1].to_u64() << 16)
+        | (data[off + 2].to_u64() << 8)
+        | data[off + 3].to_u64()
+}
+
+fn bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+fn clone_bytes(a: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(a.len())
+    for i in 0..a.len() { out.push(a[i]) }
+    out
+}
+
+fn find_key(entries: [Entry], key: [u8]) -> Option<u64> {
+    for i in 0..entries.len() {
+        if bytes_eq(entries[i].key.view_of(), key) { return .Some(i) }
+    }
+    .None
+}
+
+fn apply_op(mut entries: Vec<Entry>, key: [u8], val: Option<[u8]>) {
+    match val {
+        .Some(v) => {
+            match find_key(entries.view_of(), key) {
+                .Some(i) => { entries[i].val = clone_bytes(v) },
+                .None => { entries.push(Entry { key: clone_bytes(key), val: clone_bytes(v) }) },
+            }
+        },
+        .None => {
+            match find_key(entries.view_of(), key) {
+                .Some(i) => {
+                    let last = entries.len() - 1
+                    if i != last {
+                        entries[i].key = clone_bytes(entries[last].key.view_of())
+                        entries[i].val = clone_bytes(entries[last].val.view_of())
+                    }
+                    let _ = try { let _ = entries.pop()?; true } catch { std.NotFound { .. } => false }
+                },
+                .None => {},
+            }
+        },
+    }
+}
+
+fn apply_pending(mut m: Machine) {
+    for i in 0..m.pending_ops.len() {
+        let op = m.pending_ops.get_view(i)
+        if op is .Some(o) {
+            match o.val {
+                .Some(ref_v) => apply_op(mut m.entries, o.key.view_of(), .Some(ref_v.view_of())),
+                .None => apply_op(mut m.entries, o.key.view_of(), .None),
+            }
+        }
+    }
+    m.pending_ops.clear()
+}
+
+fn build_snapshot(entries: [Entry], seq: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(0x53)
+    b.push_byte(0x4E)
+    b.push_byte(0x41)
+    b.push_byte(entries.len().to_u8())
+    push_u32(mut b, seq)
+    for i in 0..entries.len() {
+        let k = entries[i].key.view_of()
+        let v = entries[i].val.view_of()
+        b.push_byte(k.len().to_u8())
+        b.push_bytes(k)
+        b.push_byte(v.len().to_u8())
+        b.push_bytes(v)
+    }
+    let c = crc32(b.view_of(), 0, b.len())
+    push_u32(mut b, c)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+fn parse_snapshot(data: [u8]) -> Option<(u64, Vec<Entry>)> {
+    if data.len() < 12 { return .None }
+    if data[0] != 0x53 || data[1] != 0x4E || data[2] != 0x41 { return .None }
+    let count = data[3].to_u64()
+    if count > 20 { return .None }
+    let seq = read_u32(data, 4)
+    let off: u64 = 8
+    let entries: Vec<Entry> = []
+    for _ in 0..count {
+        if off >= data.len() { return .None }
+        let klen = data[off].to_u64()
+        off += 1
+        if klen < 1 || klen > 8 || off + klen >= data.len() { return .None }
+        let key: Vec<u8> = Vec.with_capacity(klen)
+        for j in 0..klen { key.push(data[off + j]) }
+        off += klen
+        let vlen = data[off].to_u64()
+        off += 1
+        if vlen < 1 || vlen > 8 || off + vlen > data.len() { return .None }
+        let val: Vec<u8> = Vec.with_capacity(vlen)
+        for j in 0..vlen { val.push(data[off + j]) }
+        off += vlen
+        entries.push(Entry { key: move key, val: move val })
+    }
+    if off + 4 != data.len() { return .None }
+    let want = read_u32(data, off)
+    let got = crc32(data, 0, off)
+    if want != got { return .None }
+    .Some((seq, move entries))
+}
+
+fn build_wal_record(ops: [Op], seq: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(0xA5)
+    b.push_byte(ops.len().to_u8())
+    push_u32(mut b, seq)
+    for i in 0..ops.len() {
+        let k = ops[i].key.view_of()
+        b.push_byte(k.len().to_u8())
+        b.push_bytes(k)
+        match ops[i].val {
+            .Some(v) => {
+                b.push_byte(v.len().to_u8())
+                b.push_bytes(v.view_of())
+            },
+            .None => {
+                b.push_byte(0)
+            },
+        }
+    }
+    let c = crc32(b.view_of(), 0, b.len())
+    push_u32(mut b, c)
+    while b.len() % 4 != 0 {
+        b.push_byte(0)
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+fn parse_wal(data: [u8], base_seq: u64, mut entries: Vec<Entry>) -> (u64, u64, bool) {
+    let off: u64 = 0
+    let max_seq = base_seq
+    let had_any = false
+    while off + 10 <= data.len() {
+        if data[off] != 0xA5 { break }
+        let n_ops = data[off + 1].to_u64()
+        if n_ops < 1 || n_ops > 6 { break }
+        let seq = read_u32(data, off + 2)
+        let p = off + 6
+        let ok = true
+        let ops: Vec<Op> = []
+        for _ in 0..n_ops {
+            if p >= data.len() { ok = false; break }
+            let klen = data[p].to_u64()
+            p += 1
+            if klen < 1 || klen > 8 || p + klen >= data.len() { ok = false; break }
+            let key: Vec<u8> = Vec.with_capacity(klen)
+            for j in 0..klen { key.push(data[p + j]) }
+            p += klen
+            let vlen = data[p].to_u64()
+            p += 1
+            if vlen > 8 || p + vlen > data.len() { ok = false; break }
+            let val: Option<Vec<u8>> = if vlen == 0 {
+                .None
+            } else {
+                let v: Vec<u8> = Vec.with_capacity(vlen)
+                for j in 0..vlen { v.push(data[p + j]) }
+                p += vlen
+                .Some(move v)
+            }
+            ops.push(Op { key: move key, val: move val })
+        }
+        if !ok || p + 4 > data.len() { break }
+        let want = read_u32(data, p)
+        let got = crc32(data, off, p)
+        if want != got { break }
+        let end = p + 4
+        while end % 4 != 0 {
+            end += 1
+        }
+        if end > data.len() { break }
+        if seq > base_seq {
+            for i in 0..ops.len() {
+                let op = ops.get_view(i)
+                if op is .Some(o) {
+                    match o.val {
+                        .Some(ref_v) => apply_op(mut entries, o.key.view_of(), .Some(ref_v.view_of())),
+                        .None => apply_op(mut entries, o.key.view_of(), .None),
+                    }
+                }
+            }
+            if seq > max_seq { max_seq = seq }
+            had_any = true
+        }
+        off = end
+    }
+    (off, max_seq, had_any)
+}
+
+fn start_checkpoint(mut m: Machine) -> str {
+    let snap = build_snapshot(m.entries.view_of(), m.cur_seq)
+    m.pending_ckpt_len = snap.len()
+    m.pending_ckpt_seq = m.cur_seq
+    m.phase = .CkptTruncTmp
+    let hex = encode_hex(snap.view_of())
+    "write tmp 0 $hex"
+}
+
+fn start_wal_commit(mut m: Machine) -> str {
+    let next_seq = m.cur_seq + 1
+    let rec = build_wal_record(m.pending_ops.view_of(), next_seq)
+    let off = m.wal_len
+    m.pending_wal_len = off + rec.len()
+    m.pending_needs_syncdir = !m.wal_dir_synced
+    m.cur_seq = next_seq
+    m.phase = .WalWrite
+    let hex = encode_hex(rec.view_of())
+    "write wal $off $hex"
+}
+
+fn handle_request(mut m: Machine, line: str) -> str {
+    let parts = line.split(" ")
+    if parts.len() == 0 { return "reply ok" }
+    let cmd = parts[0]
+    if cmd == "open" {
+        m.entries.clear()
+        m.base_seq = 0
+        m.cur_seq = 0
+        m.wal_len = 0
+        m.wal_exists = false
+        m.wal_dir_synced = false
+        m.phase = .OpenReadDb
+        return "read db"
+    }
+    if cmd == "get" {
+        if parts.len() < 2 { return "reply none" }
+        let k = std.bytes.of_str(parts[1])
+        match find_key(m.entries.view_of(), k.view_of()) {
+            .Some(i) => {
+                let s = std.text.from_utf8_slice(m.entries[i].val.view_of()) ?? ""
+                return "reply val $s"
+            },
+            .None => return "reply none",
+        }
+    }
+    if cmd == "put" {
+        m.pending_ops.clear()
+        let k = std.bytes.of_str(parts[1])
+        let v = std.bytes.of_str(parts[2])
+        m.pending_ops.push(Op { key: move k, val: .Some(move v) })
+        return start_wal_commit(mut m)
+    }
+    if cmd == "del" {
+        m.pending_ops.clear()
+        let k = std.bytes.of_str(parts[1])
+        m.pending_ops.push(Op { key: move k, val: .None })
+        return start_wal_commit(mut m)
+    }
+    if cmd == "batch" {
+        m.pending_ops.clear()
+        let n = std.num.parse_u64(parts[1]) ?? 0
+        for i in 0..n {
+            let k = std.bytes.of_str(parts[2 + i * 2])
+            let vs = parts[3 + i * 2]
+            if vs == "-" {
+                m.pending_ops.push(Op { key: move k, val: .None })
+            } else {
+                let v = std.bytes.of_str(vs)
+                m.pending_ops.push(Op { key: move k, val: .Some(move v) })
+            }
+        }
+        return start_wal_commit(mut m)
+    }
+    "reply ok"
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    match m.phase {
+        .Idle => handle_request(mut m, line),
+        .OpenReadDb => {
+            if line.starts_with("data ") {
+                let hex = line[5..line.len()]
+                if decode_hex(hex) is .Some(bytes) {
+                    if parse_snapshot(bytes.view_of()) is .Some((seq, ents)) {
+                        m.base_seq = seq
+                        m.cur_seq = seq
+                        m.entries = move ents
+                    }
+                }
+            }
+            m.phase = .OpenReadWal
+            "read wal"
+        },
+        .OpenReadWal => {
+            if line == "none" {
+                m.wal_exists = false
+                m.wal_dir_synced = false
+                m.wal_len = 0
+                m.phase = .Idle
+                return "reply ready"
+            }
+            m.wal_exists = true
+            m.wal_dir_synced = true
+            let raw_len: u64 = 0
+            if line.starts_with("data ") {
+                let hex = line[5..line.len()]
+                if decode_hex(hex) is .Some(bytes) {
+                    raw_len = bytes.len()
+                    let (good_len, max_seq, had_any) = parse_wal(bytes.view_of(), m.base_seq, mut m.entries)
+                    m.open_good_wal_len = good_len
+                    m.cur_seq = max_seq
+                    m.pending_wal_had_records = had_any
+                }
+            }
+            m.wal_len = m.open_good_wal_len
+            if m.open_good_wal_len < raw_len {
+                m.phase = .OpenSyncWal
+                let g = m.open_good_wal_len
+                return "trunc wal $g"
+            }
+            if m.pending_wal_had_records {
+                m.phase = .OpenReplyReady
+                return "sync wal"
+            }
+            m.phase = .Idle
+            "reply ready"
+        },
+        .OpenSyncWal => {
+            m.phase = .OpenReplyReady
+            "sync wal"
+        },
+        .OpenReplyReady => {
+            m.phase = .Idle
+            "reply ready"
+        },
+        .WalWrite => {
+            m.phase = .WalSync
+            "sync wal"
+        },
+        .WalSync => {
+            m.wal_len = m.pending_wal_len
+            m.wal_exists = true
+            if m.pending_needs_syncdir {
+                m.phase = .WalSyncDir
+                return "syncdir"
+            }
+            apply_pending(mut m)
+            if m.wal_len >= 2560 {
+                return start_checkpoint(mut m)
+            }
+            m.phase = .Idle
+            "reply ok"
+        },
+        .WalSyncDir => {
+            m.wal_dir_synced = true
+            apply_pending(mut m)
+            if m.wal_len >= 2560 {
+                return start_checkpoint(mut m)
+            }
+            m.phase = .Idle
+            "reply ok"
+        },
+        .CkptTruncTmp => {
+            m.phase = .CkptSyncTmp
+            let n = m.pending_ckpt_len
+            "trunc tmp $n"
+        },
+        .CkptSyncTmp => {
+            m.phase = .CkptRename
+            "sync tmp"
+        },
+        .CkptRename => {
+            m.phase = .CkptSyncDir
+            "rename tmp db"
+        },
+        .CkptSyncDir => {
+            m.base_seq = m.pending_ckpt_seq
+            m.phase = .CkptTruncWal
+            "syncdir"
+        },
+        .CkptTruncWal => {
+            m.phase = .CkptSyncWal
+            "trunc wal 0"
+        },
+        .CkptSyncWal => {
+            m.wal_len = 0
+            m.phase = .Idle
+            "reply ok"
+        },
+    }
+}

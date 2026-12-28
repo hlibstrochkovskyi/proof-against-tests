@@ -1,0 +1,29 @@
+{
+ "agent": {
+  "cost": null,
+  "ended": "success",
+  "tokens": {
+   "cached": 1153810,
+   "input": 1197785,
+   "output": 10403
+  },
+  "turns": 34,
+  "words": "Implemented the concurrent garbage collector in `solution.blood`, with verification tests, design notes, and `CLAIM.json`.\n\n`./check.sh` passed. All five planted bugs were detected, all four bounded model-checking scenarios were proved, and 1,000 randomized workloads passed.\n\nThe proofs cover the bounds documented in `CLAIM.json`. The hidden judge was not available."
+ },
+ "arm": "blood",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "ok: check\nsolution.blood:32:1: advice lint[large_copy_struct] (solution.Machine): `@derive(Copy)` struct `solution.Machine` is 88 bytes (limit 64 bytes) | fix: remove `Copy` from `@derive(...)` so values move instead of copying implicitly (parameters borrow by default), or allow `large_copy_struct` in blood-lint.json\nsolution_tests.blood:4:1: advice lint[large_copy_struct] (solution_tests.Actor): `@derive(Copy)` struct `solution_tests.Actor` is 184 bytes (limit 64 bytes) | fix: remove `Copy` from `@derive(...)` so values move instead of copying implicitly (parameters borrow by default), or allow `large_copy_struct` in blood-lint.json\nsolution_tests.blood:15:1: advice lint[large_copy_struct] (solution_tests.World): `@derive(Copy)` struct `solution_tests.World` is 1128 bytes (limit 64 bytes) | fix: remove `Copy` from `@derive(...)` so values move instead of copying implicitly (parameters borrow by default), or allow `large_copy_struct` in blood-lint.json\nsolution_tests.blood:224:1: advice lint[bool_param_flag] (solution_tests.proof): public function `solution_tests.proof` takes 3 `bool` parameters (bare `fn` without `priv` is public API); multiple boolean flags are easy to transpose at call sites | fix: mark a same-namespace internal helper `priv fn`, or group the flags into a named struct or an enum that makes invalid combinations unrepresentable\nok listed=0 picked=3 executed=3 passed=3 failed=0 skipped=0 refused=0\nok: built app.main -> ./solution.bin\ncheck: everything passed\n"
+ },
+ "effort": "low",
+ "exit": 0,
+ "full_name": "gpt-6.3-astra",
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "astra",
+ "rep": 1,
+ "seconds": 347,
+ "task": "collector",
+ "timed_out": false
+}

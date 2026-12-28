@@ -1,0 +1,190 @@
+namespace solution
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Slot { pub obj: u64, pub field: u64 }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Request { App(u64), Collector(u64,u64), Read(Slot), Write(Slot,u64), New, Drop(u64), Rest, Collect }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Word { Busy(u64), Roots(u64), Allocated(u64), Log(u64) }
+
+pub fn index(w: Word) -> u64 {
+    match w {
+        .Busy(i) => i,
+        .Roots(i) => 8+i,
+        .Allocated(o) => 16+o,
+        .Log(o) => 40+o,
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Op { Done, Value(u64), Load(u64), Store(u64,u64), Claim(u64), Get(Slot), Put(Slot,u64), Take, Free(u64), Pause }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Phase {
+    Idle, Finish, Begin(Option<Slot>), Taken, Register(u64), Acquired, Published(u64), Logged(u64), Return(u64),
+    Candidates(u64), Clear(u64), Roots(u64), Trace(Slot), Fence(u64), Yield(u64), Poll(u64),
+    Logs(u64), Sweep(u64), Release(u64)
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Machine {
+    pub phase: Phase = .Idle
+    id: u64 = 0
+    apps: u64 = 0
+    size: u64 = 0
+    roots: u64 = 0
+    candidates: u64 = 0
+    marked: u64 = 0
+    scanned: u64 = 0
+}
+
+pub fn new() -> Machine { Machine {} }
+
+pub fn bit(o: u64) -> u64 {
+    if o == 0 { return 0 }
+    let one: u64 = 1
+    one << (o - 1)
+}
+
+fn issue(mut m: Machine, phase: Phase, op: Op) -> Op {
+    m.phase = phase
+    op
+}
+
+pub fn start(mut m: Machine, r: Request) -> Op {
+    match r {
+        .App(i) => { m.id = i; .Done },
+        .Collector(a,n) => { m.apps = a; m.size = n; .Done },
+        .Read(s) => issue(mut m,.Begin(.Some(s)),.Store(index(.Busy(m.id)),1)),
+        .New => issue(mut m,.Begin(.None),.Store(index(.Busy(m.id)),1)),
+        .Drop(o) => {
+            if (m.roots & bit(o)) != 0 { m.roots -= bit(o) }
+            issue(mut m,.Finish,.Store(index(.Roots(m.id)),m.roots))
+        },
+        .Write(s,v) => issue(mut m,.Finish,.Put(s,v)),
+        .Rest => .Done,
+        .Collect => {
+            m.candidates = 0
+            m.marked = 1
+            m.scanned = 0
+            issue(mut m,.Candidates(2),.Load(index(.Allocated(2))))
+        },
+    }
+}
+
+fn trace(mut m: Machine) -> Op {
+    for o in 1..=m.size {
+        if (m.marked & bit(o)) != 0 && (m.scanned & bit(o)) == 0 {
+            m.scanned |= bit(o)
+            let s = Slot { obj: o, field: 0 }
+            return issue(mut m,.Trace(s),.Get(s))
+        }
+    }
+    issue(mut m,.Fence(0),.Claim(index(.Busy(0))))
+}
+
+fn sweep(mut m: Machine, first: u64) -> Op {
+    for o in first..=m.size {
+        if (m.candidates & bit(o)) != 0 && (m.marked & bit(o)) == 0 {
+            return issue(mut m,.Sweep(o),.Store(index(.Allocated(o)),0))
+        }
+    }
+    issue(mut m,.Idle,.Done)
+}
+
+fn publish(mut m: Machine, o: u64) -> Op {
+    m.roots |= bit(o)
+    issue(mut m,.Published(o),.Store(index(.Roots(m.id)),m.roots))
+}
+
+pub fn resume(mut m: Machine, v: u64) -> Op {
+    match m.phase {
+        .Idle | .Finish => issue(mut m,.Idle,.Done),
+        .Begin(.Some(s)) => issue(mut m,.Acquired,.Get(s)),
+        .Begin(.None) => issue(mut m,.Taken,.Take),
+        .Taken => issue(mut m,.Register(v),.Store(index(.Allocated(v)),1)),
+        .Register(o) => publish(mut m,o),
+        .Acquired => publish(mut m,v),
+        .Published(o) => issue(mut m,.Logged(o),.Store(index(.Log(o)),1)),
+        .Logged(o) => issue(mut m,.Return(o),.Store(index(.Busy(m.id)),0)),
+        .Return(o) => issue(mut m,.Idle,.Value(o)),
+        .Candidates(o) => {
+            if v == 1 { m.candidates |= bit(o) }
+            if o < m.size { return issue(mut m,.Candidates(o+1),.Load(index(.Allocated(o+1)))) }
+            issue(mut m,.Clear(2),.Store(index(.Log(2)),0))
+        },
+        .Clear(o) => {
+            if o < m.size { return issue(mut m,.Clear(o+1),.Store(index(.Log(o+1)),0)) }
+            issue(mut m,.Roots(0),.Load(index(.Roots(0))))
+        },
+        .Roots(i) => {
+            m.marked |= v
+            if i < m.apps { return issue(mut m,.Roots(i+1),.Load(index(.Roots(i+1)))) }
+            trace(mut m)
+        },
+        .Trace(s) => {
+            m.marked |= bit(v)
+            if s.field == 0 {
+                let t = Slot { obj: s.obj, field: 1 }
+                return issue(mut m,.Trace(t),.Get(t))
+            }
+            trace(mut m)
+        },
+        .Fence(i) => {
+            if v == 1 { return issue(mut m,.Yield(i),.Pause) }
+            advance(mut m,i)
+        },
+        .Yield(i) => issue(mut m,.Poll(i),.Load(index(.Busy(i)))),
+        .Poll(i) => {
+            if v == 2 { return issue(mut m,.Yield(i),.Pause) }
+            advance(mut m,i)
+        },
+        .Logs(o) => {
+            if v == 1 { m.marked |= bit(o) }
+            if o < m.size { return issue(mut m,.Logs(o+1),.Load(index(.Log(o+1)))) }
+            if m.marked != m.scanned { return trace(mut m) }
+            sweep(mut m,2)
+        },
+        .Sweep(o) => issue(mut m,.Release(o),.Free(o)),
+        .Release(o) => sweep(mut m,o+1),
+    }
+}
+
+fn advance(mut m: Machine, i: u64) -> Op {
+    if i < m.apps { return issue(mut m,.Fence(i+1),.Claim(index(.Busy(i+1)))) }
+    issue(mut m,.Logs(2),.Load(index(.Log(2))))
+}
+
+fn number(s: str) -> u64 { std.num.parse_u64(s) ?? 0 }
+
+fn parse(line: str) -> Request {
+    let a = line.split(" ")
+    match a[0] {
+        "app" => .App(number(a[1])),
+        "collector" => .Collector(number(a[1]),number(a[2])),
+        "new" => .New,
+        "drop" => .Drop(number(a[1])),
+        "collect" => .Collect,
+        "read" => .Read(Slot { obj: number(a[1]), field: number(a[2]) }),
+        "write" => .Write(Slot { obj: number(a[1]), field: number(a[2]) },number(a[3])),
+        _ => .Rest,
+    }
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    let op = if m.phase is .Idle { start(mut m,parse(line)) } else { resume(mut m,number(line)) }
+    match op {
+        .Done => "done",
+        .Value(o) => "done $o",
+        .Load(w) => "load $w",
+        .Store(w,v) => "store $w $v",
+        .Claim(w) => "cas $w 1 2",
+        .Get(s) => "get ${s.obj} ${s.field}",
+        .Put(s,v) => "put ${s.obj} ${s.field} $v",
+        .Take => "take",
+        .Free(o) => "free $o",
+        .Pause => "pause",
+    }
+}

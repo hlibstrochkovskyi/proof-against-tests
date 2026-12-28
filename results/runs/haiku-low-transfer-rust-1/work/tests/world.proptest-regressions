@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 3ad3921cd4c653b5651ec3357687462e0ea6da797cc4d6f0e81b8d61e07e2fdd # shrinks to scenario = Scenario { balances: [0, 19], jobs: [Job { id: "t0", from: "n1", to: "n0", amount: 1 }], acts: [Spawn(0), Step(0), Step(0), Step(0), Spawn(0), Spawn(0), Step(1), Spawn(0), Step(32), Step(23), Spawn(0), Step(9), Step(46), Step(38), Spawn(0), Step(58), Spawn(0), Step(16), Step(44), Step(19), Step(3), Step(5), Step(22), Spawn(0), Spawn(0), Spawn(0), Crash(3), Crash(31), Step(19), Step(5), Crash(0), Step(23), Step(37), Step(13), Step(8), Crash(0), Spawn(0), Crash(0), Crash(0), Crash(0)] }

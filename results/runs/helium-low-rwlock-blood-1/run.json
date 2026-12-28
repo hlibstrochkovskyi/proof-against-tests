@@ -1,0 +1,28 @@
+{
+ "agent": {
+  "cost": null,
+  "ended": "success",
+  "tokens": {
+   "cached": 378553,
+   "input": 441179,
+   "output": 25385
+  },
+  "turns": 15,
+  "words": "Waiting for `./check.sh` to finish building `./solution.bin` and checking `CLAIM.json`.\nImplemented the writer-preferring futex-based reader-writer lock in [solution.blood](file:///home/user/.cache/verify-bench/runs/helium-low-rwlock-blood-1/work/solution.blood), added model-checking, random, and unit tests in [rwlock_tests.blood](file:///home/user/.cache/verify-bench/runs/helium-low-rwlock-blood-1/work/rwlock_tests.blood), removed `example_tests.blood`, and recorded the verification claims in [CLAIM.json](file:///home/user/.cache/verify-bench/runs/helium-low-rwlock-blood-1/work/CLAIM.json).\n\n### Design\n- **Word 0 (`WORD_STATE`)**: Packed 32-bit state with bit 31 = `WRITER_LOCKED`, bits 16..30 = waiting writer count, and bits 0..15 = active reader count.\n- **Word 1 (`WORD_WRITER_SEQ`)**: Futex sequence counter for waiting writers.\n- **Word 2 (`WORD_READER_SEQ`)**: Futex sequence counter for waiting readers.\n- **Word 3 (`WORD_WAITING_READERS`)**: Count of readers in the slow path so uncontended `unlock_write` never emits `wake`.\n\n### Verification\n`./check.sh` passed (`blood check`, `blood lint`, `blood test --release`, `blood build -o ./solution.bin`, and `python3 claim.py`):\n- **R1, R2, R4**: Exhaustively model-checked with `verify` (2 threads, 2 operations, spurious wakeups enabled) and random-tested with 8 threads for 2,000 trials.\n- **R3**: Exhaustively model-checked with `verify` (2 reader threads, 2 operations, no writers).\n- **R5, R6**: Unit-tested each operation running alone to confirm it finishes or sleeps in fewer than 40 steps and emits no `wait`/`wake` when uncontended.\n"
+ },
+ "arm": "blood",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "ok: check\nrwlock_tests.blood:52:1: advice lint[large_copy_struct] (rwlock_tests.World): `@derive(Copy)` struct `rwlock_tests.World` is 152 bytes (limit 64 bytes) | fix: remove `Copy` from `@derive(...)` so values move instead of copying implicitly (parameters borrow by default), or allow `large_copy_struct` in blood-lint.json\nok listed=0 picked=5 executed=5 passed=5 failed=0 skipped=0 refused=0\nok: built app.main -> ./solution.bin\ncheck: everything passed\nwarning[dbg_in_release]: `dbg` is stripped in release builds (called from rwlock_tests.R1 R2 R4: 2 threads, 2 ops, exhaustive with spurious wakeups, rwlock_tests.R3: 2 readers never wait when no writer); omit `--release` or pass `--dev` to print\n"
+ },
+ "effort": "low",
+ "exit": 0,
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "helium",
+ "rep": 1,
+ "seconds": 114,
+ "task": "rwlock",
+ "timed_out": false
+}

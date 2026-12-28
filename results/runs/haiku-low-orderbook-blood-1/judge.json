@@ -1,0 +1,55 @@
+{
+ "episodes": 4751,
+ "families": {
+  "10000 large orders": {
+   "broken": 0,
+   "episodes": 1
+  },
+  "large numbers": {
+   "broken": 0,
+   "episodes": 600
+  },
+  "long sessions": {
+   "broken": 0,
+   "episodes": 150
+  },
+  "short sessions": {
+   "broken": 0,
+   "episodes": 4000
+  }
+ },
+ "rules": {
+  "R0": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R1": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R2": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R3": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  },
+  "R4": {
+   "count": 0,
+   "ok": true,
+   "trace": null,
+   "why": null
+  }
+ },
+ "solved": true,
+ "task": "orderbook"
+}

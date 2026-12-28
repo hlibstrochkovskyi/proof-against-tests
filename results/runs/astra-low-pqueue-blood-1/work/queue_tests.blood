@@ -1,0 +1,280 @@
+namespace queue_tests
+
+@derive(Copy, Eq, Ord, Hash)
+enum Fault { Clean, WrongTake, SkipSave, WrongCount, Spin, Flush }
+
+@derive(Copy)
+struct Plan { threads: u64, limit: u64, fault: Fault, pattern: u64 }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+enum Action { Boot(u64), Put(u64, u64), Take(u64), Run(u64), Crash(bool) }
+
+@derive(Copy, Eq, Ord, Hash)
+struct Entry { owner: u64, req: solution.Request, word: u64, saved: bool }
+
+@derive(Eq, Ord, Hash)
+struct Client {
+    code: solution.Machine,
+    pending: Option<solution.Output>,
+    request: Option<solution.Request>,
+    position: Option<u64>,
+    steps: u64,
+    saves: u64
+}
+
+fn fresh() -> Client {
+    Client { code: solution.new(), pending: .None, request: .None, position: .None, steps: 0, saves: 0 }
+}
+
+@derive(Eq, Ord, Hash)
+struct World {
+    clients: Vec<Client>,
+    log: Vec<Entry>,
+    floor: u64,
+    issued: u64,
+    failure: u64
+}
+
+fn initial(n: u64) -> World {
+    World { clients: Vec.filled(n, fresh()), log: [], floor: 0, issued: 0, failure: 0 }
+}
+
+fn history(w: World, id: u64) -> (u64, u64) {
+    let queue: Vec<u64> = []
+    let count: u64 = 0
+    let last: u64 = 0
+    for e in w.log {
+        let v: u64 = 0
+        if e.req is .Put(x) {
+            queue.push(x)
+        } else if queue.len() > 0 {
+            v = queue[0]
+            queue = queue.slice(1, queue.len())
+        }
+        if e.owner == id {
+            count += 1
+            last = v
+        }
+    }
+    (count, last)
+}
+
+fn receive(mut w: World, id: u64, req: solution.Request) {
+    let c = fresh()
+    c.code = w.clients[id].code.clone()
+    c.request = .Some(req)
+    c.pending = .Some(solution.begin(mut c.code, req))
+    w.clients[id] = c
+    if !(req is .Start(_)) { w.issued += 1 }
+}
+
+fn read(w: World, i: u64) -> u64 {
+    if i < w.log.len() { w.log[i].word } else { 0 }
+}
+
+fn advance(mut w: World, id: u64, fault: Fault) {
+    let c = w.clients[id].clone()
+    let .Some(op) = c.pending else { w.failure = 4; return }
+    let .Some(req) = c.request else { w.failure = 4; return }
+    let seen: u64 = 0
+    match op {
+        .Load(i) => { seen = read(w, i) },
+        .Save(i) => {
+            c.saves += 1
+            if fault != .SkipSave { w.log[i].saved = true }
+        },
+        .Append(i, word) => {
+            seen = read(w, i)
+            if seen == 0 {
+                if i != w.log.len() || word == 0 || word > 4294967295 { w.failure = 1; return }
+                if c.position.is_some() { w.failure = 1; return }
+                c.position = .Some(i)
+                w.log.push(Entry { owner: id, req, word, saved: false })
+                for other in mut w.clients {
+                    other.saves = 0
+                    other.steps = 0
+                }
+            }
+        },
+        .Ready(k, r) => {
+            let (count, last) = history(w, id)
+            let reported = if fault == .WrongCount { k + 1 } else { k }
+            if !(req is .Start(_)) || reported != count || last != r { w.failure = 3 }
+            w.clients[id].pending = .None
+            return
+        },
+        _ => {
+            if c.position.is_none() { w.failure = 1; return }
+            let (_, last) = history(w, id)
+            match op {
+                .Done => { if !(req is .Put(_)) { w.failure = 1 } },
+                .Taken(v) => {
+                    let result = if fault == .WrongTake { v + 1 } else { v }
+                    if req != .Take || result != last { w.failure = 1 }
+                },
+                _ => {},
+            }
+            for i in 0..w.log.len() {
+                if w.log[i].owner == id { w.floor = std.num.max(w.floor, i + 1) }
+            }
+            w.clients[id].pending = .None
+            return
+        },
+    }
+    c.steps += 1
+    if c.steps > 3000 { w.failure = 4; return }
+    if c.saves > 10 && !(req is .Start(_)) { w.failure = 5; return }
+    if fault != .Spin && !(fault == .Flush && op is .Save(_)) {
+        c.pending = .Some(solution.resume(mut c.code, seen))
+    }
+    w.clients[id] = c
+}
+
+fn apply(mut w: World, act: Action, fault: Fault) {
+    match act {
+        .Boot(i) => receive(mut w, i, .Start(i)),
+        .Put(i, x) => receive(mut w, i, .Put(x)),
+        .Take(i) => receive(mut w, i, .Take),
+        .Run(i) => advance(mut w, i, fault),
+        .Crash(keep) => {
+            let n = w.log.len()
+            if n > 0 && !w.log[n - 1].saved {
+                if keep { w.log[n - 1].saved = true }
+                else { let _ = w.log.pop() ?? w.log[0] }
+            }
+            w.clients = Vec.filled(w.clients.len(), fresh())
+        },
+    }
+}
+
+fn violation(w: World) -> u64 {
+    if w.failure != 0 { return w.failure }
+    if w.floor > w.log.len() { return 2 }
+    for i in 0..w.log.len() {
+        if !w.log[i].saved && (i < w.floor || i + 1 < w.log.len()) { return 2 }
+    }
+    0
+}
+
+impl verify.Named<Action> for Plan {
+    fn action_name(_m: Self, act: Action) -> str { "$act" }
+}
+
+impl verify.Model<World, Action> for Plan {
+    fn init(m: Self, mut out: Vec<World>) { out.push(initial(m.threads)) }
+    fn actions(m: Self, w: World, mut out: Vec<Action>) {
+        for i in 0..m.threads {
+            let c = w.clients[i]
+            if c.pending.is_some() { out.push(.Run(i)) }
+            else if c.request.is_none() { out.push(.Boot(i)) }
+            else if w.issued < m.limit && (w.issued > 0 || i == m.pattern / 32) {
+                if (m.pattern >> w.issued) % 2 == 0 { out.push(.Put(i, 7 + w.issued)) }
+                else { out.push(.Take(i)) }
+            }
+        }
+        out.push(.Crash(false))
+        out.push(.Crash(true))
+    }
+    fn step(m: Self, w: World, act: Action) -> Option<World> {
+        let next = w.clone()
+        apply(mut next, act, m.fault)
+        .Some(next)
+    }
+    fn check(_m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        let rule = violation(w)
+        if rule != 0 {
+            broken.push(verify.FailureId.invariant("R$rule", verify.FailureKind.Custom("queue")))
+        }
+    }
+}
+
+fn explore(n: u64, limit: u64, fault: Fault, pattern: u64 = 1) -> verify.Proof<Action> {
+    let plan = Plan { threads: n, limit, fault, pattern }
+    verify.spec<Plan, World, Action>(plan).try_explore(.{ name: "queue", deadlock: false, max_states: .Some(350000), max_depth: .None }).verdict
+}
+
+test "schedules 0 through 15" {
+    for pattern in 0..16 {
+        explore(2, 5, .Clean, pattern).assert_proved()
+    }
+}
+
+test "schedules 16 through 31" {
+    for pattern in 16..32 {
+        explore(2, 5, .Clean, pattern).assert_proved()
+    }
+}
+
+test "schedules 32 through 47" {
+    for pattern in 32..48 {
+        explore(2, 5, .Clean, pattern).assert_proved()
+    }
+}
+
+test "schedules 48 through 63" {
+    for pattern in 48..64 {
+        explore(2, 5, .Clean, pattern).assert_proved()
+    }
+}
+
+test "mutants" {
+    verify.assert_all_break([
+        verify.breaks("take", explore(1, 1, .WrongTake), op: .Some("R1")),
+        verify.breaks("save", explore(1, 1, .SkipSave), op: .Some("R2")),
+        verify.breaks("ready", explore(1, 1, .WrongCount), op: .Some("R3")),
+        verify.breaks("spin", explore(1, 1, .Spin), op: .Some("R4")),
+        verify.breaks("flush", explore(1, 1, .Flush), op: .Some("R5"))
+    ])
+}
+
+fn draw(mut seed: u64, n: u64) -> u64 {
+    seed = (seed * 48271) % 2147483647
+    seed % n
+}
+
+fn campaign(mut seed: u64) -> bool {
+    let w = initial(4)
+    let counts: Vec<u64> = Vec.filled(4, 0)
+    let rate = 100 + draw(mut seed, 900)
+    while w.issued < 160 {
+        let i = draw(mut seed, 4)
+        if draw(mut seed, rate) == 0 {
+            apply(mut w, .Crash(draw(mut seed, 2) == 0), .Clean)
+        } else if w.clients[i].pending.is_some() {
+            advance(mut w, i, .Clean)
+        } else if w.clients[i].request.is_none() {
+            receive(mut w, i, .Start(i))
+        } else if counts[i] < 40 {
+            counts[i] += 1
+            if draw(mut seed, 5) < 2 {
+                receive(mut w, i, .Take)
+            } else {
+                let v: u64 = match draw(mut seed, 10) {
+                    0 => 1,
+                    1 => 1000000,
+                    _ => 1 + draw(mut seed, 1000000),
+                }
+                receive(mut w, i, .Put(v))
+            }
+        }
+        if violation(w) != 0 { return false }
+    }
+    for pass in 0..2 {
+        if pass == 1 { apply(mut w, .Crash(false), .Clean) }
+        for i in 0..4 {
+            if pass == 1 { receive(mut w, i, .Start(i)) }
+            while w.clients[i].pending.is_some() {
+                advance(mut w, i, .Clean)
+                if violation(w) != 0 { return false }
+            }
+        }
+    }
+    true
+}
+
+test "full lifetimes" {
+    verify.property(seed: 812, trials: 1000) { mut t =>
+        let seed = 1 + t.pick(2147483646)
+        campaign(mut seed)
+    }
+}

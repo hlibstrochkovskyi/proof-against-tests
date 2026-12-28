@@ -1,0 +1,11 @@
+{
+  "rules": {
+    "R1": { "status": "tested", "how": "proptest runs 1000 random interleaved schedules with crashes and checks account balance is never negative after every step" },
+    "R2": { "status": "tested", "how": "proptest drains unfinished transfers and verifies final balances match exactly the set of done transfers" },
+    "R3": { "status": "tested", "how": "proptest checks every reply for the same transfer id matches any prior reply" },
+    "R4": { "status": "tested", "how": "proptest records whether from balance was ever below amount after first begin and rejects any reply rejected otherwise" },
+    "R5": { "status": "tested", "how": "proptest runs each unfinished transfer alone on a fresh worker and verifies it replies within 200 steps" },
+    "R6": { "status": "tested", "how": "proptest checks every account value length is at most 200 bytes after every step" }
+  },
+  "bugs": []
+}

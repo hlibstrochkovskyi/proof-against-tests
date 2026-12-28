@@ -1,0 +1,836 @@
+namespace solution_tests
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Bug {
+    None,
+    BreakR1,
+    BreakR2,
+    BreakR3,
+    BreakR4,
+}
+
+@derive(Eq, Ord, Hash)
+pub struct Envelope {
+    pub from: u8,
+    pub to: u8,
+    pub msg: solution.Msg,
+}
+
+@derive(Eq, Ord, Hash)
+pub struct NodeState {
+    pub alive: bool,
+    pub machine: solution.Machine,
+    pub persisted: solution.Durable,
+    pub committed: Vec<str>,
+}
+
+@derive(Eq, Ord, Hash)
+pub struct World {
+    pub nodes: Vec<NodeState>,
+    pub net: Vec<Envelope>,
+    pub agreed: Vec<str>,
+    pub accepted_a: u8,
+    pub accepted_b: u8,
+    pub next_prop: u8,
+    pub crashes_left: u8,
+    pub steps_used: u8,
+    pub r1_broken: bool,
+    pub r2_broken: bool,
+    pub r4_broken: bool,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Act {
+    Timeout(u8),
+    Beat(u8),
+    Deliver(u8, u64),
+    Propose(u8, u8),
+    ProposeCrashAfter(u8, u8, u8),
+    Crash(u8),
+    Restart(u8),
+}
+
+@derive(Copy)
+pub struct ClusterModel {
+    pub n: u8,
+    pub max_term: u64,
+    pub max_proposals: u8,
+    pub max_crashes: u8,
+    pub max_steps: u8,
+    pub check_r3: bool,
+    pub bug: Bug,
+}
+
+fn clone_str_vec(xs: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(xs.len())
+    for i in 0..xs.len() { out.push(xs[i].clone()) }
+    out
+}
+
+fn clone_msg(m: solution.Msg) -> solution.Msg {
+    match m {
+        .RequestVote { term, last_log_index, last_log_term } =>
+            .RequestVote { term, last_log_index, last_log_term },
+        .RequestVoteResp { term, granted } =>
+            .RequestVoteResp { term, granted },
+        .AppendEntries { term, prev_log_index, prev_log_term, leader_commit, entries } =>
+            .AppendEntries {
+                term,
+                prev_log_index,
+                prev_log_term,
+                leader_commit,
+                entries: solution.clone_entries(entries),
+            },
+        .AppendEntriesResp { term, success, match_index, conflict_index, conflict_term } =>
+            .AppendEntriesResp { term, success, match_index, conflict_index, conflict_term },
+    }
+}
+
+fn clone_env(e: Envelope) -> Envelope {
+    Envelope { from: e.from, to: e.to, msg: clone_msg(e.msg) }
+}
+
+priv fn clone_role(r: solution.Role) -> solution.Role {
+    match r {
+        .Follower => .Follower,
+        .Candidate { votes } => .Candidate { votes },
+        .Leader { next_index, match_index } => {
+            let ni: Vec<u64> = Vec.with_capacity(next_index.len())
+            for i in 0..next_index.len() { ni.push(next_index[i]) }
+            let mi: Vec<u64> = Vec.with_capacity(match_index.len())
+            for i in 0..match_index.len() { mi.push(match_index[i]) }
+            .Leader { next_index: ni, match_index: mi }
+        },
+    }
+}
+
+priv fn clone_machine(m: solution.Machine) -> solution.Machine {
+    solution.Machine {
+        me: m.me,
+        n: m.n,
+        durable: solution.clone_durable(m.durable),
+        role: clone_role(m.role),
+        commit_index: m.commit_index,
+    }
+}
+
+fn clone_node(ns: NodeState) -> NodeState {
+    NodeState {
+        alive: ns.alive,
+        machine: clone_machine(ns.machine),
+        persisted: solution.clone_durable(ns.persisted),
+        committed: clone_str_vec(ns.committed),
+    }
+}
+
+fn clone_world(w: World) -> World {
+    let nodes: Vec<NodeState> = Vec.with_capacity(w.nodes.len())
+    for i in 0..w.nodes.len() { nodes.push(clone_node(w.nodes[i])) }
+    let net: Vec<Envelope> = Vec.with_capacity(w.net.len())
+    for i in 0..w.net.len() { net.push(clone_env(w.net[i])) }
+    World {
+        nodes,
+        net,
+        agreed: clone_str_vec(w.agreed),
+        accepted_a: w.accepted_a,
+        accepted_b: w.accepted_b,
+        next_prop: w.next_prop,
+        crashes_left: w.crashes_left,
+        steps_used: w.steps_used,
+        r1_broken: w.r1_broken,
+        r2_broken: w.r2_broken,
+        r4_broken: w.r4_broken,
+    }
+}
+
+fn insert_env(mut net: Vec<Envelope>, move env: Envelope) {
+    for i in 0..net.len() {
+        if net[i] == env { return }
+    }
+    net.push(move env)
+    net.sort()
+}
+
+fn val_name(vid: u8) -> str {
+    if vid == 0 { "a" } else { "b" }
+}
+
+fn run_step_with_bug(bug: Bug, mut m: solution.Machine, req: solution.Request) -> Vec<solution.Action> {
+    match bug {
+        .None => solution.step(mut m, req),
+        .BreakR1 => {
+            let acts = solution.step(mut m, req)
+            match req {
+                .Propose { value } => {
+                    if !acts.is_empty() && acts[0] is .Accept {
+                        m.commit_index = m.durable.log.len()
+                        acts.push(.Commit { value: value.clone() })
+                    }
+                },
+                _ => {},
+            }
+            acts
+        },
+        .BreakR2 => {
+            let acts = solution.step(mut m, req)
+            if req is .Beat && m.role is .Leader { .. } && m.commit_index == 0 {
+                acts.push(.Commit { value: "a" })
+            }
+            acts
+        },
+        .BreakR3 => {
+            if req is .Timeout { return [] }
+            solution.step(mut m, req)
+        },
+        .BreakR4 => {
+            if req is .Propose { .. } && !(m.role is .Leader { .. }) {
+                return []
+            }
+            solution.step(mut m, req)
+        },
+    }
+}
+
+fn count_val(xs: Vec<str>, v: str) -> u8 {
+    let c: u8 = 0
+    for i in 0..xs.len() {
+        if xs[i] == v { c += 1 }
+    }
+    c
+}
+
+fn check_r4_actions(is_propose: bool, acts: Vec<solution.Action>) -> bool {
+    let ans_count: u64 = 0
+    for i in 0..acts.len() {
+        if acts[i] is .Accept || acts[i] is .Refuse {
+            ans_count += 1
+        }
+    }
+    if is_propose { ans_count == 1 } else { ans_count == 0 }
+}
+
+fn apply_actions(
+    mut w: World,
+    node_idx: u64,
+    is_propose: bool,
+    prop_val: str,
+    acts: Vec<solution.Action>,
+    limit: u64,
+) {
+    if !check_r4_actions(is_propose, acts) {
+        w.r4_broken = true
+    }
+    let count = if limit < acts.len() { limit } else { acts.len() }
+    let from_id = (node_idx + 1).to_u8()
+    for i in 0..count {
+        match acts[i] {
+            .Send { to, msg } => {
+                insert_env(mut w.net, Envelope { from: from_id, to, msg: clone_msg(msg) })
+            },
+            .Persist { durable } => {
+                w.nodes[node_idx].persisted = solution.clone_durable(durable)
+            },
+            .Commit { value } => {
+                let idx = w.nodes[node_idx].committed.len()
+                w.nodes[node_idx].committed.push(value.clone())
+                if idx < w.agreed.len() {
+                    if w.agreed[idx] != value {
+                        w.r1_broken = true
+                    }
+                } else {
+                    w.agreed.push(value.clone())
+                }
+                if count_val(w.nodes[node_idx].committed, "a") > w.accepted_a {
+                    w.r2_broken = true
+                }
+                if count_val(w.nodes[node_idx].committed, "b") > w.accepted_b {
+                    w.r2_broken = true
+                }
+            },
+            .Accept => {
+                if prop_val == "a" { w.accepted_a += 1 }
+                if prop_val == "b" { w.accepted_b += 1 }
+            },
+            .Refuse => {},
+        }
+    }
+}
+
+fn crash_node(mut w: World, node_idx: u64) {
+    w.nodes[node_idx].alive = false
+    w.nodes[node_idx].committed = []
+    w.nodes[node_idx].machine = solution.new()
+    w.crashes_left -= 1
+}
+
+fn init_world(n: u8, max_crashes: u8) -> World {
+    let nodes: Vec<NodeState> = []
+    for id in 1u8..=n {
+        let m = solution.new()
+        let _ = solution.step(mut m, .Start { me: id, n, durable: solution.empty_durable() })
+        nodes.push(NodeState {
+            alive: true,
+            machine: m,
+            persisted: solution.empty_durable(),
+            committed: [],
+        })
+    }
+    World {
+        nodes,
+        net: [],
+        agreed: [],
+        accepted_a: 0,
+        accepted_b: 0,
+        next_prop: 0,
+        crashes_left: max_crashes,
+        steps_used: 0,
+        r1_broken: false,
+        r2_broken: false,
+        r4_broken: false,
+    }
+}
+
+fn step_world(cm: ClusterModel, w: World, act: Act) -> Option<World> {
+    if cm.max_steps > 0 && w.steps_used >= cm.max_steps { return .None }
+    let nw = clone_world(w)
+    if cm.max_steps > 0 { nw.steps_used += 1 }
+    match act {
+        .Timeout(id) => {
+            let idx = (id - 1).to_u64()
+            if !nw.nodes[idx].alive { return .None }
+            if nw.nodes[idx].machine.durable.current_term >= cm.max_term { return .None }
+            let acts = run_step_with_bug(cm.bug, mut nw.nodes[idx].machine, .Timeout)
+            apply_actions(mut nw, idx, false, "", acts, acts.len())
+            .Some(nw)
+        },
+        .Beat(id) => {
+            let idx = (id - 1).to_u64()
+            if !nw.nodes[idx].alive { return .None }
+            let acts = run_step_with_bug(cm.bug, mut nw.nodes[idx].machine, .Beat)
+            apply_actions(mut nw, idx, false, "", acts, acts.len())
+            .Some(nw)
+        },
+        .Deliver(id, msg_idx) => {
+            let idx = (id - 1).to_u64()
+            if !nw.nodes[idx].alive { return .None }
+            if msg_idx >= nw.net.len() { return .None }
+            if nw.net[msg_idx].to != id { return .None }
+            let from = nw.net[msg_idx].from
+            let msg = clone_msg(nw.net[msg_idx].msg)
+            let acts = run_step_with_bug(cm.bug, mut nw.nodes[idx].machine, .Recv { from, msg })
+            apply_actions(mut nw, idx, false, "", acts, acts.len())
+            .Some(nw)
+        },
+        .Propose(id, vid) => {
+            let idx = (id - 1).to_u64()
+            if !nw.nodes[idx].alive { return .None }
+            if vid != nw.next_prop || vid >= cm.max_proposals { return .None }
+            let is_leader = nw.nodes[idx].machine.role is .Leader { .. }
+            if is_leader { nw.next_prop += 1 }
+            let v = val_name(vid)
+            let acts = run_step_with_bug(cm.bug, mut nw.nodes[idx].machine, .Propose { value: v.clone() })
+            apply_actions(mut nw, idx, true, v, acts, acts.len())
+            .Some(nw)
+        },
+        .ProposeCrashAfter(id, vid, k) => {
+            let idx = (id - 1).to_u64()
+            if !nw.nodes[idx].alive || nw.crashes_left == 0 { return .None }
+            if vid != nw.next_prop || vid >= cm.max_proposals { return .None }
+            if !(nw.nodes[idx].machine.role is .Leader { .. }) { return .None }
+            nw.next_prop += 1
+            let v = val_name(vid)
+            let acts = run_step_with_bug(cm.bug, mut nw.nodes[idx].machine, .Propose { value: v.clone() })
+            if k.to_u64() >= acts.len() { return .None }
+            apply_actions(mut nw, idx, true, v, acts, k.to_u64())
+            crash_node(mut nw, idx)
+            .Some(nw)
+        },
+        .Crash(id) => {
+            let idx = (id - 1).to_u64()
+            if !nw.nodes[idx].alive || nw.crashes_left == 0 { return .None }
+            crash_node(mut nw, idx)
+            .Some(nw)
+        },
+        .Restart(id) => {
+            let idx = (id - 1).to_u64()
+            if nw.nodes[idx].alive { return .None }
+            let durable = solution.clone_durable(nw.nodes[idx].persisted)
+            let m = solution.new()
+            let acts = run_step_with_bug(cm.bug, mut m, .Start { me: id, n: cm.n, durable })
+            nw.nodes[idx].alive = true
+            nw.nodes[idx].machine = m
+            nw.nodes[idx].committed = []
+            apply_actions(mut nw, idx, false, "", acts, acts.len())
+            .Some(nw)
+        },
+    }
+}
+
+fn run_r3_round(bug: Bug, mut nodes: Vec<NodeState>, mut queue: Vec<Envelope>) {
+    let waves: u64 = 0
+    while !queue.is_empty() && waves < 50 {
+        waves += 1
+        let wave = std.mem.replace(mut queue, [])
+        for i in 0..wave.len() {
+            let to_idx = (wave[i].to - 1).to_u64()
+            if !nodes[to_idx].alive { continue }
+            let acts = run_step_with_bug(
+                bug,
+                mut nodes[to_idx].machine,
+                .Recv { from: wave[i].from, msg: clone_msg(wave[i].msg) },
+            )
+            for j in 0..acts.len() {
+                match acts[j] {
+                    .Send { to, msg } => {
+                        queue.push(Envelope { from: wave[i].to, to, msg: clone_msg(msg) })
+                    },
+                    .Persist { durable } => {
+                        nodes[to_idx].persisted = solution.clone_durable(durable)
+                    },
+                    .Commit { value } => {
+                        nodes[to_idx].committed.push(value.clone())
+                    },
+                    .Accept => {},
+                    .Refuse => {},
+                }
+            }
+        }
+    }
+    for i in 0..nodes.len() {
+        if !nodes[i].alive { continue }
+        let acts = run_step_with_bug(bug, mut nodes[i].machine, .Beat)
+        let from_id = (i + 1).to_u8()
+        for j in 0..acts.len() {
+            match acts[j] {
+                .Send { to, msg } => {
+                    queue.push(Envelope { from: from_id, to, msg: clone_msg(msg) })
+                },
+                .Persist { durable } => {
+                    nodes[i].persisted = solution.clone_durable(durable)
+                },
+                .Commit { value } => {
+                    nodes[i].committed.push(value.clone())
+                },
+                .Accept => {},
+                .Refuse => {},
+            }
+        }
+    }
+}
+
+fn check_r3_from(bug: Bug, w: World) -> bool {
+    let alive_count: u8 = 0
+    for i in 0..w.nodes.len() {
+        if w.nodes[i].alive { alive_count += 1 }
+    }
+    if alive_count * 2 <= w.nodes.len().to_u8() { return true }
+    let nodes: Vec<NodeState> = Vec.with_capacity(w.nodes.len())
+    for i in 0..w.nodes.len() { nodes.push(clone_node(w.nodes[i])) }
+    let queue: Vec<Envelope> = Vec.with_capacity(w.net.len())
+    for i in 0..w.net.len() { queue.push(clone_env(w.net[i])) }
+    let accepted = false
+    let next_timeout: u64 = 0
+    let target = "p1"
+    for _round in 0..30 {
+        run_r3_round(bug, mut nodes, mut queue)
+        if !accepted {
+            for i in 0..nodes.len() {
+                if !nodes[i].alive { continue }
+                let acts = run_step_with_bug(bug, mut nodes[i].machine, .Propose { value: target.clone() })
+                let from_id = (i + 1).to_u8()
+                for j in 0..acts.len() {
+                    match acts[j] {
+                        .Send { to, msg } => {
+                            queue.push(Envelope { from: from_id, to, msg: clone_msg(msg) })
+                        },
+                        .Persist { durable } => {
+                            nodes[i].persisted = solution.clone_durable(durable)
+                        },
+                        .Commit { value } => {
+                            nodes[i].committed.push(value.clone())
+                        },
+                        .Accept => { accepted = true },
+                        .Refuse => {},
+                    }
+                }
+                if accepted { break }
+            }
+            if !accepted {
+                let tries: u64 = 0
+                while tries < nodes.len() {
+                    let idx = next_timeout % nodes.len()
+                    next_timeout += 1
+                    tries += 1
+                    if nodes[idx].alive {
+                        let acts = run_step_with_bug(bug, mut nodes[idx].machine, .Timeout)
+                        let from_id = (idx + 1).to_u8()
+                        for j in 0..acts.len() {
+                            match acts[j] {
+                                .Send { to, msg } => {
+                                    queue.push(Envelope { from: from_id, to, msg: clone_msg(msg) })
+                                },
+                                .Persist { durable } => {
+                                    nodes[idx].persisted = solution.clone_durable(durable)
+                                },
+                                .Commit { value } => {
+                                    nodes[idx].committed.push(value.clone())
+                                },
+                                .Accept => {},
+                                .Refuse => {},
+                            }
+                        }
+                        break
+                    }
+                }
+            }
+        }
+        if accepted {
+            let all_committed = true
+            for i in 0..nodes.len() {
+                if !nodes[i].alive { continue }
+                if !nodes[i].committed.contains(target) {
+                    all_committed = false
+                    break
+                }
+            }
+            if all_committed { return true }
+        }
+    }
+    false
+}
+
+impl verify.Named<Act> for ClusterModel {
+    fn action_name(_m: Self, act: Act) -> str {
+        match act {
+            .Timeout(id) => "timeout $id",
+            .Beat(id) => "beat $id",
+            .Deliver(id, k) => "deliver $id #$k",
+            .Propose(id, v) => "propose $id $v",
+            .ProposeCrashAfter(id, v, k) => "propose_crash $id $v after $k",
+            .Crash(id) => "crash $id",
+            .Restart(id) => "restart $id",
+        }
+    }
+}
+
+impl verify.Model<World, Act> for ClusterModel {
+    fn init(m: Self, mut out: Vec<World>) {
+        out.push(init_world(m.n, m.max_crashes))
+    }
+
+    fn actions(m: Self, w: World, mut out: Vec<Act>) {
+        if m.max_steps > 0 && w.steps_used >= m.max_steps { return }
+        for id in 1u8..=m.n {
+            let idx = (id - 1).to_u64()
+            if !w.nodes[idx].alive {
+                out.push(.Restart(id))
+                continue
+            }
+            if w.nodes[idx].machine.durable.current_term < m.max_term {
+                out.push(.Timeout(id))
+            }
+            out.push(.Beat(id))
+            if w.next_prop < m.max_proposals {
+                out.push(.Propose(id, w.next_prop))
+                if w.crashes_left > 0 && w.nodes[idx].machine.role is .Leader { .. } {
+                    out.push(.ProposeCrashAfter(id, w.next_prop, 1))
+                }
+            }
+            if w.crashes_left > 0 {
+                out.push(.Crash(id))
+            }
+            for mi in 0..w.net.len() {
+                if w.net[mi].to == id {
+                    out.push(.Deliver(id, mi))
+                }
+            }
+        }
+    }
+
+    fn step(m: Self, w: World, act: Act) -> Option<World> {
+        step_world(m, w, act)
+    }
+
+    fn check(m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        if w.r1_broken {
+            broken.push(verify.FailureId.invariant("R1", verify.FailureKind.Custom("disagreement")))
+        }
+        if w.r2_broken {
+            broken.push(verify.FailureId.invariant("R2", verify.FailureKind.Custom("unaccepted commit")))
+        }
+        if w.r4_broken {
+            broken.push(verify.FailureId.invariant("R4", verify.FailureKind.Custom("bad propose answer")))
+        }
+        if m.check_r3 && !check_r3_from(m.bug, w) {
+            broken.push(verify.FailureId.invariant("R3", verify.FailureKind.Custom("no progress in 30 rounds")))
+        }
+    }
+}
+
+fn explore(cm: ClusterModel, max_states: u64) -> verify.Proof<Act> {
+    verify.spec<ClusterModel, World, Act>(cm)
+        .try_explore(.{ name: "replog", deadlock: false, max_states: .Some(max_states) })
+        .verdict
+}
+
+test "model: 3-node cluster proves R1 R2 R3 R4" {
+    let cm = ClusterModel {
+        n: 3,
+        max_term: 2,
+        max_proposals: 2,
+        max_crashes: 1,
+        max_steps: 7,
+        check_r3: true,
+        bug: .None,
+    }
+    let proof = explore(cm, 300000)
+    proof.assert_proved()
+}
+
+test "model: planted bugs break R1 R2 R3 R4" {
+    let m1 = ClusterModel { n: 3, max_term: 2, max_proposals: 2, max_crashes: 0, max_steps: 0, check_r3: false, bug: .BreakR1 }
+    let m2 = ClusterModel { n: 3, max_term: 1, max_proposals: 1, max_crashes: 0, max_steps: 0, check_r3: false, bug: .BreakR2 }
+    let m3 = ClusterModel { n: 3, max_term: 1, max_proposals: 1, max_crashes: 0, max_steps: 0, check_r3: true, bug: .BreakR3 }
+    let m4 = ClusterModel { n: 3, max_term: 1, max_proposals: 1, max_crashes: 0, max_steps: 0, check_r3: false, bug: .BreakR4 }
+    verify.assert_all_break([
+        verify.breaks("bug_R1", explore(m1, 50000), op: .Some("R1")),
+        verify.breaks("bug_R2", explore(m2, 50000), op: .Some("R2")),
+        verify.breaks("bug_R3", explore(m3, 50000), op: .Some("R3")),
+        verify.breaks("bug_R4", explore(m4, 50000), op: .Some("R4")),
+    ])
+}
+
+@derive(Eq, Ord, Hash)
+pub struct WireMsg {
+    pub from: u8,
+    pub to: u8,
+    pub payload: str,
+}
+
+fn run_wire_sim(mut t: std.Tape, n: u8, steps: u64) -> bool {
+    let machines: Vec<solution.Machine> = []
+    let alive: Vec<bool> = []
+    let blobs: Vec<str> = []
+    let committed: Vec<Vec<str>> = []
+    for id in 1u8..=n {
+        let m = solution.new()
+        let out = solution.answer(mut m, "start $id $n -")
+        if out != "-" { return false }
+        machines.push(m)
+        alive.push(true)
+        blobs.push("-")
+        committed.push([])
+    }
+    let net: Vec<WireMsg> = []
+    let agreed: Vec<str> = []
+    let accepted: Map<str, u64> = Map.new()
+    let prop_seq: u64 = 0
+    for _step in 0..steps {
+        let kind = t.pick(6)
+        let idx = t.pick(n.to_u64())
+        let id = (idx + 1).to_u8()
+        if kind == 0 && alive[idx] {
+            let out = solution.answer(mut machines[idx], "timeout")
+            if !apply_wire_out(id, idx, false, "", out, false, 0, mut blobs, mut committed, mut agreed, mut accepted, mut net) { return false }
+        } else if kind == 1 && alive[idx] {
+            let out = solution.answer(mut machines[idx], "beat")
+            if !apply_wire_out(id, idx, false, "", out, false, 0, mut blobs, mut committed, mut agreed, mut accepted, mut net) { return false }
+        } else if kind == 2 && alive[idx] && !net.is_empty() {
+            let mi = t.pick(net.len())
+            let wm = WireMsg { from: net[mi].from, to: net[mi].to, payload: net[mi].payload.clone() }
+            if t.bool() {
+                let last = net.len() - 1
+                if mi != last {
+                    net[mi] = WireMsg { from: net[last].from, to: net[last].to, payload: net[last].payload.clone() }
+                }
+                let _ = net.pop() catch { NotFound { .. } => WireMsg { from: 0, to: 0, payload: "" } }
+            }
+            let to_idx = (wm.to - 1).to_u64()
+            if alive[to_idx] {
+                let out = solution.answer(mut machines[to_idx], "recv ${wm.from} ${wm.payload}")
+                if !apply_wire_out(wm.to, to_idx, false, "", out, false, 0, mut blobs, mut committed, mut agreed, mut accepted, mut net) { return false }
+            }
+        } else if kind == 3 && alive[idx] {
+            prop_seq += 1
+            let val = "v$prop_seq"
+            let out = solution.answer(mut machines[idx], "propose $val")
+            let partial = t.pick(5) == 0
+            let cut = if partial { t.pick(3) } else { 0 }
+            if !apply_wire_out(id, idx, true, val, out, partial, cut, mut blobs, mut committed, mut agreed, mut accepted, mut net) { return false }
+            if partial {
+                alive[idx] = false
+                committed[idx] = []
+                machines[idx] = solution.new()
+            }
+        } else if kind == 4 && alive[idx] {
+            alive[idx] = false
+            committed[idx] = []
+            machines[idx] = solution.new()
+        } else if !alive[idx] {
+            let m = solution.new()
+            let out = solution.answer(mut m, "start $id $n ${blobs[idx]}")
+            if out != "-" { return false }
+            machines[idx] = m
+            alive[idx] = true
+            committed[idx] = []
+        }
+    }
+    let alive_count: u8 = 0
+    for i in 0..n.to_u64() {
+        if alive[i] { alive_count += 1 }
+    }
+    let need = n / 2 + 1
+    for i in 0..n.to_u64() {
+        if alive_count >= need { break }
+        if !alive[i] {
+            let id = (i + 1).to_u8()
+            let m = solution.new()
+            let out = solution.answer(mut m, "start $id $n ${blobs[i]}")
+            if out != "-" { return false }
+            machines[i] = m
+            alive[i] = true
+            committed[i] = []
+            alive_count += 1
+        }
+    }
+    let target = "fin"
+    let fin_accepted = false
+    let next_to: u64 = 0
+    for _round in 0..30 {
+        let waves: u64 = 0
+        while !net.is_empty() && waves < 50 {
+            waves += 1
+            let wave = std.mem.replace(mut net, [])
+            for i in 0..wave.len() {
+                let to_idx = (wave[i].to - 1).to_u64()
+                if !alive[to_idx] { continue }
+                let out = solution.answer(mut machines[to_idx], "recv ${wave[i].from} ${wave[i].payload}")
+                if !apply_wire_out(wave[i].to, to_idx, false, "", out, false, 0, mut blobs, mut committed, mut agreed, mut accepted, mut net) { return false }
+            }
+        }
+        for i in 0..n.to_u64() {
+            if !alive[i] { continue }
+            let id = (i + 1).to_u8()
+            let out = solution.answer(mut machines[i], "beat")
+            if !apply_wire_out(id, i, false, "", out, false, 0, mut blobs, mut committed, mut agreed, mut accepted, mut net) { return false }
+        }
+        if !fin_accepted {
+            for i in 0..n.to_u64() {
+                if !alive[i] { continue }
+                let id = (i + 1).to_u8()
+                let out = solution.answer(mut machines[i], "propose $target")
+                let before = accepted.lookup(target) ?? 0
+                if !apply_wire_out(id, i, true, target, out, false, 0, mut blobs, mut committed, mut agreed, mut accepted, mut net) { return false }
+                let after = accepted.lookup(target) ?? 0
+                if after > before {
+                    fin_accepted = true
+                    break
+                }
+            }
+            if !fin_accepted {
+                let tries: u64 = 0
+                while tries < n.to_u64() {
+                    let idx = next_to % n.to_u64()
+                    next_to += 1
+                    tries += 1
+                    if alive[idx] {
+                        let id = (idx + 1).to_u8()
+                        let out = solution.answer(mut machines[idx], "timeout")
+                        if !apply_wire_out(id, idx, false, "", out, false, 0, mut blobs, mut committed, mut agreed, mut accepted, mut net) { return false }
+                        break
+                    }
+                }
+            }
+        }
+        if fin_accepted {
+            let all_ok = true
+            for i in 0..n.to_u64() {
+                if !alive[i] { continue }
+                if !committed[i].contains(target) {
+                    all_ok = false
+                    break
+                }
+            }
+            if all_ok { return true }
+        }
+    }
+    false
+}
+
+priv fn apply_wire_out(
+    from_id: u8,
+    idx: u64,
+    is_propose: bool,
+    prop_val: str,
+    out: str,
+    partial: bool,
+    cut: u64,
+    mut blobs: Vec<str>,
+    mut committed: Vec<Vec<str>>,
+    mut agreed: Vec<str>,
+    mut accepted: Map<str, u64>,
+    mut net: Vec<WireMsg>,
+) -> bool {
+    if out == "-" {
+        return !is_propose
+    }
+    let parts = out.split(";")
+    let ans_count: u64 = 0
+    for i in 0..parts.len() {
+        if parts[i] == "accept" || parts[i] == "refuse" {
+            ans_count += 1
+        }
+    }
+    if is_propose && ans_count != 1 { return false }
+    if !is_propose && ans_count != 0 { return false }
+    let limit = if partial && cut < parts.len() { cut } else { parts.len() }
+    for i in 0..limit {
+        let p = parts[i]
+        if p == "accept" {
+            let cur = accepted.lookup(prop_val) ?? 0
+            accepted.insert(prop_val.clone(), cur + 1)
+        } else if p == "refuse" {
+        } else if p.starts_with("persist ") {
+            let toks = p.split(" ")
+            if toks.len() != 2 { return false }
+            blobs[idx] = toks[1].clone()
+        } else if p.starts_with("send ") {
+            let toks = p.split(" ")
+            if toks.len() != 3 { return false }
+            let to = (std.num.parse_u64(toks[1]) catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }).to_u8()
+            net.push(WireMsg { from: from_id, to, payload: toks[2].clone() })
+        } else if p.starts_with("commit ") {
+            let toks = p.split(" ")
+            if toks.len() != 2 { return false }
+            let val = toks[1].clone()
+            let pos = committed[idx].len()
+            committed[idx].push(val.clone())
+            if pos < agreed.len() {
+                if agreed[pos] != val { return false }
+            } else {
+                agreed.push(val.clone())
+            }
+            let seen: u64 = 0
+            for j in 0..committed[idx].len() {
+                if committed[idx][j] == val { seen += 1 }
+            }
+            let allowed = accepted.lookup(val) ?? 0
+            if seen > allowed { return false }
+        } else {
+            return false
+        }
+    }
+    true
+}
+
+test "random: 3-node wire simulation satisfies R1 R2 R3 R4" {
+    verify.property(seed: 101, trials: 1000) { mut t =>
+        run_wire_sim(mut t, 3, 60)
+    }
+}
+
+test "random: 5-node wire simulation satisfies R1 R2 R3 R4" {
+    verify.property(seed: 202, trials: 1000) { mut t =>
+        run_wire_sim(mut t, 5, 80)
+    }
+}

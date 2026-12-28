@@ -1,0 +1,155 @@
+namespace solution
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Know { New, Sent, Held, Refused, Undone }
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Machine { pub aborted: bool, pub hotel: Know, pub flight: Know, pub card: Know }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Flaw { Sound, PayEarly, LostAbort, FailTooSoon, BookTooSoon, DoubleFinish }
+
+pub fn new() -> Machine { Machine { aborted: false, hotel: Know.New, flight: Know.New, card: Know.New } }
+
+fn rank(k: Know) -> u8 {
+    match k {
+        .New => 0,
+        .Sent => 1,
+        .Held => 2,
+        .Refused => 3,
+        .Undone => 4,
+    }
+}
+
+fn merge(old: Know, seen: Know) -> Know {
+    if rank(seen) > rank(old) { seen } else { old }
+}
+
+fn news(result: str) -> Know {
+    if result == "held" {
+        Know.Held
+    } else if result == "refused" {
+        Know.Refused
+    } else if result == "undone" {
+        Know.Undone
+    } else {
+        Know.New
+    }
+}
+
+fn letter(k: Know) -> str {
+    match k {
+        .New => "n",
+        .Sent => "s",
+        .Held => "h",
+        .Refused => "r",
+        .Undone => "u",
+    }
+}
+
+fn unletter(c: u8) -> Know {
+    if c == 's' {
+        Know.Sent
+    } else if c == 'h' {
+        Know.Held
+    } else if c == 'r' {
+        Know.Refused
+    } else if c == 'u' {
+        Know.Undone
+    } else {
+        Know.New
+    }
+}
+
+fn encode(m: Machine, flaw: Flaw) -> str {
+    let a = if m.aborted && !(flaw is Flaw.LostAbort) { "1" } else { "0" }
+    "$a${letter(m.hotel)}${letter(m.flight)}${letter(m.card)}"
+}
+
+fn decode(blob: str) -> Machine {
+    if blob == "-" { return new() }
+    Machine {
+        aborted: blob.byte(0) == '1',
+        hotel: unletter(blob.byte(1)),
+        flight: unletter(blob.byte(2)),
+        card: unletter(blob.byte(3)),
+    }
+}
+
+fn receive(m: Machine, svc: str, result: str) -> Machine {
+    let seen = news(result)
+    let r = m
+    if svc == "hotel" {
+        r.hotel = merge(r.hotel, seen)
+    } else if svc == "flight" {
+        r.flight = merge(r.flight, seen)
+    } else {
+        r.card = merge(r.card, seen)
+    }
+    r
+}
+
+fn failing(m: Machine) -> bool {
+    (m.aborted && m.card == Know.New) || m.hotel == Know.Refused || m.flight == Know.Refused || m.card == Know.Refused || m.hotel == Know.Undone || m.flight == Know.Undone || m.card == Know.Undone
+}
+
+fn emit(mut acts: Vec<str>, svc: str, k: Know, compensating: bool) {
+    if (k == Know.Sent) {
+        acts.push("send $svc take")
+    } else if (compensating && k == Know.Held) {
+        acts.push("send $svc undo")
+    }
+}
+
+fn settled(k: Know) -> bool {
+    k == Know.New || k == Know.Refused || k == Know.Undone
+}
+
+fn failing_refused(m: Machine) -> bool {
+    m.hotel == Know.Refused || m.flight == Know.Refused || m.card == Know.Refused
+}
+
+fn all_held(m: Machine) -> bool {
+    m.hotel == Know.Held && m.flight == Know.Held && m.card == Know.Held
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    answer_with(mut m, line, Flaw.Sound)
+}
+
+pub fn answer_with(mut m: Machine, line: str, flaw: Flaw) -> str {
+    let words = line.split(" ")
+    if words[0] == "start" {
+        m = decode(words[1])
+    } else if words[0] == "recv" {
+        m = receive(m, words[1], words[3])
+    } else if words[0] == "abort" {
+        m.aborted = true
+    }
+    let compensating = failing(m)
+    if !compensating {
+        if (m.hotel == Know.New) { m.hotel = Know.Sent }
+        if (m.flight == Know.New) { m.flight = Know.Sent }
+        let ready = if (flaw is Flaw.PayEarly) {
+            m.hotel == Know.Held || m.flight == Know.Held
+        } else {
+            m.hotel == Know.Held && m.flight == Know.Held
+        }
+        if (ready && m.card == Know.New) { m.card = Know.Sent }
+    }
+    let acts: Vec<str> = []
+    acts.push("persist ${encode(m, flaw)}")
+    emit(mut acts, "hotel", m.hotel, compensating)
+    emit(mut acts, "flight", m.flight, compensating)
+    emit(mut acts, "card", m.card, compensating)
+    if compensating {
+        let quiet = settled(m.hotel) && settled(m.flight) && settled(m.card)
+        let early = flaw is Flaw.FailTooSoon && failing_refused(m)
+        if quiet || early { acts.push("finish failed") }
+    } else {
+        let booked = all_held(m) || (flaw is Flaw.BookTooSoon && m.hotel == Know.Held && m.flight == Know.Held)
+        if booked { acts.push("finish booked") }
+        if (flaw is Flaw.DoubleFinish) && all_held(m) { acts.push("finish failed") }
+    }
+    std.text.join(acts, ";")
+}

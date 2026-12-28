@@ -1,0 +1,738 @@
+namespace solution_tests
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum SvcState { New, Held, Refused, Undone }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum PlantedBug {
+    None,
+    UndoAfterBooked,
+    FinishFailedEarly,
+    PayBeforeBothHeld,
+    IgnoreEarlyAbort,
+    FailWithoutReason,
+    DoubleFinish,
+    HangInCanceling,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct World {
+    pub alive: bool,
+    pub durable: solution.Durable,
+    pub code: solution.Machine,
+    pub hotel: SvcState,
+    pub flight: SvcState,
+    pub card: SvcState,
+    pub req_sent: u8,
+    pub rep_sent: u32,
+    pub finished_booked: bool,
+    pub finished_failed: bool,
+    pub card_take_sent: bool,
+    pub must_fail_abort: bool,
+    pub any_refused: bool,
+    pub any_aborted: bool,
+    pub pay_last_broken: bool,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum WorldAct {
+    Start { crash_at: Option<u8> },
+    Timer { crash_at: Option<u8> },
+    Abort { crash_at: Option<u8> },
+    Recv { service: solution.Service, op: solution.Op, reply: solution.Reply, crash_at: Option<u8> },
+    DeliverReq { service: solution.Service, op: solution.Op, refuse: bool },
+    Crash,
+}
+
+@derive(Copy)
+pub struct SagaModel {
+    pub bug: PlantedBug,
+    pub allow_abort: bool,
+    pub allow_refuse: bool,
+    pub allow_crash: bool,
+}
+
+fn svc_idx(s: solution.Service) -> u32 {
+    match s {
+        .Hotel => 0,
+        .Flight => 1,
+        .Card => 2,
+    }
+}
+
+fn op_idx(op: solution.Op) -> u32 {
+    match op {
+        .Take => 0,
+        .Undo => 1,
+    }
+}
+
+fn reply_idx(r: solution.Reply) -> u32 {
+    match r {
+        .Held => 0,
+        .Refused => 1,
+        .Undone => 2,
+        .Unknown => 3,
+    }
+}
+
+fn req_bit(s: solution.Service, op: solution.Op) -> u8 {
+    (1u8 << (svc_idx(s) * 2 + op_idx(op)).to_u8())
+}
+
+fn rep_bit(s: solution.Service, op: solution.Op, r: solution.Reply) -> u32 {
+    (1u32 << (svc_idx(s) * 8 + op_idx(op) * 4 + reply_idx(r)))
+}
+
+fn get_svc(w: World, s: solution.Service) -> SvcState {
+    match s {
+        .Hotel => w.hotel,
+        .Flight => w.flight,
+        .Card => w.card,
+    }
+}
+
+fn set_svc(mut w: World, s: solution.Service, st: SvcState) {
+    match s {
+        .Hotel => { w.hotel = st },
+        .Flight => { w.flight = st },
+        .Card => { w.card = st },
+    }
+}
+
+fn run_coordinator(bug: PlantedBug, mut m: solution.Machine, req: solution.Request, mut out: Vec<solution.Action>) {
+    match bug {
+        .None => solution.step(mut m, req, mut out),
+        .UndoAfterBooked => {
+            solution.step(mut m, req, mut out)
+            if m.phase == .Booked && req == .Timer {
+                out.push(.Send { service: .Hotel, op: .Undo })
+            }
+        },
+        .FinishFailedEarly => {
+            if req == .Abort {
+                m.phase = .Failed
+                out.push(.Persist(.Failed))
+                out.push(.Finish(.Failed))
+                return
+            }
+            solution.step(mut m, req, mut out)
+        },
+        .PayBeforeBothHeld => {
+            if req is .Start(.Reserving) {
+                solution.step(mut m, req, mut out)
+                out.push(.Send { service: .Card, op: .Take })
+                return
+            }
+            solution.step(mut m, req, mut out)
+        },
+        .IgnoreEarlyAbort => {
+            if req == .Abort { return }
+            solution.step(mut m, req, mut out)
+        },
+        .FailWithoutReason => {
+            if req == .Timer {
+                m.phase = .Failed
+                out.push(.Persist(.Failed))
+                out.push(.Finish(.Failed))
+                return
+            }
+            solution.step(mut m, req, mut out)
+        },
+        .DoubleFinish => {
+            solution.step(mut m, req, mut out)
+            if m.phase == .Booked && req == .Timer {
+                out.push(.Finish(.Failed))
+            }
+        },
+        .HangInCanceling => {
+            if m.phase is .Canceling { .. } && req == .Timer { return }
+            solution.step(mut m, req, mut out)
+        },
+    }
+}
+
+fn apply_actions(mut w: World, actions: [solution.Action], crash_at: Option<u8>, is_abort: bool) -> Option<World> {
+    let limit: u64 = match crash_at {
+        .None => actions.len(),
+        .Some(k) => {
+            if k.to_u64() > actions.len() { return .None }
+            k.to_u64()
+        },
+    }
+    let aborted_before_card = is_abort && crash_at.is_none() && !w.card_take_sent
+    for i in 0..limit {
+        match actions[i] {
+            .Send { service, op } => {
+                if service == .Card && op == .Take {
+                    w.card_take_sent = true
+                    if !(w.hotel == .Held && w.flight == .Held) {
+                        w.pay_last_broken = true
+                    }
+                }
+                w.req_sent = w.req_sent | req_bit(service, op)
+            },
+            .Persist(d) => {
+                w.durable = d
+            },
+            .Finish(o) => match o {
+                .Booked => { w.finished_booked = true },
+                .Failed => { w.finished_failed = true },
+            },
+        }
+    }
+    if aborted_before_card {
+        w.must_fail_abort = true
+    }
+    if crash_at.is_some() {
+        w.alive = false
+        w.code = solution.new()
+    }
+    .Some(w)
+}
+
+fn world_init() -> World {
+    World {
+        alive: false,
+        durable: .Reserving,
+        code: solution.new(),
+        hotel: .New,
+        flight: .New,
+        card: .New,
+        req_sent: 0,
+        rep_sent: 0,
+        finished_booked: false,
+        finished_failed: false,
+        card_take_sent: false,
+        must_fail_abort: false,
+        any_refused: false,
+        any_aborted: false,
+        pay_last_broken: false,
+    }
+}
+
+fn step_world(m: SagaModel, w: World, act: WorldAct) -> Option<World> {
+    match act {
+        .Start { crash_at } => {
+            if w.alive { return .None }
+            if !m.allow_crash && crash_at.is_some() { return .None }
+            let nw = w
+            nw.alive = true
+            let actions: Vec<solution.Action> = []
+            run_coordinator(m.bug, mut nw.code, .Start(nw.durable), mut actions)
+            apply_actions(mut nw, actions.view_of(), crash_at, false)
+        },
+        .Timer { crash_at } => {
+            if !w.alive { return .None }
+            if !m.allow_crash && crash_at.is_some() { return .None }
+            let nw = w
+            let actions: Vec<solution.Action> = []
+            run_coordinator(m.bug, mut nw.code, .Timer, mut actions)
+            apply_actions(mut nw, actions.view_of(), crash_at, false)
+        },
+        .Abort { crash_at } => {
+            if !w.alive || !m.allow_abort { return .None }
+            if !m.allow_crash && crash_at.is_some() { return .None }
+            let nw = w
+            nw.any_aborted = true
+            let actions: Vec<solution.Action> = []
+            run_coordinator(m.bug, mut nw.code, .Abort, mut actions)
+            apply_actions(mut nw, actions.view_of(), crash_at, true)
+        },
+        .Recv { service, op, reply, crash_at } => {
+            if !w.alive { return .None }
+            if !m.allow_crash && crash_at.is_some() { return .None }
+            if (w.rep_sent & rep_bit(service, op, reply)) == 0 { return .None }
+            let nw = w
+            let actions: Vec<solution.Action> = []
+            run_coordinator(m.bug, mut nw.code, .Recv { service, op, reply }, mut actions)
+            apply_actions(mut nw, actions.view_of(), crash_at, false)
+        },
+        .DeliverReq { service, op, refuse } => {
+            if (w.req_sent & req_bit(service, op)) == 0 { return .None }
+            if refuse && !m.allow_refuse { return .None }
+            let st = get_svc(w, service)
+            let nw = w
+            let reply: solution.Reply = match op {
+                .Take => match st {
+                    .New => if refuse {
+                        set_svc(mut nw, service, .Refused)
+                        nw.any_refused = true
+                        .Refused
+                    } else {
+                        set_svc(mut nw, service, .Held)
+                        .Held
+                    },
+                    .Held => {
+                        if refuse { return .None }
+                        .Held
+                    },
+                    .Refused => {
+                        if refuse { return .None }
+                        .Refused
+                    },
+                    .Undone => {
+                        if refuse { return .None }
+                        .Undone
+                    },
+                },
+                .Undo => {
+                    if refuse { return .None }
+                    match st {
+                        .New => .Unknown,
+                        .Held => {
+                            set_svc(mut nw, service, .Undone)
+                            .Undone
+                        },
+                        .Refused => .Refused,
+                        .Undone => .Undone,
+                    }
+                },
+            }
+            nw.rep_sent = nw.rep_sent | rep_bit(service, op, reply)
+            .Some(nw)
+        },
+        .Crash => {
+            if !w.alive || !m.allow_crash { return .None }
+            let nw = w
+            nw.alive = false
+            nw.code = solution.new()
+            .Some(nw)
+        },
+    }
+}
+
+impl verify.Named<WorldAct> for SagaModel {
+    fn action_name(_m: Self, act: WorldAct) -> str {
+        match act {
+            .Start { crash_at } => match crash_at {
+                .None => "start",
+                .Some(k) => "start(crash@$k)",
+            },
+            .Timer { crash_at } => match crash_at {
+                .None => "timer",
+                .Some(k) => "timer(crash@$k)",
+            },
+            .Abort { crash_at } => match crash_at {
+                .None => "abort",
+                .Some(k) => "abort(crash@$k)",
+            },
+            .Recv { service, op, reply, crash_at } => match crash_at {
+                .None => "recv $service $op $reply",
+                .Some(k) => "recv $service $op $reply(crash@$k)",
+            },
+            .DeliverReq { service, op, refuse } => if refuse {
+                "deliver $service $op -> refused"
+            } else {
+                "deliver $service $op"
+            },
+            .Crash => "crash",
+        }
+    }
+}
+
+fn push_with_crashes(m: SagaModel, w: World, req: solution.Request, make_act: Option<u8> -> WorldAct, mut out: Vec<WorldAct>) {
+    out.push(make_act(.None))
+    if !m.allow_crash { return }
+    let tmp = w.code
+    let actions: Vec<solution.Action> = []
+    run_coordinator(m.bug, mut tmp, req, mut actions)
+    for k in 0..actions.len() {
+        out.push(make_act(.Some(k.to_u8())))
+    }
+}
+
+impl verify.Model<World, WorldAct> for SagaModel {
+    fn init(_m: Self, mut out: Vec<World>) {
+        out.push(world_init())
+    }
+
+    fn actions(m: Self, w: World, mut out: Vec<WorldAct>) {
+        let svcs: [solution.Service; 3] = [.Hotel, .Flight, .Card]
+        let ops: [solution.Op; 2] = [.Take, .Undo]
+        let replies: [solution.Reply; 4] = [.Held, .Refused, .Undone, .Unknown]
+
+        if !w.alive {
+            push_with_crashes(m, w, .Start(w.durable), { c => .Start { crash_at: c } }, mut out)
+        } else {
+            push_with_crashes(m, w, .Timer, { c => .Timer { crash_at: c } }, mut out)
+            if m.allow_abort {
+                push_with_crashes(m, w, .Abort, { c => .Abort { crash_at: c } }, mut out)
+            }
+            for si in 0..3 {
+                for oi in 0..2 {
+                    for ri in 0..4 {
+                        if (w.rep_sent & rep_bit(svcs[si], ops[oi], replies[ri])) != 0 {
+                            let s = svcs[si]
+                            let o = ops[oi]
+                            let r = replies[ri]
+                            push_with_crashes(
+                                m,
+                                w,
+                                .Recv { service: s, op: o, reply: r },
+                                { c => .Recv { service: s, op: o, reply: r, crash_at: c } },
+                                mut out,
+                            )
+                        }
+                    }
+                }
+            }
+            if m.allow_crash {
+                out.push(.Crash)
+            }
+        }
+
+        for si in 0..3 {
+            for oi in 0..2 {
+                let s = svcs[si]
+                let o = ops[oi]
+                if (w.req_sent & req_bit(s, o)) != 0 {
+                    out.push(.DeliverReq { service: s, op: o, refuse: false })
+                    if m.allow_refuse && o == .Take && get_svc(w, s) == .New {
+                        out.push(.DeliverReq { service: s, op: o, refuse: true })
+                    }
+                }
+            }
+        }
+    }
+
+    fn step(m: Self, w: World, act: WorldAct) -> Option<World> {
+        step_world(m, w, act)
+    }
+
+    fn check(_m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        if w.finished_booked && w.finished_failed {
+            broken.push(verify.FailureId.invariant("R6", verify.FailureKind.Custom("both booked and failed finished")))
+        }
+        if w.finished_booked && !(w.hotel == .Held && w.flight == .Held && w.card == .Held) {
+            broken.push(verify.FailureId.invariant("R1", verify.FailureKind.Custom("booked without all three held")))
+        }
+        if w.finished_failed && (w.hotel == .Held || w.flight == .Held || w.card == .Held) {
+            broken.push(verify.FailureId.invariant("R2", verify.FailureKind.Custom("failed with a service held")))
+        }
+        if w.pay_last_broken {
+            broken.push(verify.FailureId.invariant("R3", verify.FailureKind.Custom("card take sent before hotel and flight held")))
+        }
+        if w.must_fail_abort && w.finished_booked {
+            broken.push(verify.FailureId.invariant("R4", verify.FailureKind.Custom("booked despite handled early abort")))
+        }
+        if !w.any_refused && !w.any_aborted && w.finished_failed {
+            broken.push(verify.FailureId.invariant("R5", verify.FailureKind.Custom("failed without refusal or abort")))
+        }
+    }
+}
+
+fn explore_full(bug: PlantedBug) -> verify.Explored<World, WorldAct, verify.Exact<SagaModel, World>> {
+    let m = SagaModel { bug, allow_abort: true, allow_refuse: true, allow_crash: true }
+    verify.spec<SagaModel, World, WorldAct>(m).try_explore(.{
+        name: "saga_full",
+        deadlock: false,
+        max_states: .Some(500000),
+    })
+}
+
+fn finishes_within_40_timers(bug: PlantedBug, start: World, refuse_mask: u8) -> bool {
+    let w = start
+    if w.finished_booked || w.finished_failed { return true }
+    let timers: u64 = 0
+    while timers <= 40 {
+        let actions: Vec<solution.Action> = []
+        if !w.alive {
+            w.alive = true
+            run_coordinator(bug, mut w.code, .Start(w.durable), mut actions)
+        } else {
+            timers += 1
+            if timers > 40 { return false }
+            run_coordinator(bug, mut w.code, .Timer, mut actions)
+        }
+        let pending_reqs: Vec<solution.Action> = []
+        for i in 0..actions.len() {
+            match actions[i] {
+                .Send { service, op } => {
+                    pending_reqs.push(.Send { service, op })
+                },
+                .Persist(d) => { w.durable = d },
+                .Finish(o) => match o {
+                    .Booked => { w.finished_booked = true },
+                    .Failed => { w.finished_failed = true },
+                },
+            }
+        }
+        if w.finished_booked || w.finished_failed { return true }
+
+        let rounds: u64 = 0
+        while !pending_reqs.is_empty() && rounds < 16 {
+            rounds += 1
+            let next_reqs: Vec<solution.Action> = []
+            for i in 0..pending_reqs.len() {
+                if pending_reqs[i] is .Send { service, op } {
+                    let refuse = ((refuse_mask >> svc_idx(service).to_u8()) & 1u8) != 0
+                    let st = get_svc(w, service)
+                    let reply: solution.Reply = match op {
+                        .Take => match st {
+                            .New => if refuse {
+                                set_svc(mut w, service, .Refused)
+                                .Refused
+                            } else {
+                                set_svc(mut w, service, .Held)
+                                .Held
+                            },
+                            .Held => .Held,
+                            .Refused => .Refused,
+                            .Undone => .Undone,
+                        },
+                        .Undo => match st {
+                            .New => .Unknown,
+                            .Held => {
+                                set_svc(mut w, service, .Undone)
+                                .Undone
+                            },
+                            .Refused => .Refused,
+                            .Undone => .Undone,
+                        },
+                    }
+                    let rep_actions: Vec<solution.Action> = []
+                    run_coordinator(bug, mut w.code, .Recv { service, op, reply }, mut rep_actions)
+                    for j in 0..rep_actions.len() {
+                        match rep_actions[j] {
+                            .Send { service: s2, op: o2 } => next_reqs.push(.Send { service: s2, op: o2 }),
+                            .Persist(d) => { w.durable = d },
+                            .Finish(o) => match o {
+                                .Booked => { w.finished_booked = true },
+                                .Failed => { w.finished_failed = true },
+                            },
+                        }
+                    }
+                    if w.finished_booked || w.finished_failed { return true }
+                }
+            }
+            pending_reqs = next_reqs
+        }
+    }
+    w.finished_booked || w.finished_failed
+}
+
+test "saga: R1-R6 proved exhaustively over full adversary" {
+    let explored = explore_full(.None)
+    explored.verdict.assert_proved()
+}
+
+test "saga: R7 proved from every reachable state" {
+    let explored = explore_full(.None)
+    explored.verdict.assert_proved()
+    let n = explored.space.states_len()
+    for i in 0..n {
+        let .Some(w) = explored.space.get_cloned(i) else { assert false; continue }
+        for mask in 0u8..8u8 {
+            assert finishes_within_40_timers(.None, w, mask)
+        }
+    }
+}
+
+test "saga: planted bugs break R1-R6" {
+    verify.assert_all_break([
+        verify.breaks("R1_undo_after_booked", explore_full(.UndoAfterBooked).verdict, op: .Some("R1")),
+        verify.breaks("R2_finish_failed_early", explore_full(.FinishFailedEarly).verdict, op: .Some("R2")),
+        verify.breaks("R3_pay_before_both_held", explore_full(.PayBeforeBothHeld).verdict, op: .Some("R3")),
+        verify.breaks("R4_ignore_early_abort", explore_full(.IgnoreEarlyAbort).verdict, op: .Some("R4")),
+        verify.breaks("R5_fail_without_reason", explore_full(.FailWithoutReason).verdict, op: .Some("R5")),
+        verify.breaks("R6_double_finish", explore_full(.DoubleFinish).verdict, op: .Some("R6")),
+    ])
+}
+
+test "saga: planted bug breaks R7" {
+    let w = world_init()
+    w.alive = true
+    w.durable = .Canceling
+    w.code = solution.Machine { phase: .Canceling { hotel: .Unknown, flight: .Unknown } }
+    assert !finishes_within_40_timers(.HangInCanceling, w, 0)
+}
+
+fn wire_service_name(s: solution.Service) -> str {
+    match s {
+        .Hotel => "hotel",
+        .Flight => "flight",
+        .Card => "card",
+    }
+}
+
+fn wire_op_name(op: solution.Op) -> str {
+    match op {
+        .Take => "take",
+        .Undo => "undo",
+    }
+}
+
+fn wire_reply_name(r: solution.Reply) -> str {
+    match r {
+        .Held => "held",
+        .Refused => "refused",
+        .Undone => "undone",
+        .Unknown => "unknown",
+    }
+}
+
+fn parse_wire_svc(tok: str) -> Option<solution.Service> {
+    if tok == "hotel" { return .Some(.Hotel) }
+    if tok == "flight" { return .Some(.Flight) }
+    if tok == "card" { return .Some(.Card) }
+    .None
+}
+
+fn parse_wire_op(tok: str) -> Option<solution.Op> {
+    if tok == "take" { return .Some(.Take) }
+    if tok == "undo" { return .Some(.Undo) }
+    .None
+}
+
+fn check_wire_invariants(w: World) -> bool {
+    if w.finished_booked && w.finished_failed { return false }
+    if w.finished_booked && !(w.hotel == .Held && w.flight == .Held && w.card == .Held) { return false }
+    if w.finished_failed && (w.hotel == .Held || w.flight == .Held || w.card == .Held) { return false }
+    if w.pay_last_broken { return false }
+    if w.must_fail_abort && w.finished_booked { return false }
+    if !w.any_refused && !w.any_aborted && w.finished_failed { return false }
+    true
+}
+
+fn apply_wire_answer(mut w: World, mut blob: str, ans: str, crash_idx: Option<u64>, is_abort: bool) -> bool {
+    if ans == "-" {
+        if is_abort && crash_idx.is_none() && !w.card_take_sent {
+            w.must_fail_abort = true
+        }
+        if crash_idx.is_some() {
+            w.alive = false
+            w.code = solution.new()
+        }
+        return check_wire_invariants(w)
+    }
+    let parts = ans.split(";")
+    let limit = match crash_idx {
+        .None => parts.len(),
+        .Some(k) => if k < parts.len() { k } else { parts.len() },
+    }
+    let aborted_before_card = is_abort && crash_idx.is_none() && !w.card_take_sent
+    for i in 0..limit {
+        let toks = parts[i].split(" ")
+        if toks.is_empty() { return false }
+        let head = toks[0]
+        if head == "send" && toks.len() == 3 {
+            let .Some(s) = parse_wire_svc(toks[1]) else { return false }
+            let .Some(op) = parse_wire_op(toks[2]) else { return false }
+            if s == .Card && op == .Take {
+                w.card_take_sent = true
+                if !(w.hotel == .Held && w.flight == .Held) {
+                    w.pay_last_broken = true
+                }
+            }
+            w.req_sent = w.req_sent | req_bit(s, op)
+        } else if head == "persist" && toks.len() == 2 {
+            let b = toks[1]
+            if b.len() < 1 || b.len() > 1000 { return false }
+            blob = b.clone()
+        } else if head == "finish" && toks.len() == 2 {
+            if toks[1] == "booked" {
+                w.finished_booked = true
+            } else if toks[1] == "failed" {
+                w.finished_failed = true
+            } else {
+                return false
+            }
+        } else {
+            return false
+        }
+    }
+    if aborted_before_card {
+        w.must_fail_abort = true
+    }
+    if crash_idx.is_some() {
+        w.alive = false
+        w.code = solution.new()
+    }
+    check_wire_invariants(w)
+}
+
+test "saga: random 1000-case wire-protocol adversary" {
+    let svcs: [solution.Service; 3] = [.Hotel, .Flight, .Card]
+    let ops: [solution.Op; 2] = [.Take, .Undo]
+    let replies: [solution.Reply; 4] = [.Held, .Refused, .Undone, .Unknown]
+
+    verify.property(seed: 1, trials: 1000) { mut t =>
+        let w = world_init()
+        let blob = "-"
+        let steps = t.pick(40) + 1
+        let ok = true
+        for _ in 0..steps {
+            if !ok { break }
+            if !w.alive {
+                w.alive = true
+                let ans = solution.answer(mut w.code, "start $blob")
+                let crash_idx: Option<u64> = if t.pick(5) == 0 { .Some(t.pick(3)) } else { .None }
+                ok = apply_wire_answer(mut w, mut blob, ans, crash_idx, false)
+            } else {
+                let kind = t.pick(5)
+                if kind == 0 {
+                    let ans = solution.answer(mut w.code, "timer")
+                    let crash_idx: Option<u64> = if t.pick(5) == 0 { .Some(t.pick(3)) } else { .None }
+                    ok = apply_wire_answer(mut w, mut blob, ans, crash_idx, false)
+                } else if kind == 1 {
+                    w.any_aborted = true
+                    let ans = solution.answer(mut w.code, "abort")
+                    let crash_idx: Option<u64> = if t.pick(5) == 0 { .Some(t.pick(3)) } else { .None }
+                    ok = apply_wire_answer(mut w, mut blob, ans, crash_idx, true)
+                } else if kind == 2 {
+                    let s = svcs[t.pick(3)]
+                    let op = ops[t.pick(2)]
+                    if (w.req_sent & req_bit(s, op)) != 0 {
+                        let refuse = t.bool()
+                        let st = get_svc(w, s)
+                        let reply: solution.Reply = match op {
+                            .Take => match st {
+                                .New => if refuse {
+                                    set_svc(mut w, s, .Refused)
+                                    w.any_refused = true
+                                    .Refused
+                                } else {
+                                    set_svc(mut w, s, .Held)
+                                    .Held
+                                },
+                                .Held => .Held,
+                                .Refused => .Refused,
+                                .Undone => .Undone,
+                            },
+                            .Undo => match st {
+                                .New => .Unknown,
+                                .Held => {
+                                    set_svc(mut w, s, .Undone)
+                                    .Undone
+                                },
+                                .Refused => .Refused,
+                                .Undone => .Undone,
+                            },
+                        }
+                        w.rep_sent = w.rep_sent | rep_bit(s, op, reply)
+                        ok = check_wire_invariants(w)
+                    }
+                } else if kind == 3 {
+                    let s = svcs[t.pick(3)]
+                    let op = ops[t.pick(2)]
+                    let r = replies[t.pick(4)]
+                    if (w.rep_sent & rep_bit(s, op, r)) != 0 {
+                        let line = "recv ${wire_service_name(s)} ${wire_op_name(op)} ${wire_reply_name(r)}"
+                        let ans = solution.answer(mut w.code, line)
+                        let crash_idx: Option<u64> = if t.pick(5) == 0 { .Some(t.pick(3)) } else { .None }
+                        ok = apply_wire_answer(mut w, mut blob, ans, crash_idx, false)
+                    }
+                } else {
+                    w.alive = false
+                    w.code = solution.new()
+                }
+            }
+        }
+        if ok {
+            let mask = t.pick(8).to_u8()
+            ok = finishes_within_40_timers(.None, w, mask)
+        }
+        ok
+    }
+}

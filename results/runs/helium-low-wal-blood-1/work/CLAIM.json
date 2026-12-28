@@ -1,0 +1,18 @@
+{
+  "rules": {
+    "R1": { "status": "tested", "how": "Verified via 1000-trial random property test over put/del/batch with power loss simulation and roundtrip unit test." },
+    "R2": { "status": "tested", "how": "Verified via 1000-trial random property test crashing mid-request (including multi-key batch) and asserting either pre-state or post-state." },
+    "R3": { "status": "tested", "how": "Verified via 1000-trial random property test comparing get answers for all keys against the reference map." },
+    "R4": { "status": "tested", "how": "Verified via double power loss after open in the 1000-trial random property test." },
+    "R5": { "status": "tested", "how": "Verified total disk bytes <= 4096 after every reply in both the 1000-trial crash test and the 500-change workload test." },
+    "R6": { "status": "tested", "how": "Verified average bytes written per change <= 128 over 500 sequential changes in the workload test." },
+    "R7": { "status": "tested", "how": "Verified every request and open recovery completes within 200 disk operations in all tests." }
+  },
+  "bugs": [
+    {
+      "rule": "R1",
+      "found_by": "random test",
+      "what": "parse_wal called crc32 from offset 0 instead of the record start offset, causing every WAL record after the first to fail checksum verification on recovery."
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "rules": {
+    "R1": {"status":"proved","how":"Exhaustive interleavings on four objects and two apps over two collections, with a self-cycle or linked cycle, read then drop or relink, clear then allocate with every free choice, and one awaited app step per pause, check every free against reachability including pending results."},
+    "R2": {"status":"proved","how":"In the same four exhaustive scenarios, the model tracks garbage at each collection start until freed, clearing obligations on free so reuse is distinct, and checks the first deadline after collection two."},
+    "R3": {"status":"proved","how":"The same four exhaustive schedules check the exact slot and value of each put, the number of writes at completion and read answers against the observed get."},
+    "R4": {"status":"proved","how":"The same two-app four-object schedules count each app operation and value return against 40, supplemented by 1000 randomized workloads of 600 turns across the full size range."},
+    "R5": {"status":"proved","how":"The same four exhaustive scenarios count total and uninterrupted collector steps over two collections with the awaited app advancing at least once per pause, checking both limits."}
+  },
+  "bugs": [
+    {"rule":"R1","found_by":"reading","what":"The first draft reused the acknowledgement of the allocation store as the new object number instead of retaining the take result."},
+    {"rule":"R1","found_by":"reading","what":"The first log layout let a null read set the allocation word of object 16, risking a double free."}
+  ]
+}

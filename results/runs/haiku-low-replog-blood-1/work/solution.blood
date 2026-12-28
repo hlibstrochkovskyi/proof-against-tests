@@ -1,0 +1,305 @@
+namespace solution
+
+@derive(Copy, Eq)
+pub enum Role { Follower, Candidate, Leader }
+
+pub struct Entry {
+    term: u64
+    val: str
+}
+
+pub struct Machine {
+    me: u64
+    n: u64
+    started: bool
+    role: Role
+    term: u64
+    voted: u64
+    commit: u64
+    votes: u64
+    log: Vec<Entry>
+    next: [u64; 6]
+    matched: [u64; 6]
+}
+
+pub fn new() -> Machine {
+    Machine {
+        me: 0, n: 0, started: false, role: .Follower, term: 0, voted: 0, commit: 0,
+        votes: 0, log: [], next: [0, 0, 0, 0, 0, 0], matched: [0, 0, 0, 0, 0, 0],
+    }
+}
+
+fn num(s: str) -> u64 { std.num.parse_u64(s) ?? 0 }
+
+fn quorum(m: Machine) -> u64 { m.n / 2 + 1 }
+
+fn len_of(m: Machine) -> u64 { m.log.len() }
+
+fn term_at(m: Machine, i: u64) -> u64 {
+    if i == 0 { return 0 }
+    m.log[i - 1].term
+}
+
+fn has_vote(m: Machine, j: u64) -> bool { ((m.votes >> j) & 1) == 1 }
+
+fn vote_count(m: Machine) -> u64 {
+    let c: u64 = 0
+    for j in 1..(m.n + 1) {
+        if has_vote(m, j) { c += 1 }
+    }
+    c
+}
+
+fn encode_entries(m: Machine, from: u64) -> str {
+    let parts: Vec<str> = []
+    for i in from..len_of(m) {
+        parts.push("${m.log[i].term}:${m.log[i].val}")
+    }
+    std.text.join(parts, ".")
+}
+
+fn encode(m: Machine) -> str {
+    "${m.term},${m.voted},${m.commit},${encode_entries(m, 0)}"
+}
+
+fn decode_entries(mut m: Machine, text: str) {
+    if text.len() == 0 { return }
+    for part in text.split(".") {
+        let kv = part.split(":")
+        m.log.push(Entry { term: num(kv[0]), val: kv[1].clone() })
+    }
+}
+
+fn emit_commits(mut acts: Vec<str>, m: Machine, from: u64, to: u64) {
+    for i in from..to {
+        if m.log[i].val.len() > 0 {
+            acts.push("commit ${m.log[i].val}")
+        }
+    }
+}
+
+fn persist(mut acts: Vec<str>, m: Machine) {
+    acts.push("persist ${encode(m)}")
+}
+
+fn send(mut acts: Vec<str>, to: u64, payload: str) {
+    acts.push("send $to $payload")
+}
+
+fn send_all(mut acts: Vec<str>, m: Machine, payload: str) {
+    for j in 1..(m.n + 1) {
+        if j != m.me { send(mut acts, j, payload) }
+    }
+}
+
+fn step_down(mut m: Machine, t: u64) -> bool {
+    if t <= m.term { return false }
+    m.term = t
+    m.voted = 0
+    m.votes = 0
+    m.role = .Follower
+    true
+}
+
+fn become_leader(mut m: Machine, mut acts: Vec<str>) {
+    m.role = .Leader
+    let len = len_of(m)
+    for j in 1..(m.n + 1) {
+        m.next[j] = len + 1
+        m.matched[j] = 0
+    }
+    m.log.push(Entry { term: m.term, val: "" })
+    persist(mut acts, m)
+}
+
+fn on_timeout(mut m: Machine, mut acts: Vec<str>) {
+    if m.role is .Leader { return }
+    m.term += 1
+    m.role = .Candidate
+    m.voted = m.me
+    m.votes = 1 << m.me
+    persist(mut acts, m)
+    send_all(mut acts, m, "rv,${m.term},${len_of(m)},${term_at(m, len_of(m))}")
+}
+
+fn on_beat(m: Machine, mut acts: Vec<str>) {
+    if !(m.role is .Leader) { return }
+    for j in 1..(m.n + 1) {
+        if j == m.me { continue }
+        let prev = m.next[j] - 1
+        let payload = "ae,${m.term},${prev},${term_at(m, prev)},${m.commit},${encode_entries(m, prev)}"
+        send(mut acts, j, payload)
+    }
+}
+
+fn on_propose(mut m: Machine, value: str, mut acts: Vec<str>) {
+    if !(m.role is .Leader) {
+        acts.push("refuse")
+        return
+    }
+    acts.push("accept")
+    m.log.push(Entry { term: m.term, val: value.clone() })
+    persist(mut acts, m)
+}
+
+fn advance_commit(mut m: Machine, mut acts: Vec<str>) {
+    let len = len_of(m)
+    let n = len
+    while n > m.commit {
+        if term_at(m, n) == m.term {
+            let count: u64 = 1
+            for j in 1..(m.n + 1) {
+                if j != m.me && m.matched[j] >= n { count += 1 }
+            }
+            if count >= quorum(m) {
+                let old = m.commit
+                m.commit = n
+                persist(mut acts, m)
+                emit_commits(mut acts, m, old, n)
+                return
+            }
+        }
+        n -= 1
+    }
+}
+
+fn on_request_vote(mut m: Machine, from: u64, term: u64, last_idx: u64, last_term: u64, mut acts: Vec<str>) {
+    let dirty = step_down(mut m, term)
+    let len = len_of(m)
+    let mine = term_at(m, len)
+    let up_to_date = last_term > mine || (last_term == mine && last_idx >= len)
+    let granted = term == m.term && (m.voted == 0 || m.voted == from) && up_to_date
+    if granted {
+        m.voted = from
+        dirty = true
+    }
+    if dirty { persist(mut acts, m) }
+    let g: u64 = if granted { 1 } else { 0 }
+    send(mut acts, from, "rr,${m.term},${g}")
+}
+
+fn on_request_vote_reply(mut m: Machine, from: u64, term: u64, granted: bool, mut acts: Vec<str>) {
+    let dirty = step_down(mut m, term)
+    if dirty {
+        persist(mut acts, m)
+        return
+    }
+    if term == m.term && m.role is .Candidate && granted {
+        m.votes = m.votes | (1 << from)
+        if vote_count(m) >= quorum(m) {
+            become_leader(mut m, mut acts)
+        }
+    }
+}
+
+fn on_append(mut m: Machine, from: u64, term: u64, prev: u64, prev_term: u64, leader_commit: u64, entries: str, mut acts: Vec<str>) {
+    let dirty = step_down(mut m, term)
+    if term < m.term {
+        send(mut acts, from, "ar,${m.term},0,${len_of(m)}")
+        return
+    }
+    m.role = .Follower
+    if prev > len_of(m) || term_at(m, prev) != prev_term {
+        if dirty { persist(mut acts, m) }
+        send(mut acts, from, "ar,${m.term},0,${len_of(m)}")
+        return
+    }
+    let at = prev
+    if entries.len() > 0 {
+        for part in entries.split(".") {
+            let kv = part.split(":")
+            let e_term = num(kv[0])
+            if at < len_of(m) {
+                if m.log[at].term != e_term {
+                    while len_of(m) > at { let _gone = m.log.pop() ?? Entry { term: 0, val: "" } }
+                    m.log.push(Entry { term: e_term, val: kv[1].clone() })
+                    dirty = true
+                }
+            } else {
+                m.log.push(Entry { term: e_term, val: kv[1].clone() })
+                dirty = true
+            }
+            at += 1
+        }
+    }
+    let old = m.commit
+    if leader_commit > m.commit {
+        let target = if leader_commit < at { leader_commit } else { at }
+        if target > m.commit {
+            m.commit = target
+            dirty = true
+        }
+    }
+    if dirty { persist(mut acts, m) }
+    emit_commits(mut acts, m, old, m.commit)
+    send(mut acts, from, "ar,${m.term},1,${at}")
+}
+
+fn on_append_reply(mut m: Machine, from: u64, term: u64, success: bool, match_idx: u64, mut acts: Vec<str>) {
+    let dirty = step_down(mut m, term)
+    if dirty {
+        persist(mut acts, m)
+        return
+    }
+    if !(m.role is .Leader) || term != m.term { return }
+    if success {
+        if match_idx > m.matched[from] { m.matched[from] = match_idx }
+        m.next[from] = m.matched[from] + 1
+    } else {
+        let cap = match_idx + 1
+        let back = if m.next[from] > 1 { m.next[from] - 1 } else { 1 }
+        m.next[from] = if back < cap { back } else { cap }
+        if m.next[from] < 1 { m.next[from] = 1 }
+    }
+    advance_commit(mut m, mut acts)
+}
+
+fn on_recv(mut m: Machine, from: u64, payload: str, mut acts: Vec<str>) {
+    let f = payload.split(",")
+    if f[0] == "rv" {
+        on_request_vote(mut m, from, num(f[1]), num(f[2]), num(f[3]), mut acts)
+    } else if f[0] == "rr" {
+        on_request_vote_reply(mut m, from, num(f[1]), num(f[2]) == 1, mut acts)
+    } else if f[0] == "ae" {
+        on_append(mut m, from, num(f[1]), num(f[2]), num(f[3]), num(f[4]), f[5].clone(), mut acts)
+    } else if f[0] == "ar" {
+        on_append_reply(mut m, from, num(f[1]), num(f[2]) == 1, num(f[3]), mut acts)
+    }
+}
+
+fn start(mut m: Machine, me: u64, n: u64, blob: str, mut acts: Vec<str>) {
+    m.me = me
+    m.n = n
+    m.started = true
+    m.role = .Follower
+    m.votes = 0
+    if blob == "-" { return }
+    let f = blob.split(",")
+    m.term = num(f[0])
+    m.voted = num(f[1])
+    m.commit = num(f[2])
+    decode_entries(mut m, f[3].clone())
+    emit_commits(mut acts, m, 0, m.commit)
+}
+
+fn render(acts: Vec<str>) -> str {
+    if acts.len() == 0 { return "-" }
+    std.text.join(acts, ";")
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    let acts: Vec<str> = []
+    let p = line.split(" ")
+    if p[0] == "start" {
+        start(mut m, num(p[1]), num(p[2]), p[3].clone(), mut acts)
+    } else if p[0] == "timeout" {
+        on_timeout(mut m, mut acts)
+    } else if p[0] == "beat" {
+        on_beat(m, mut acts)
+    } else if p[0] == "recv" {
+        on_recv(mut m, num(p[1]), p[2].clone(), mut acts)
+    } else if p[0] == "propose" {
+        on_propose(mut m, p[1].clone(), mut acts)
+    }
+    render(acts)
+}

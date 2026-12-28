@@ -1,0 +1,310 @@
+namespace solution
+
+const WORD_STATE: u32 = 0
+const WORD_WRITER_SEQ: u32 = 1
+const WORD_READER_SEQ: u32 = 2
+const WORD_WAITING_READERS: u32 = 3
+
+const WRITER_LOCKED: u32 = 2147483648
+const WAITER_ONE: u32 = 65536
+const WAITER_MASK: u32 = 2147418112
+const READER_MASK: u32 = 65535
+const NO_LOCK_MASK: u32 = 2147549183
+const BLOCK_READ_MASK: u32 = 2147483648 | 2147418112
+const NEG_ONE: u32 = 4294967295
+const MAX_READERS_WAKE: u32 = 8
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Phase {
+    Idle,
+    LockReadLoadState,
+    LockReadCas,
+    LockReadAddWaiter,
+    LockReadLoadSeq,
+    LockReadCheckState,
+    LockReadWait,
+    LockReadDecWaiterRetry,
+    LockReadDecWaiterAfterWait,
+    UnlockReadAdd,
+    UnlockReadBumpSeq,
+    UnlockReadWake,
+    LockWriteFastCas,
+    LockWriteAddWaiter,
+    LockWriteLoadSeq,
+    LockWriteLoadState,
+    LockWriteCas,
+    LockWriteWait,
+    UnlockWriteClear,
+    UnlockWriteBumpWriterSeq,
+    UnlockWriteWakeWriter,
+    UnlockWriteLoadWaitingReaders,
+    UnlockWriteBumpReaderSeq,
+    UnlockWriteWakeReaders,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Machine {
+    pub phase: Phase,
+    pub saved_state: u32,
+    pub saved_seq: u32,
+}
+
+pub fn new() -> Machine {
+    Machine { phase: .Idle, saved_state: 0, saved_seq: 0 }
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Op {
+    Load(u32),
+    Store(u32, u32),
+    Cas(u32, u32, u32),
+    Add(u32, u32),
+    Wait(u32, u32),
+    Wake(u32, u32),
+    Done,
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Request {
+    LockRead,
+    UnlockRead,
+    LockWrite,
+    UnlockWrite,
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Reply {
+    Val(u32),
+    Ok,
+    Stale,
+    Woke,
+}
+
+fn parse_u32(s: str) -> u32 {
+    std.num.parse_u64(s).to_u32() catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+}
+
+fn parse_request(s: str) -> Request {
+    match s {
+        "lock_read" => .LockRead,
+        "unlock_read" => .UnlockRead,
+        "lock_write" => .LockWrite,
+        _ => .UnlockWrite,
+    }
+}
+
+fn parse_reply(s: str) -> Reply {
+    match s {
+        "ok" => .Ok,
+        "stale" => .Stale,
+        "woke" => .Woke,
+        _ => .Val(parse_u32(s)),
+    }
+}
+
+fn reply_val(r: Reply) -> u32 {
+    match r {
+        .Val(v) => v,
+        _ => 0,
+    }
+}
+
+fn format_op(op: Op) -> str {
+    match op {
+        .Load(w) => "load $w",
+        .Store(w, v) => "store $w $v",
+        .Cas(w, old, new) => "cas $w $old $new",
+        .Add(w, d) => "add $w $d",
+        .Wait(w, v) => "wait $w $v",
+        .Wake(w, n) => "wake $w $n",
+        .Done => "done",
+    }
+}
+
+pub fn begin(mut m: Machine, req: Request) -> Op {
+    match req {
+        .LockRead => {
+            m.phase = .LockReadLoadState
+            .Load(WORD_STATE)
+        },
+        .UnlockRead => {
+            m.phase = .UnlockReadAdd
+            .Add(WORD_STATE, NEG_ONE)
+        },
+        .LockWrite => {
+            m.phase = .LockWriteFastCas
+            .Cas(WORD_STATE, 0, WRITER_LOCKED)
+        },
+        .UnlockWrite => {
+            m.phase = .UnlockWriteClear
+            .Add(WORD_STATE, WRITER_LOCKED)
+        },
+    }
+}
+
+pub fn step(mut m: Machine, reply: Reply) -> Op {
+    match m.phase {
+        .Idle => .Done,
+        .LockReadLoadState => {
+            let s = reply_val(reply)
+            if (s & BLOCK_READ_MASK) == 0 {
+                m.saved_state = s
+                m.phase = .LockReadCas
+                .Cas(WORD_STATE, s, s + 1)
+            } else {
+                m.phase = .LockReadAddWaiter
+                .Add(WORD_WAITING_READERS, 1)
+            }
+        },
+        .LockReadCas => {
+            let seen = reply_val(reply)
+            if seen == m.saved_state {
+                m.phase = .Idle
+                .Done
+            } else {
+                m.phase = .LockReadLoadState
+                .Load(WORD_STATE)
+            }
+        },
+        .LockReadAddWaiter => {
+            m.phase = .LockReadLoadSeq
+            .Load(WORD_READER_SEQ)
+        },
+        .LockReadLoadSeq => {
+            m.saved_seq = reply_val(reply)
+            m.phase = .LockReadCheckState
+            .Load(WORD_STATE)
+        },
+        .LockReadCheckState => {
+            let s = reply_val(reply)
+            if (s & BLOCK_READ_MASK) == 0 {
+                m.phase = .LockReadDecWaiterRetry
+                .Add(WORD_WAITING_READERS, NEG_ONE)
+            } else {
+                m.phase = .LockReadWait
+                .Wait(WORD_READER_SEQ, m.saved_seq)
+            }
+        },
+        .LockReadWait => {
+            m.phase = .LockReadDecWaiterAfterWait
+            .Add(WORD_WAITING_READERS, NEG_ONE)
+        },
+        .LockReadDecWaiterRetry => {
+            m.phase = .LockReadLoadState
+            .Load(WORD_STATE)
+        },
+        .LockReadDecWaiterAfterWait => {
+            m.phase = .LockReadLoadState
+            .Load(WORD_STATE)
+        },
+        .UnlockReadAdd => {
+            let seen = reply_val(reply)
+            let readers = seen & READER_MASK
+            let waiters = seen & WAITER_MASK
+            if readers == 1 && waiters != 0 {
+                m.phase = .UnlockReadBumpSeq
+                .Add(WORD_WRITER_SEQ, 1)
+            } else {
+                m.phase = .Idle
+                .Done
+            }
+        },
+        .UnlockReadBumpSeq => {
+            m.phase = .UnlockReadWake
+            .Wake(WORD_WRITER_SEQ, 1)
+        },
+        .UnlockReadWake => {
+            m.phase = .Idle
+            .Done
+        },
+        .LockWriteFastCas => {
+            let seen = reply_val(reply)
+            if seen == 0 {
+                m.phase = .Idle
+                .Done
+            } else {
+                m.phase = .LockWriteAddWaiter
+                .Add(WORD_STATE, WAITER_ONE)
+            }
+        },
+        .LockWriteAddWaiter => {
+            m.phase = .LockWriteLoadSeq
+            .Load(WORD_WRITER_SEQ)
+        },
+        .LockWriteLoadSeq => {
+            m.saved_seq = reply_val(reply)
+            m.phase = .LockWriteLoadState
+            .Load(WORD_STATE)
+        },
+        .LockWriteLoadState => {
+            let s = reply_val(reply)
+            if (s & NO_LOCK_MASK) == 0 {
+                m.saved_state = s
+                m.phase = .LockWriteCas
+                let next_s = (s - WAITER_ONE) | WRITER_LOCKED
+                .Cas(WORD_STATE, s, next_s)
+            } else {
+                m.phase = .LockWriteWait
+                .Wait(WORD_WRITER_SEQ, m.saved_seq)
+            }
+        },
+        .LockWriteCas => {
+            let seen = reply_val(reply)
+            if seen == m.saved_state {
+                m.phase = .Idle
+                .Done
+            } else {
+                m.phase = .LockWriteLoadSeq
+                .Load(WORD_WRITER_SEQ)
+            }
+        },
+        .LockWriteWait => {
+            m.phase = .LockWriteLoadSeq
+            .Load(WORD_WRITER_SEQ)
+        },
+        .UnlockWriteClear => {
+            let seen = reply_val(reply)
+            if (seen & WAITER_MASK) != 0 {
+                m.phase = .UnlockWriteBumpWriterSeq
+                .Add(WORD_WRITER_SEQ, 1)
+            } else {
+                m.phase = .UnlockWriteLoadWaitingReaders
+                .Load(WORD_WAITING_READERS)
+            }
+        },
+        .UnlockWriteBumpWriterSeq => {
+            m.phase = .UnlockWriteWakeWriter
+            .Wake(WORD_WRITER_SEQ, 1)
+        },
+        .UnlockWriteWakeWriter => {
+            m.phase = .Idle
+            .Done
+        },
+        .UnlockWriteLoadWaitingReaders => {
+            let waiting = reply_val(reply)
+            if waiting > 0 {
+                m.phase = .UnlockWriteBumpReaderSeq
+                .Add(WORD_READER_SEQ, 1)
+            } else {
+                m.phase = .Idle
+                .Done
+            }
+        },
+        .UnlockWriteBumpReaderSeq => {
+            m.phase = .UnlockWriteWakeReaders
+            .Wake(WORD_READER_SEQ, MAX_READERS_WAKE)
+        },
+        .UnlockWriteWakeReaders => {
+            m.phase = .Idle
+            .Done
+        },
+    }
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    let op = match m.phase {
+        .Idle => begin(mut m, parse_request(line)),
+        _ => step(mut m, parse_reply(line)),
+    }
+    format_op(op)
+}

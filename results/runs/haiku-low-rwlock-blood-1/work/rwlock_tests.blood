@@ -1,0 +1,351 @@
+namespace rwlock_tests
+
+@derive(Copy, Eq, Hash)
+pub enum Kind { LockRead, UnlockRead, LockWrite, UnlockWrite }
+
+@derive(Copy, Eq, Hash)
+pub enum Hold { Free, Read, Write }
+
+@derive(Copy, Eq, Hash)
+pub enum Op { Load(u32), Cas(u32, u32, u32), Add(u32, u32), Wait(u32, u32), Wake(u32, u32), Done }
+
+@derive(Copy, Eq, Hash)
+pub struct Th {
+    m: solution.Machine,
+    op: Op,
+    inreq: bool,
+    kind: Kind,
+    sleeping: bool,
+    hold: Hold,
+    left: u32,
+    taint: bool,
+    mustw: bool,
+    got: bool,
+    solo: u32,
+    contended: bool,
+}
+
+@derive(Copy, Eq, Hash)
+pub struct World {
+    mem: [u32; 8],
+    th: [Th; 3],
+    bad: u32,
+}
+
+@derive(Copy, Eq, Hash)
+pub enum Act { Begin(u64, Kind), Exec(u64, u64), Spurious(u64) }
+
+@derive(Copy)
+pub struct Bench { left: [u32; 3] }
+
+fn nat(s: str) -> u32 {
+    let v: u64 = 0
+    for i in 0..s.len() {
+        let c: u64 = s.byte(i).to_u64()
+        v = v * 10 + (c - 48)
+    }
+    v.to_u32()
+}
+
+fn parse(s: str) -> Op {
+    if s == "done" { return .Done }
+    let p = s.split(" ")
+    if p[0] == "load" { return .Load(nat(p[1])) }
+    if p[0] == "cas" { return .Cas(nat(p[1]), nat(p[2]), nat(p[3])) }
+    if p[0] == "add" { return .Add(nat(p[1]), nat(p[2])) }
+    if p[0] == "wait" { return .Wait(nat(p[1]), nat(p[2])) }
+    .Wake(nat(p[1]), nat(p[2]))
+}
+
+fn request_line(k: Kind) -> str {
+    match k {
+        .LockRead => "lock_read",
+        .UnlockRead => "unlock_read",
+        .LockWrite => "lock_write",
+        .UnlockWrite => "unlock_write",
+    }
+}
+
+fn bit(mask: u64, u: u64) -> bool { ((mask >> u) & 1) == 1 }
+
+fn sleep_word(th: Th) -> u32 {
+    match th.op {
+        .Wait(w, _) => w,
+        _ => 99,
+    }
+}
+
+fn writer_inside(s: World) -> bool {
+    let found = false
+    for u in 0..3 {
+        let t = s.th[u]
+        if (t.inreq && t.kind == .LockWrite) || t.hold == .Write { found = true }
+    }
+    found
+}
+
+fn others_busy(s: World, me: u64) -> bool {
+    let busy = false
+    for u in 0..3 {
+        if u != me {
+            let t = s.th[u]
+            if t.inreq || t.hold != .Free { busy = true }
+        }
+    }
+    busy
+}
+
+fn bump(mut n: World, me: u64) -> World {
+    for u in 0..3 {
+        if u != me { n.th[u].solo = 0 }
+    }
+    let th = n.th[me]
+    if th.inreq && !th.sleeping {
+        if th.solo <= 40 { n.th[me].solo = th.solo + 1 }
+    } else {
+        n.th[me].solo = 0
+    }
+    for u in 0..3 {
+        if n.th[u].inreq && others_busy(n, u) { n.th[u].contended = true }
+    }
+    n
+}
+
+fn feed(mut n: World, me: u64, resp: str) -> World {
+    let mm = n.th[me].m
+    let out = solution.answer(mut mm, resp)
+    n.th[me].m = mm
+    n.th[me].op = parse(out)
+    n
+}
+
+fn begin(s: World, me: u64, k: Kind) -> Option<World> {
+    let n = s
+    let th = n.th[me]
+    if th.inreq || th.left == 0 { return .None }
+    if k == .LockRead || k == .LockWrite {
+        if th.hold != .Free { return .None }
+    }
+    if k == .UnlockRead && th.hold != .Read { return .None }
+    if k == .UnlockWrite && th.hold != .Write { return .None }
+    n.th[me].inreq = true
+    n.th[me].kind = k
+    n.th[me].left = th.left - 1
+    if k == .LockRead {
+        n.th[me].taint = writer_inside(s)
+        let mustw = false
+        for u in 0..3 {
+            if s.th[u].sleeping && s.th[u].kind == .LockWrite { mustw = true }
+        }
+        n.th[me].mustw = mustw
+        n.th[me].got = false
+    }
+    if k == .UnlockRead || k == .UnlockWrite { n.th[me].hold = .Free }
+    if k == .LockWrite {
+        for u in 0..3 {
+            if u != me && n.th[u].inreq && n.th[u].kind == .LockRead { n.th[u].taint = true }
+        }
+    }
+    let line = request_line(k)
+    let m2 = feed(mut n, me, line)
+    if k == .UnlockWrite { return exec(m2, me, 0) }
+    .Some(bump(mut m2, me))
+}
+
+fn wake_mask_ok(s: World, me: u64, w: u32, mask: u64, cap: u32) -> bool {
+    let avail: u32 = 0
+    let count: u32 = 0
+    for u in 0..3 {
+        if u != me && s.th[u].sleeping && sleep_word(s.th[u]) == w { avail += 1 }
+        if bit(mask, u) {
+            if u == me { return false }
+            if !(s.th[u].sleeping && sleep_word(s.th[u]) == w) { return false }
+            count += 1
+        }
+    }
+    let want = if avail < cap { avail } else { cap }
+    count == want
+}
+
+fn exec(s: World, me: u64, mask: u64) -> Option<World> {
+    let n = s
+    let th = n.th[me]
+    if !th.inreq || th.sleeping { return .None }
+    let next = n
+    match th.op {
+        .Load(w) => {
+            let seen = n.mem[w]
+            next = feed(mut next, me, "${seen}")
+        },
+        .Cas(w, old, new) => {
+            let seen = n.mem[w]
+            if seen == old { next.mem[w] = new }
+            next = feed(mut next, me, "${seen}")
+        },
+        .Add(w, d) => {
+            let seen = n.mem[w]
+            next.mem[w] = seen.wrapping_add(d)
+            next = feed(mut next, me, "${seen}")
+        },
+        .Wait(w, v) => {
+            if !th.contended { next.bad = next.bad | 2 }
+            if n.mem[w] != v {
+                next = feed(mut next, me, "stale")
+            } else {
+                next.th[me].sleeping = true
+            }
+        },
+        .Wake(w, cap) => {
+            if !th.contended { next.bad = next.bad | 2 }
+            if !wake_mask_ok(s, me, w, mask, cap) { return .None }
+            let count: u32 = 0
+            for u in 0..3 {
+                if bit(mask, u) {
+                    count += 1
+                    next.th[u].sleeping = false
+                    next = feed(mut next, u, "woke")
+                }
+            }
+            next = feed(mut next, me, "${count}")
+        },
+        .Done => {
+            next.th[me].inreq = false
+            if th.kind == .LockRead {
+                next.th[me].hold = .Read
+                if th.mustw && !th.got { next.bad = next.bad | 1 }
+            }
+            if th.kind == .LockWrite {
+                next.th[me].hold = .Write
+                for u in 0..3 {
+                    if next.th[u].inreq && next.th[u].kind == .LockRead { next.th[u].got = true }
+                }
+            }
+        },
+    }
+    .Some(bump(mut next, me))
+}
+
+fn spurious(s: World, me: u64) -> Option<World> {
+    let th = s.th[me]
+    if !th.inreq || !th.sleeping { return .None }
+    let next = s
+    next.th[me].sleeping = false
+    let m2 = feed(mut next, me, "woke")
+    .Some(bump(mut m2, me))
+}
+
+fn fresh(left: u32) -> Th {
+    Th { m: solution.new(), op: .Done, inreq: false, kind: .LockRead, sleeping: false, hold: .Free, left: left, taint: false, mustw: false, got: false, solo: 0, contended: false }
+}
+
+impl verify.Named<Act> for Bench {
+    fn action_name(_m: Self, a: Act) -> str {
+        match a {
+            .Begin(t, k) => "t$t begin ${request_line(k)}",
+            .Exec(t, mask) => "t$t step (mask $mask)",
+            .Spurious(t) => "t$t spurious wake",
+        }
+    }
+}
+
+impl verify.Model<World, Act> for Bench {
+    fn init(m: Self, mut out: Vec<World>) {
+        out.push(World {
+            mem: [0, 0, 0, 0, 0, 0, 0, 0],
+            th: [fresh(m.left[0]), fresh(m.left[1]), fresh(m.left[2])],
+            bad: 0,
+        })
+    }
+    fn actions(_m: Self, s: World, mut out: Vec<Act>) {
+        for t in 0..3 {
+            let th = s.th[t]
+            if !th.inreq && th.left > 0 {
+                if th.hold == .Free {
+                    out.push(.Begin(t, .LockRead))
+                    out.push(.Begin(t, .LockWrite))
+                }
+                if th.hold == .Read { out.push(.Begin(t, .UnlockRead)) }
+                if th.hold == .Write { out.push(.Begin(t, .UnlockWrite)) }
+            }
+            if th.inreq && th.sleeping { out.push(.Spurious(t)) }
+            if th.inreq && !th.sleeping {
+                match th.op {
+                    .Wake(w, cap) => {
+                        for mask in 0..8 {
+                            if wake_mask_ok(s, t, w, mask, cap) { out.push(.Exec(t, mask)) }
+                        }
+                    },
+                    _ => { out.push(.Exec(t, 0)) },
+                }
+            }
+        }
+    }
+    fn step(_m: Self, s: World, a: Act) -> Option<World> {
+        match a {
+            .Begin(t, k) => begin(s, t, k),
+            .Exec(t, mask) => exec(s, t, mask),
+            .Spurious(t) => spurious(s, t),
+        }
+    }
+    fn check(_m: Self, s: World, mut broken: Vec<verify.FailureId>) {
+        let writers: u32 = 0
+        let readers: u32 = 0
+        let all_done = true
+        let sleepers = false
+        for u in 0..3 {
+            let th = s.th[u]
+            if th.hold == .Write { writers += 1 }
+            if th.hold == .Read { readers += 1 }
+            if th.sleeping { sleepers = true } else if th.inreq || th.left > 0 { all_done = false }
+            if th.inreq && th.kind == .LockRead && th.sleeping && !th.taint {
+                broken.push(verify.FailureId.invariant("R3", verify.FailureKind.Custom("reader waits with no writer inside")))
+            }
+            if th.inreq && !th.sleeping && th.solo > 40 {
+                broken.push(verify.FailureId.invariant("R5", verify.FailureKind.Custom("thread spins for 40 steps")))
+            }
+        }
+        if writers > 1 || (writers == 1 && readers > 0) {
+            broken.push(verify.FailureId.invariant("R1", verify.FailureKind.Custom("two holders of the lock")))
+        }
+        if all_done && sleepers && writers + readers == 0 {
+            broken.push(verify.FailureId.invariant("R2", verify.FailureKind.Custom("a thread sleeps forever")))
+        }
+        if (s.bad & 1) != 0 {
+            broken.push(verify.FailureId.invariant("R4", verify.FailureKind.Custom("reader overtakes a waiting writer")))
+        }
+        if (s.bad & 2) != 0 {
+            broken.push(verify.FailureId.invariant("R6", verify.FailureKind.Custom("wait or wake while the lock is free")))
+        }
+    }
+}
+
+fn explore(move b: Bench) -> verify.Proof<Act> {
+    verify.spec<Bench, World, Act>(move b).try_explore(.{ name: "rwlock", deadlock: false }).verdict
+}
+
+test "rwlock: every schedule of three threads keeps R1 to R6" {
+    let proof = explore(Bench { left: [2, 2, 2] })
+    proof.assert_proved()
+}
+
+fn walk(mut t: std.Tape, m: Bench) -> bool {
+    let inits = Vec.new<World>()
+    verify.Model.init(m, mut inits)
+    let s = inits[0]
+    for _ in 0..400 {
+        let acts = Vec.new<Act>()
+        verify.Model.actions(m, s, mut acts)
+        if acts.len() == 0 { return true }
+        let pick = t.pick(acts.len())
+        let next = verify.Model.step(m, s, acts[pick])
+        if next is .Some(x) { s = x } else { return false }
+        let broken = Vec.new<verify.FailureId>()
+        verify.Model.check(m, s, mut broken)
+        if broken.len() > 0 { return false }
+    }
+    true
+}
+
+test "rwlock: random schedules with long requests keep R1 to R6" {
+    verify.property(seed: 11, trials: 1000) { mut t => walk(mut t, Bench { left: [8, 8, 8] }) }
+}

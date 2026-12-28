@@ -1,0 +1,15 @@
+{
+  "rules": {
+    "R1": { "status": "tested", "how": "Every acknowledged change is a checksummed log record synced before the reply, and recovery replays it; random power losses in the simulated disk never lost an acknowledged change, with the checksum as the only probabilistic step." },
+    "R2": { "status": "tested", "how": "A batch is one checksummed record, so a torn write is rejected whole; random crash tests accepted only the pre-state or the complete post-state of the interrupted request." },
+    "R3": { "status": "tested", "how": "The in-memory map is rebuilt from the snapshot and the generation-matched log, and every get in the random runs matched the model." },
+    "R4": { "status": "tested", "how": "Open syncs the directory and the truncated log before answering ready, and random crash tests after open saw the same state as before." },
+    "R5": { "status": "tested", "how": "The log is capped at 3000 bytes and the snapshot is at most about 350 bytes, so the files stay under 4096; the simulator checks the total after every reply." },
+    "R6": { "status": "tested", "how": "A record of a 6-entry batch is 108 bytes and a checkpoint is every roughly 2900 bytes of log; a 500-batch run wrote fewer than 128 bytes per batch." },
+    "R7": { "status": "tested", "how": "Each request uses at most about 9 disk operations, and open is 5 operations plus at most one more retry per crash; the simulator checks the 200 limit on every reply." }
+  },
+  "bugs": [
+    { "rule": "R1", "found_by": "random test", "what": "A fresh open created the log file after its only syncdir, so a power loss could drop the file and an acknowledged put with it; fixed by a second syncdir after the log is synced." },
+    { "rule": "other", "found_by": "compiler or lint", "what": "The generation field and locals were named gen, which is a reserved keyword in edition 2024, so the code did not compile; renamed to generation." }
+  ]
+}

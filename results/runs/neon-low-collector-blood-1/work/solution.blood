@@ -1,0 +1,721 @@
+namespace solution
+
+const W_EPOCH: u32 = 0
+
+fn w_reg(i: u8) -> u32 { 1 + i.to_u32() * 7 }
+fn w_app_epoch(i: u8) -> u32 { 2 + i.to_u32() * 7 }
+fn w_held(i: u8) -> u32 { 3 + i.to_u32() * 7 }
+fn w_alloc(i: u8, slot: u32) -> u32 { 4 + i.to_u32() * 7 + (slot & 1) }
+fn w_shade(i: u8, slot: u32) -> u32 { 6 + i.to_u32() * 7 + (slot & 1) }
+
+fn bit_of(o: u8) -> u32 {
+    let shift: u32 = o.to_u32()
+    1 << shift
+}
+
+fn clear_bit(mask: u32, o: u8) -> u32 {
+    let b = bit_of(o)
+    mask & (0xFFFFFFFF ^ b)
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Request {
+    App { id: u8, apps: u8, objects: u8 },
+    Collector { apps: u8, objects: u8 },
+    Read { obj: u8, field: u8 },
+    Write { obj: u8, field: u8, val: u8 },
+    New,
+    Drop { obj: u8 },
+    Rest,
+    Collect,
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Reply {
+    Ok,
+    Val(u32),
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Output {
+    Load(u32),
+    Store(u32, u32),
+    Get(u8, u8),
+    Put(u8, u8, u8),
+    Take,
+    Free(u8),
+    Pause,
+    Done,
+    DoneVal(u8),
+}
+
+@derive(Copy, Eq, Ord, Hash)
+enum AppReq {
+    Rest,
+    Drop(u8),
+    New,
+    Read(u8, u8),
+    Write(u8, u8, u8),
+}
+
+@derive(Copy, Eq, Ord, Hash)
+enum AppOp {
+    Idle,
+    InitWaitEpoch,
+    InitStoreEpoch,
+    InitStoreReg,
+    WaitEpoch(AppReq),
+    ClearShade(u32, AppReq),
+    AfterClearShade(u32, AppReq),
+    NewWaitTake(u32),
+    NewStoreHeld(u32, u8),
+    NewStoreAlloc(u32, u8),
+    ReadWaitGet(u32),
+    ReadStoreHeld(u32, u8),
+    WriteWaitOld(u32, u8, u8, u8),
+    WriteDoPut(u32, u8, u8, u8),
+    WaitStoreThenFinish(u32, Option<u8>),
+    WaitEpochStore(Option<u8>),
+}
+
+@derive(Copy, Eq, Ord, Hash)
+struct AppState {
+    id: u8,
+    apps: u8,
+    objects: u8,
+    held: u32,
+    epoch: u32,
+    cycle: u32,
+    alloc_even: u32,
+    alloc_odd: u32,
+    shade_even: u32,
+    shade_odd: u32,
+    op: AppOp,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+enum CollectPhase {
+    Idle,
+    Hs1CheckReg(u8),
+    Hs1CheckEpoch(u8),
+    Hs1Paused,
+    Scan1Reg(u8),
+    Scan1AllocPrev(u8),
+    Scan1AllocCurr(u8),
+    Scan1Held(u8),
+    Scan1Shade(u8),
+    Trace1Get0(u8),
+    Trace1Get1(u8),
+    Hs2CheckReg(u8),
+    Hs2CheckEpoch(u8),
+    Hs2Paused,
+    Scan2Reg(u8),
+    Scan2AllocCurr(u8),
+    Scan2Held(u8),
+    Scan2Shade(u8),
+    Trace2Get0(u8),
+    Trace2Get1(u8),
+    Sweep(u8),
+}
+
+@derive(Copy, Eq, Ord, Hash)
+struct CollectorState {
+    apps: u8,
+    objects: u8,
+    allocated: u32,
+    epoch: u32,
+    cycle: u32,
+    marked: u32,
+    scanned: u32,
+    phase: CollectPhase,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+enum Role {
+    Uninit,
+    App(AppState),
+    Collector(CollectorState),
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Machine {
+    role: Role,
+}
+
+pub fn new() -> Machine {
+    Machine { role: .Uninit }
+}
+
+pub fn is_idle(m: Machine) -> bool {
+    match m.role {
+        .Uninit => true,
+        .App(st) => st.op is .Idle,
+        .Collector(st) => st.phase is .Idle,
+    }
+}
+
+fn app_add_alloc(mut st: AppState, bit: u32) -> u32 {
+    if (st.cycle & 1) == 0 {
+        st.alloc_even = st.alloc_even | bit
+        st.alloc_even
+    } else {
+        st.alloc_odd = st.alloc_odd | bit
+        st.alloc_odd
+    }
+}
+
+fn app_add_shade(mut st: AppState, bit: u32) -> u32 {
+    if (st.cycle & 1) == 0 {
+        st.shade_even = st.shade_even | bit
+        st.shade_even
+    } else {
+        st.shade_odd = st.shade_odd | bit
+        st.shade_odd
+    }
+}
+
+fn app_finish_epoch(mut st: AppState, e: u32, res: Option<u8>) -> Output {
+    if e != st.epoch {
+        st.epoch = e
+        st.op = .WaitEpochStore(res)
+        .Store(w_app_epoch(st.id), e)
+    } else {
+        st.op = .Idle
+        match res {
+            .None => .Done,
+            .Some(v) => .DoneVal(v),
+        }
+    }
+}
+
+fn app_after_sync(mut st: AppState, e: u32, req: AppReq) -> Output {
+    match req {
+        .Rest => app_finish_epoch(mut st, e, .None),
+        .Drop(o) => {
+            if o != 1 {
+                st.held = clear_bit(st.held, o)
+            }
+            st.op = .WaitStoreThenFinish(e, .None)
+            .Store(w_held(st.id), st.held)
+        },
+        .New => {
+            st.op = .NewWaitTake(e)
+            .Take
+        },
+        .Read(o, f) => {
+            st.op = .ReadWaitGet(e)
+            .Get(o, f)
+        },
+        .Write(o, f, v) => {
+            st.op = .WriteWaitOld(e, o, f, v)
+            .Get(o, f)
+        },
+    }
+}
+
+fn step_app_reply(mut st: AppState, reply: Reply) -> Output {
+    let val: u32 = match reply {
+        .Val(v) => v,
+        .Ok => 0,
+    }
+    match st.op {
+        .Idle => .Done,
+        .InitWaitEpoch => {
+            st.epoch = val
+            st.cycle = (val + 1) / 2
+            st.op = .InitStoreEpoch
+            .Store(w_held(st.id), st.held)
+        },
+        .InitStoreEpoch => {
+            st.op = .InitStoreReg
+            .Store(w_app_epoch(st.id), st.epoch)
+        },
+        .InitStoreReg => {
+            st.op = .WaitEpochStore(.None)
+            .Store(w_reg(st.id), 1)
+        },
+        .WaitEpoch(req) => {
+            let new_cycle = (val + 1) / 2
+            if new_cycle != st.cycle {
+                st.cycle = new_cycle
+                if (new_cycle & 1) == 0 {
+                    st.alloc_even = 0
+                    st.shade_even = 0
+                } else {
+                    st.alloc_odd = 0
+                    st.shade_odd = 0
+                }
+                st.op = .ClearShade(val, req)
+                .Store(w_alloc(st.id, new_cycle), 0)
+            } else {
+                app_after_sync(mut st, val, req)
+            }
+        },
+        .ClearShade(e, req) => {
+            st.op = .AfterClearShade(e, req)
+            .Store(w_shade(st.id, st.cycle), 0)
+        },
+        .AfterClearShade(e, req) => app_after_sync(mut st, e, req),
+        .NewWaitTake(e) => {
+            let o = val.to_u8()
+            let b = bit_of(o)
+            st.held = st.held | b
+            let sh = app_add_shade(mut st, b)
+            let _ = app_add_alloc(mut st, b)
+            st.op = .NewStoreHeld(e, o)
+            .Store(w_shade(st.id, st.cycle), sh)
+        },
+        .NewStoreHeld(e, o) => {
+            st.op = .NewStoreAlloc(e, o)
+            .Store(w_held(st.id), st.held)
+        },
+        .NewStoreAlloc(e, o) => {
+            let al = if (st.cycle & 1) == 0 { st.alloc_even } else { st.alloc_odd }
+            st.op = .WaitStoreThenFinish(e, .Some(o))
+            .Store(w_alloc(st.id, st.cycle), al)
+        },
+        .ReadWaitGet(e) => {
+            let v = val.to_u8()
+            if v == 0 {
+                app_finish_epoch(mut st, e, .Some(0))
+            } else {
+                let b = bit_of(v)
+                st.held = st.held | b
+                let sh = app_add_shade(mut st, b)
+                st.op = .ReadStoreHeld(e, v)
+                .Store(w_shade(st.id, st.cycle), sh)
+            }
+        },
+        .ReadStoreHeld(e, v) => {
+            st.op = .WaitStoreThenFinish(e, .Some(v))
+            .Store(w_held(st.id), st.held)
+        },
+        .WriteWaitOld(e, o, f, v) => {
+            let old = val.to_u8()
+            let m_old: u32 = if old != 0 { bit_of(old) } else { 0 }
+            let m_v: u32 = if v != 0 { bit_of(v) } else { 0 }
+            let mask = m_old | m_v
+            if mask != 0 {
+                let sh = app_add_shade(mut st, mask)
+                st.op = .WriteDoPut(e, o, f, v)
+                .Store(w_shade(st.id, st.cycle), sh)
+            } else {
+                st.op = .WaitStoreThenFinish(e, .None)
+                .Put(o, f, v)
+            }
+        },
+        .WriteDoPut(e, o, f, v) => {
+            st.op = .WaitStoreThenFinish(e, .None)
+            .Put(o, f, v)
+        },
+        .WaitStoreThenFinish(e, res) => app_finish_epoch(mut st, e, res),
+        .WaitEpochStore(res) => {
+            st.op = .Idle
+            match res {
+                .None => .Done,
+                .Some(v) => .DoneVal(v),
+            }
+        },
+    }
+}
+
+fn next_unscanned(st: CollectorState) -> Option<u8> {
+    let todo = st.marked & (0xFFFFFFFF ^ st.scanned)
+    if todo == 0 { return .None }
+    for o in 1..=st.objects {
+        if (todo & bit_of(o)) != 0 {
+            return .Some(o)
+        }
+    }
+    .None
+}
+
+fn next_sweep(st: CollectorState, start: u8) -> Option<u8> {
+    let to_free = st.allocated & (0xFFFFFFFF ^ st.marked)
+    if to_free == 0 { return .None }
+    for o in start..=st.objects {
+        if (to_free & bit_of(o)) != 0 {
+            return .Some(o)
+        }
+    }
+    .None
+}
+
+fn start_trace1(mut st: CollectorState) -> Output {
+    match next_unscanned(st) {
+        .Some(o) => {
+            st.scanned = st.scanned | bit_of(o)
+            st.phase = .Trace1Get0(o)
+            .Get(o, 0)
+        },
+        .None => {
+            st.epoch += 1
+            st.phase = .Hs2CheckReg(0)
+            .Store(W_EPOCH, st.epoch)
+        },
+    }
+}
+
+fn start_trace2(mut st: CollectorState) -> Output {
+    match next_unscanned(st) {
+        .Some(o) => {
+            st.scanned = st.scanned | bit_of(o)
+            st.phase = .Trace2Get0(o)
+            .Get(o, 0)
+        },
+        .None => start_sweep(mut st, 1),
+    }
+}
+
+fn start_sweep(mut st: CollectorState, start: u8) -> Output {
+    if start > st.objects {
+        st.phase = .Idle
+        return .Done
+    }
+    match next_sweep(st, start) {
+        .Some(o) => {
+            st.allocated = clear_bit(st.allocated, o)
+            st.phase = .Sweep(o + 1)
+            .Free(o)
+        },
+        .None => {
+            st.phase = .Idle
+            .Done
+        },
+    }
+}
+
+fn step_collector_reply(mut st: CollectorState, reply: Reply) -> Output {
+    let val: u32 = match reply {
+        .Val(v) => v,
+        .Ok => 0,
+    }
+    match st.phase {
+        .Idle => .Done,
+        .Hs1CheckReg(i) => {
+            if i == 0 && reply is .Ok {
+                st.phase = .Hs1CheckReg(0)
+                return .Load(w_reg(0))
+            }
+            if val != 0 {
+                st.phase = .Hs1CheckEpoch(i)
+                .Load(w_app_epoch(i))
+            } else if i < st.apps {
+                st.phase = .Hs1CheckReg(i + 1)
+                .Load(w_reg(i + 1))
+            } else {
+                st.phase = .Scan1Reg(0)
+                .Load(w_reg(0))
+            }
+        },
+        .Hs1CheckEpoch(i) => {
+            if val < st.epoch {
+                st.phase = .Hs1Paused
+                .Pause
+            } else if i < st.apps {
+                st.phase = .Hs1CheckReg(i + 1)
+                .Load(w_reg(i + 1))
+            } else {
+                st.phase = .Scan1Reg(0)
+                .Load(w_reg(0))
+            }
+        },
+        .Hs1Paused => {
+            st.phase = .Hs1CheckReg(0)
+            .Load(w_reg(0))
+        },
+        .Scan1Reg(i) => {
+            if val != 0 {
+                st.phase = .Scan1AllocPrev(i)
+                .Load(w_alloc(i, st.cycle - 1))
+            } else if i < st.apps {
+                st.phase = .Scan1Reg(i + 1)
+                .Load(w_reg(i + 1))
+            } else {
+                start_trace1(mut st)
+            }
+        },
+        .Scan1AllocPrev(i) => {
+            st.allocated = st.allocated | val
+            st.phase = .Scan1AllocCurr(i)
+            .Load(w_alloc(i, st.cycle))
+        },
+        .Scan1AllocCurr(i) => {
+            st.allocated = st.allocated | val
+            st.phase = .Scan1Held(i)
+            .Load(w_held(i))
+        },
+        .Scan1Held(i) => {
+            st.marked = st.marked | val
+            st.phase = .Scan1Shade(i)
+            .Load(w_shade(i, st.cycle))
+        },
+        .Scan1Shade(i) => {
+            st.marked = st.marked | val
+            if i < st.apps {
+                st.phase = .Scan1Reg(i + 1)
+                .Load(w_reg(i + 1))
+            } else {
+                start_trace1(mut st)
+            }
+        },
+        .Trace1Get0(o) => {
+            if val != 0 {
+                st.marked = st.marked | bit_of(val.to_u8())
+            }
+            st.phase = .Trace1Get1(o)
+            .Get(o, 1)
+        },
+        .Trace1Get1(_o) => {
+            if val != 0 {
+                st.marked = st.marked | bit_of(val.to_u8())
+            }
+            start_trace1(mut st)
+        },
+        .Hs2CheckReg(i) => {
+            if i == 0 && reply is .Ok {
+                st.phase = .Hs2CheckReg(0)
+                return .Load(w_reg(0))
+            }
+            if val != 0 {
+                st.phase = .Hs2CheckEpoch(i)
+                .Load(w_app_epoch(i))
+            } else if i < st.apps {
+                st.phase = .Hs2CheckReg(i + 1)
+                .Load(w_reg(i + 1))
+            } else {
+                st.phase = .Scan2Reg(0)
+                .Load(w_reg(0))
+            }
+        },
+        .Hs2CheckEpoch(i) => {
+            if val < st.epoch {
+                st.phase = .Hs2Paused
+                .Pause
+            } else if i < st.apps {
+                st.phase = .Hs2CheckReg(i + 1)
+                .Load(w_reg(i + 1))
+            } else {
+                st.phase = .Scan2Reg(0)
+                .Load(w_reg(0))
+            }
+        },
+        .Hs2Paused => {
+            st.phase = .Hs2CheckReg(0)
+            .Load(w_reg(0))
+        },
+        .Scan2Reg(i) => {
+            if val != 0 {
+                st.phase = .Scan2AllocCurr(i)
+                .Load(w_alloc(i, st.cycle))
+            } else if i < st.apps {
+                st.phase = .Scan2Reg(i + 1)
+                .Load(w_reg(i + 1))
+            } else {
+                start_trace2(mut st)
+            }
+        },
+        .Scan2AllocCurr(i) => {
+            st.allocated = st.allocated | val
+            st.phase = .Scan2Held(i)
+            .Load(w_held(i))
+        },
+        .Scan2Held(i) => {
+            st.marked = st.marked | val
+            st.phase = .Scan2Shade(i)
+            .Load(w_shade(i, st.cycle))
+        },
+        .Scan2Shade(i) => {
+            st.marked = st.marked | val
+            if i < st.apps {
+                st.phase = .Scan2Reg(i + 1)
+                .Load(w_reg(i + 1))
+            } else {
+                start_trace2(mut st)
+            }
+        },
+        .Trace2Get0(o) => {
+            if val != 0 {
+                st.marked = st.marked | bit_of(val.to_u8())
+            }
+            st.phase = .Trace2Get1(o)
+            .Get(o, 1)
+        },
+        .Trace2Get1(_o) => {
+            if val != 0 {
+                st.marked = st.marked | bit_of(val.to_u8())
+            }
+            start_trace2(mut st)
+        },
+        .Sweep(next_o) => start_sweep(mut st, next_o),
+    }
+}
+
+pub fn step_request(mut m: Machine, req: Request) -> Output {
+    match req {
+        .App { id, apps, objects } => {
+            let st = AppState {
+                id,
+                apps,
+                objects,
+                held: 2,
+                epoch: 0,
+                cycle: 0,
+                alloc_even: 0,
+                alloc_odd: 0,
+                shade_even: 0,
+                shade_odd: 0,
+                op: .InitWaitEpoch,
+            }
+            m.role = .App(st)
+            .Load(W_EPOCH)
+        },
+        .Collector { apps, objects } => {
+            let st = CollectorState {
+                apps,
+                objects,
+                allocated: 2,
+                epoch: 0,
+                cycle: 0,
+                marked: 0,
+                scanned: 0,
+                phase: .Idle,
+            }
+            m.role = .Collector(st)
+            .Done
+        },
+        .Rest => match m.role {
+            .App(st) => {
+                let n = st
+                n.op = .WaitEpoch(.Rest)
+                m.role = .App(n)
+                .Load(W_EPOCH)
+            },
+            _ => .Done,
+        },
+        .Drop { obj } => match m.role {
+            .App(st) => {
+                let n = st
+                n.op = .WaitEpoch(.Drop(obj))
+                m.role = .App(n)
+                .Load(W_EPOCH)
+            },
+            _ => .Done,
+        },
+        .New => match m.role {
+            .App(st) => {
+                let n = st
+                n.op = .WaitEpoch(.New)
+                m.role = .App(n)
+                .Load(W_EPOCH)
+            },
+            _ => .Done,
+        },
+        .Read { obj, field } => match m.role {
+            .App(st) => {
+                let n = st
+                n.op = .WaitEpoch(.Read(obj, field))
+                m.role = .App(n)
+                .Load(W_EPOCH)
+            },
+            _ => .Done,
+        },
+        .Write { obj, field, val } => match m.role {
+            .App(st) => {
+                let n = st
+                n.op = .WaitEpoch(.Write(obj, field, val))
+                m.role = .App(n)
+                .Load(W_EPOCH)
+            },
+            _ => .Done,
+        },
+        .Collect => match m.role {
+            .Collector(st) => {
+                let n = st
+                n.cycle += 1
+                n.epoch += 1
+                n.marked = 2
+                n.scanned = 0
+                n.phase = .Hs1CheckReg(0)
+                m.role = .Collector(n)
+                .Store(W_EPOCH, n.epoch)
+            },
+            _ => .Done,
+        },
+    }
+}
+
+pub fn step_reply(mut m: Machine, reply: Reply) -> Output {
+    match m.role {
+        .App(st) => {
+            let n = st
+            let out = step_app_reply(mut n, reply)
+            m.role = .App(n)
+            out
+        },
+        .Collector(st) => {
+            let n = st
+            let out = step_collector_reply(mut n, reply)
+            m.role = .Collector(n)
+            out
+        },
+        .Uninit => .Done,
+    }
+}
+
+fn parse_u8_tok(s: str) -> u8 {
+    (std.num.parse_u64(s) ?? 0).to_u8()
+}
+
+fn parse_u32_tok(s: str) -> u32 {
+    (std.num.parse_u64(s) ?? 0).to_u32()
+}
+
+pub fn parse_request(line: str) -> Request {
+    let parts = line.split(" ")
+    let cmd = parts[0]
+    if cmd == "app" {
+        .App { id: parse_u8_tok(parts[1]), apps: parse_u8_tok(parts[2]), objects: parse_u8_tok(parts[3]) }
+    } else if cmd == "collector" {
+        .Collector { apps: parse_u8_tok(parts[1]), objects: parse_u8_tok(parts[2]) }
+    } else if cmd == "read" {
+        .Read { obj: parse_u8_tok(parts[1]), field: parse_u8_tok(parts[2]) }
+    } else if cmd == "write" {
+        .Write { obj: parse_u8_tok(parts[1]), field: parse_u8_tok(parts[2]), val: parse_u8_tok(parts[3]) }
+    } else if cmd == "new" {
+        .New
+    } else if cmd == "drop" {
+        .Drop { obj: parse_u8_tok(parts[1]) }
+    } else if cmd == "rest" {
+        .Rest
+    } else {
+        .Collect
+    }
+}
+
+pub fn parse_reply(line: str) -> Reply {
+    if line == "ok" { .Ok } else { .Val(parse_u32_tok(line)) }
+}
+
+pub fn format_output(out: Output) -> str {
+    match out {
+        .Load(w) => "load $w",
+        .Store(w, v) => "store $w $v",
+        .Get(o, f) => "get $o $f",
+        .Put(o, f, v) => "put $o $f $v",
+        .Take => "take",
+        .Free(o) => "free $o",
+        .Pause => "pause",
+        .Done => "done",
+        .DoneVal(v) => "done $v",
+    }
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    let out = if is_idle(m) {
+        step_request(mut m, parse_request(line))
+    } else {
+        step_reply(mut m, parse_reply(line))
+    }
+    format_output(out)
+}

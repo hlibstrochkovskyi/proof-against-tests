@@ -1,0 +1,25 @@
+{
+  "rules": {
+    "R1": {
+      "status": "tested",
+      "how": "Exhaustively model-checked across all interleavings of four 2-app/4-object concurrent hazard scenarios and verified with 4500 random adversarial proptest schedules across 1 to 4 apps and 4 to 16 objects."
+    },
+    "R2": {
+      "status": "tested",
+      "how": "Exhaustively model-checked across 2-app/4-object double-collection scenarios and verified with 4500 proptest schedules including sustained multi-collect churn, LIFO object reuse, and cyclic garbage."
+    },
+    "R3": {
+      "status": "proved",
+      "how": "By construction and exhaustive app state-space inspection, every read issues a single get and returns its exact value, every write issues a single put with its exact arguments, and no other operation writes heap fields."
+    },
+    "R4": {
+      "status": "proved",
+      "how": "App threads use only wait-free single-writer per-thread words without loops, and exhaustive exploration over all reachable app states and replies confirms every request finishes within 6 steps (limit 40)."
+    },
+    "R5": {
+      "status": "tested",
+      "how": "Verified across 1500 busy turn-taking proptest schedules (round-robin, all-apps-per-pause, single-app-per-pause), a 4-app/16-object worst-case test, and a 3000-step stall test to stay within 4000 steps per collect and 1500 steps without pause."
+    }
+  },
+  "bugs": []
+}

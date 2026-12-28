@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc d663e096d7dc3dbe3a95c81b60e4675f1ff8873be8cf1c3215a8b5587d43caae # shrinks to steps = [Timer, Exec, Exec, Exec, ToService(0, Deliver), ToMachine(0, Deliver), Timer]
+cc 024b07689b7712fdcbb4525925779c78556f0990bd8c7407015417aa72f9a04a # shrinks to accepts = (true, false, false), steps = []
+cc 3402d14318ac52e4876ce237bdff6a91bd360fb83e1bf74753eb1e4563cec72a # shrinks to accepts = (true, true, true), steps = [Abort, Timer, Timer, Timer]

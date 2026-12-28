@@ -1,0 +1,10 @@
+{
+  "rules": {
+    "R1": { "status": "tested", "how": "Random adversarial schedules with crashes and lost steps in a world of shared words and a heap check that free only hits unreachable, non-free objects and that answers never name objects freed since they were seen." },
+    "R2": { "status": "tested", "how": "Each collect records the garbage at its start, and the following collect must have freed every such object, checked over random schedules." },
+    "R3": { "status": "tested", "how": "The world checks that each write issues exactly one put with its own arguments, that reads return a value the field actually held, and that only puts change fields." },
+    "R4": { "status": "tested", "how": "The world counts each app request's own steps under random schedules and requires at most 40." },
+    "R5": { "status": "tested", "how": "Fair round-robin schedules require each collect within 4000 collector steps, and every schedule requires at most 1500 collector steps between pauses." }
+  },
+  "bugs": []
+}

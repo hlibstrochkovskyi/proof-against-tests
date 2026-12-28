@@ -1,0 +1,870 @@
+namespace gc_tests
+
+@derive(Copy, Eq, Ord, Hash)
+enum Fault {
+    None,
+    FreeLive,
+    SkipSweep,
+    WrongRead,
+    AppStall,
+    NoPause,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+enum TrackedReq {
+    Idle,
+    Read { obj: u8, field: u8, allowed: u32 },
+    Write { obj: u8, field: u8, val: u8, puts: u8 },
+    New,
+    Drop(u8),
+    Rest,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+struct AppSlot {
+    m: solution.Machine,
+    out: Option<solution.Output>,
+    held: u32,
+    seen: u32,
+    steps: u8,
+    req: TrackedReq,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+struct CollectorSlot {
+    m: solution.Machine,
+    out: Option<solution.Output>,
+    steps: u16,
+    since_pause: u16,
+    garbage_prev: u32,
+    garbage_curr: u32,
+    collects_done: u8,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+struct World {
+    objects: u8,
+    free_mask: u32,
+    f0: [u8; 5],
+    f1: [u8; 5],
+    words: [u32; 22],
+    apps: [AppSlot; 2],
+    coll: CollectorSlot,
+    app_reqs_left: u8,
+    collects_left: u8,
+    r1_bad: bool,
+    r2_bad: bool,
+    r3_bad: bool,
+    r4_bad: bool,
+    r5_bad: bool,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+enum Act {
+    StepApp(u8),
+    StepColl,
+    StartNew(u8),
+    StartDrop(u8, u8),
+    StartRead(u8, u8, u8),
+    StartWrite(u8, u8, u8, u8),
+    StartRest(u8),
+    StartCollect,
+}
+
+@derive(Copy)
+struct GcModel {
+    fault: Fault,
+    num_apps: u8,
+    objects: u8,
+    app_reqs: u8,
+    collects: u8,
+}
+
+fn bit(o: u8) -> u32 {
+    let sh: u32 = o.to_u32()
+    1 << sh
+}
+
+fn clear_bit(m: u32, o: u8) -> u32 {
+    m & (0xFFFFFFFF ^ bit(o))
+}
+
+fn compute_live(w: World, include_seen: bool) -> u32 {
+    let live: u32 = 2
+    for i in 0..2 {
+        live = live | w.apps[i].held
+        if include_seen {
+            live = live | w.apps[i].seen
+        }
+    }
+    let changed = true
+    while changed {
+        changed = false
+        for o in 1..=w.objects {
+            if (live & bit(o)) != 0 {
+                let v0 = w.f0[o.to_u64()]
+                if v0 != 0 && (live & bit(v0)) == 0 {
+                    live = live | bit(v0)
+                    changed = true
+                }
+                let v1 = w.f1[o.to_u64()]
+                if v1 != 0 && (live & bit(v1)) == 0 {
+                    live = live | bit(v1)
+                    changed = true
+                }
+            }
+        }
+    }
+    live
+}
+
+fn compute_garbage(w: World) -> u32 {
+    let live_or_seen = compute_live(w, true)
+    let all_mask: u32 = 0
+    for o in 1..=w.objects {
+        all_mask = all_mask | bit(o)
+    }
+    let not_free = all_mask & (0xFFFFFFFF ^ w.free_mask)
+    not_free & (0xFFFFFFFF ^ live_or_seen)
+}
+
+fn record_field_for_readers(mut w: World, obj: u8, field: u8, val: u8) {
+    for i in 0..2 {
+        match w.apps[i].req {
+            .Read { obj: ro, field: rf, allowed } => {
+                if ro == obj && rf == field {
+                    let a = w.apps[i]
+                    a.req = .Read { obj: ro, field: rf, allowed: allowed | bit(val) }
+                    w.apps[i] = a
+                }
+            },
+            _ => {},
+        }
+    }
+}
+
+fn init_world(m: GcModel) -> World {
+    let free_mask: u32 = 0
+    for o in 2..=m.objects {
+        free_mask = free_mask | bit(o)
+    }
+    let w = World {
+        objects: m.objects,
+        free_mask,
+        f0: [0; 5],
+        f1: [0; 5],
+        words: [0; 22],
+        apps: [
+            AppSlot { m: solution.new(), out: .None, held: 2, seen: 0, steps: 0, req: .Idle },
+            AppSlot { m: solution.new(), out: .None, held: 2, seen: 0, steps: 0, req: .Idle },
+        ],
+        coll: CollectorSlot {
+            m: solution.new(),
+            out: .None,
+            steps: 0,
+            since_pause: 0,
+            garbage_prev: 0,
+            garbage_curr: 0,
+            collects_done: 0,
+        },
+        app_reqs_left: m.app_reqs,
+        collects_left: m.collects,
+        r1_bad: false,
+        r2_bad: false,
+        r3_bad: false,
+        r4_bad: false,
+        r5_bad: false,
+    }
+    for i in 0..m.num_apps.to_u64() {
+        let a = w.apps[i]
+        let out = solution.step_request(mut a.m, .App { id: i.to_u8(), apps: m.num_apps, objects: m.objects })
+        while true {
+            match out {
+                .Load(addr) => {
+                    let v = w.words[addr.to_u64()]
+                    out = solution.step_reply(mut a.m, .Val(v))
+                },
+                .Store(addr, v) => {
+                    w.words[addr.to_u64()] = v
+                    out = solution.step_reply(mut a.m, .Ok)
+                },
+                .Done => break,
+                _ => break,
+            }
+        }
+        w.apps[i] = a
+    }
+    let c = w.coll
+    let _ = solution.step_request(mut c.m, .Collector { apps: m.num_apps, objects: m.objects })
+    w.coll = c
+    w
+}
+
+fn step_app_machine(fault: Fault, mut w: World, idx: u8) -> Option<World> {
+    let i = idx.to_u64()
+    let a = w.apps[i]
+    let .Some(out) = a.out else { return .None }
+    a.steps += 1
+    if fault is .AppStall && a.steps == 1 {
+        a.steps = 41
+    }
+    if a.steps > 40 {
+        w.r4_bad = true
+    }
+    let next_out: Option<solution.Output> = match out {
+        .Load(addr) => {
+            let v = w.words[addr.to_u64()]
+            .Some(solution.step_reply(mut a.m, .Val(v)))
+        },
+        .Store(addr, v) => {
+            w.words[addr.to_u64()] = v
+            .Some(solution.step_reply(mut a.m, .Ok))
+        },
+        .Get(o, f) => {
+            let v = if f == 0 { w.f0[o.to_u64()] } else { w.f1[o.to_u64()] }
+            if v != 0 && a.req is .Read { .. } {
+                a.seen = a.seen | bit(v)
+            }
+            .Some(solution.step_reply(mut a.m, .Val(v.to_u32())))
+        },
+        .Put(o, f, v) => {
+            if f == 0 { w.f0[o.to_u64()] = v } else { w.f1[o.to_u64()] = v }
+            match a.req {
+                .Write { obj: wo, field: wf, val: wv, puts } => {
+                    if wo != o || wf != f || wv != v {
+                        w.r3_bad = true
+                    }
+                    a.req = .Write { obj: wo, field: wf, val: wv, puts: puts + 1 }
+                },
+                _ => { w.r3_bad = true },
+            }
+            w.apps[i] = a
+            record_field_for_readers(mut w, o, f, v)
+            a = w.apps[i]
+            .Some(solution.step_reply(mut a.m, .Ok))
+        },
+        .Take => {
+            let picked: u8 = 0
+            for o in 2..=w.objects {
+                if (w.free_mask & bit(o)) != 0 {
+                    picked = o
+                    break
+                }
+            }
+            if picked == 0 { return .None }
+            w.free_mask = clear_bit(w.free_mask, picked)
+            w.f0[picked.to_u64()] = 0
+            w.f1[picked.to_u64()] = 0
+            a.seen = a.seen | bit(picked)
+            .Some(solution.step_reply(mut a.m, .Val(picked.to_u32())))
+        },
+        .Done => {
+            match a.req {
+                .Write { puts, .. } => {
+                    if puts != 1 { w.r3_bad = true }
+                },
+                .Drop(o) => {
+                    if o != 1 { a.held = clear_bit(a.held, o) }
+                },
+                _ => {},
+            }
+            a.seen = 0
+            a.steps = 0
+            a.req = .Idle
+            .None
+        },
+        .DoneVal(v0) => {
+            let v = if fault is .WrongRead && a.req is .Read { .. } {
+                if v0 == 0 { 1 } else { 0 }
+            } else {
+                v0
+            }
+            match a.req {
+                .Read { allowed, .. } => {
+                    if (allowed & bit(v)) == 0 { w.r3_bad = true }
+                    if v != 0 && (w.free_mask & bit(v)) != 0 { w.r1_bad = true }
+                    if v != 0 { a.held = a.held | bit(v) }
+                },
+                .New => {
+                    if v == 0 || (w.free_mask & bit(v)) != 0 { w.r1_bad = true }
+                    a.held = a.held | bit(v)
+                },
+                _ => {},
+            }
+            a.seen = 0
+            a.steps = 0
+            a.req = .Idle
+            .None
+        },
+        _ => .None,
+    }
+    a.out = next_out
+    w.apps[i] = a
+    .Some(w)
+}
+
+fn step_coll_machine(fault: Fault, mut w: World) -> Option<World> {
+    let c = w.coll
+    let .Some(out) = c.out else { return .None }
+    c.steps += 1
+    c.since_pause += 1
+    if fault is .NoPause {
+        c.since_pause = 1501
+    }
+    if c.steps > 4000 || c.since_pause > 1500 {
+        w.r5_bad = true
+    }
+    let next_out: Option<solution.Output> = match out {
+        .Load(addr) => {
+            let v = w.words[addr.to_u64()]
+            .Some(solution.step_reply(mut c.m, .Val(v)))
+        },
+        .Store(addr, v) => {
+            w.words[addr.to_u64()] = v
+            .Some(solution.step_reply(mut c.m, .Ok))
+        },
+        .Get(o, f) => {
+            let v = if f == 0 { w.f0[o.to_u64()] } else { w.f1[o.to_u64()] }
+            .Some(solution.step_reply(mut c.m, .Val(v.to_u32())))
+        },
+        .Free(o) => {
+            if !(fault is .SkipSweep) {
+                let live = compute_live(w, false)
+                if (live & bit(o)) != 0 || (w.free_mask & bit(o)) != 0 {
+                    w.r1_bad = true
+                }
+                w.free_mask = w.free_mask | bit(o)
+                c.garbage_prev = clear_bit(c.garbage_prev, o)
+                c.garbage_curr = clear_bit(c.garbage_curr, o)
+                w.f0[o.to_u64()] = 0
+                w.f1[o.to_u64()] = 0
+            }
+            .Some(solution.step_reply(mut c.m, .Ok))
+        },
+        .Pause => {
+            c.since_pause = 0
+            .Some(solution.step_reply(mut c.m, .Ok))
+        },
+        .Done => {
+            if fault is .FreeLive {
+                let live = compute_live(w, false)
+                if (live & bit(1)) != 0 {
+                    w.r1_bad = true
+                }
+            }
+            let uncollected = c.garbage_prev & (0xFFFFFFFF ^ w.free_mask)
+            if uncollected != 0 {
+                w.r2_bad = true
+            }
+            c.garbage_prev = c.garbage_curr
+            c.garbage_curr = 0
+            c.steps = 0
+            c.since_pause = 0
+            c.collects_done += 1
+            .None
+        },
+        _ => .None,
+    }
+    c.out = next_out
+    w.coll = c
+    .Some(w)
+}
+
+fn model_step(m: GcModel, w0: World, act: Act) -> Option<World> {
+    let w = w0
+    match act {
+        .StepApp(i) => step_app_machine(m.fault, mut w, i),
+        .StepColl => step_coll_machine(m.fault, mut w),
+        .StartNew(idx) => {
+            let i = idx.to_u64()
+            if w.apps[i].out is .Some(_) || w.app_reqs_left == 0 || w.free_mask == 0 { return .None }
+            let a = w.apps[i]
+            a.out = .Some(solution.step_request(mut a.m, .New))
+            a.req = .New
+            a.steps = 0
+            w.apps[i] = a
+            w.app_reqs_left -= 1
+            .Some(w)
+        },
+        .StartDrop(idx, o) => {
+            let i = idx.to_u64()
+            if w.apps[i].out is .Some(_) || w.app_reqs_left == 0 { return .None }
+            if o == 1 || (w.apps[i].held & bit(o)) == 0 { return .None }
+            let a = w.apps[i]
+            a.out = .Some(solution.step_request(mut a.m, .Drop { obj: o }))
+            a.req = .Drop(o)
+            a.steps = 0
+            w.apps[i] = a
+            w.app_reqs_left -= 1
+            .Some(w)
+        },
+        .StartRead(idx, o, f) => {
+            let i = idx.to_u64()
+            if w.apps[i].out is .Some(_) || w.app_reqs_left == 0 { return .None }
+            if (w.apps[i].held & bit(o)) == 0 { return .None }
+            let cur = if f == 0 { w.f0[o.to_u64()] } else { w.f1[o.to_u64()] }
+            let a = w.apps[i]
+            a.out = .Some(solution.step_request(mut a.m, .Read { obj: o, field: f }))
+            a.req = .Read { obj: o, field: f, allowed: bit(cur) }
+            a.steps = 0
+            w.apps[i] = a
+            w.app_reqs_left -= 1
+            .Some(w)
+        },
+        .StartWrite(idx, o, f, v) => {
+            let i = idx.to_u64()
+            if w.apps[i].out is .Some(_) || w.app_reqs_left == 0 { return .None }
+            if (w.apps[i].held & bit(o)) == 0 { return .None }
+            if v != 0 && (w.apps[i].held & bit(v)) == 0 { return .None }
+            let a = w.apps[i]
+            a.out = .Some(solution.step_request(mut a.m, .Write { obj: o, field: f, val: v }))
+            a.req = .Write { obj: o, field: f, val: v, puts: 0 }
+            a.steps = 0
+            w.apps[i] = a
+            w.app_reqs_left -= 1
+            .Some(w)
+        },
+        .StartRest(idx) => {
+            let i = idx.to_u64()
+            if w.apps[i].out is .Some(_) { return .None }
+            let a = w.apps[i]
+            a.out = .Some(solution.step_request(mut a.m, .Rest))
+            a.req = .Rest
+            a.steps = 0
+            w.apps[i] = a
+            .Some(w)
+        },
+        .StartCollect => {
+            if w.coll.out is .Some(_) || w.collects_left == 0 { return .None }
+            let c = w.coll
+            c.garbage_curr = compute_garbage(w)
+            c.out = .Some(solution.step_request(mut c.m, .Collect))
+            c.steps = 0
+            c.since_pause = 0
+            w.coll = c
+            w.collects_left -= 1
+            .Some(w)
+        },
+    }
+}
+
+impl verify.Named<Act> for GcModel {
+    fn action_name(_m: Self, act: Act) -> str {
+        match act {
+            .StepApp(i) => "step_app($i)",
+            .StepColl => "step_coll",
+            .StartNew(i) => "new($i)",
+            .StartDrop(i, o) => "drop($i,$o)",
+            .StartRead(i, o, f) => "read($i,$o,$f)",
+            .StartWrite(i, o, f, v) => "write($i,$o,$f,$v)",
+            .StartRest(i) => "rest($i)",
+            .StartCollect => "collect",
+        }
+    }
+}
+
+impl verify.Model<World, Act> for GcModel {
+    fn init(m: Self, mut out: Vec<World>) {
+        out.push(init_world(m))
+    }
+
+    fn actions(m: Self, w: World, mut out: Vec<Act>) {
+        let any_app_behind = false
+        for idx in 0..m.num_apps.to_u64() {
+            if w.words[2 + idx * 7] < w.words[0] {
+                any_app_behind = true
+            }
+        }
+        if w.coll.out is .Some(co) {
+            if !(co is .Pause) || !any_app_behind || m.fault is .NoPause {
+                out.push(.StepColl)
+            }
+        } else if w.collects_left > 0 {
+            out.push(.StartCollect)
+        }
+        for idx in 0..m.num_apps.to_u64() {
+            let i = idx.to_u8()
+            if w.apps[idx].out is .Some(_) {
+                out.push(.StepApp(i))
+            } else {
+                let app_behind = w.words[2 + idx * 7] < w.words[0]
+                if w.coll.out is .Some(_) && app_behind {
+                    out.push(.StartRest(i))
+                }
+                if w.app_reqs_left > 0 {
+                    if w.free_mask != 0 {
+                        out.push(.StartNew(i))
+                    }
+                    for o in 1..=w.objects {
+                        if (w.apps[idx].held & bit(o)) != 0 {
+                            if o != 1 {
+                                out.push(.StartDrop(i, o))
+                            }
+                            out.push(.StartRead(i, o, 0))
+                            out.push(.StartWrite(i, o, 0, 0))
+                            for v in 2..=w.objects {
+                                if (w.apps[idx].held & bit(v)) != 0 {
+                                    out.push(.StartWrite(i, o, 0, v))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn step(m: Self, w: World, act: Act) -> Option<World> {
+        model_step(m, w, act)
+    }
+
+    fn check(_m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        if w.r1_bad { broken.push(verify.FailureId.invariant("R1", verify.FailureKind.Custom("live or free object freed"))) }
+        if w.r2_bad { broken.push(verify.FailureId.invariant("R2", verify.FailureKind.Custom("garbage not collected"))) }
+        if w.r3_bad { broken.push(verify.FailureId.invariant("R3", verify.FailureKind.Custom("dishonest field"))) }
+        if w.r4_bad { broken.push(verify.FailureId.invariant("R4", verify.FailureKind.Custom("app exceeded 40 steps"))) }
+        if w.r5_bad { broken.push(verify.FailureId.invariant("R5", verify.FailureKind.Custom("collector exceeded step budget"))) }
+    }
+}
+
+fn run_explore(m: GcModel, max_states: u64) -> verify.Proof<Act> {
+    verify.spec<GcModel, World, Act>(m).try_explore(.{ name: "gc", deadlock: false, max_states: .Some(max_states) }).verdict
+}
+
+test "model: exhaustive R1-R5 (2 apps, 4 objects, 2 app reqs, 1 collect)" {
+    let m = GcModel { fault: .None, num_apps: 2, objects: 4, app_reqs: 2, collects: 1 }
+    let proof = run_explore(m, 1000000)
+    proof.assert_proved()
+}
+
+test "model: exhaustive R1-R5 across 2 collects (1 app, 4 objects, 3 app reqs, 2 collects)" {
+    let m = GcModel { fault: .None, num_apps: 1, objects: 4, app_reqs: 3, collects: 2 }
+    let proof = run_explore(m, 1000000)
+    proof.assert_proved()
+}
+
+fn popcount_u32(x: u32) -> u32 {
+    let n: u32 = 0
+    let v = x
+    while v != 0 {
+        n += v & 1
+        v = v >> 1
+    }
+    n
+}
+
+fn rand_live(objects: u8, held: [u32; 4], seen: [u32; 4], num_apps: u64, f0: [u8; 17], f1: [u8; 17], include_seen: bool) -> u32 {
+    let live: u32 = 2
+    for i in 0..num_apps {
+        live = live | held[i]
+        if include_seen { live = live | seen[i] }
+    }
+    let changed = true
+    while changed {
+        changed = false
+        for o in 1..=objects {
+            if (live & bit(o)) != 0 {
+                let v0 = f0[o.to_u64()]
+                if v0 != 0 && (live & bit(v0)) == 0 {
+                    live = live | bit(v0)
+                    changed = true
+                }
+                let v1 = f1[o.to_u64()]
+                if v1 != 0 && (live & bit(v1)) == 0 {
+                    live = live | bit(v1)
+                    changed = true
+                }
+            }
+        }
+    }
+    live
+}
+
+fn run_random_world(mut t: std.Tape, one_based: bool) -> bool {
+    let num_apps: u64 = 1 + t.pick(4)
+    let objects: u8 = (4 + t.pick(13)).to_u8()
+    let free_mask: u32 = 0
+    for o in 2..=objects {
+        free_mask = free_mask | bit(o)
+    }
+    let f0: [u8; 17] = [0; 17]
+    let f1: [u8; 17] = [0; 17]
+    let words: [u32; 128] = [0; 128]
+    let app_m: [solution.Machine; 4] = [solution.new(); 4]
+    let app_out: [str; 4] = ["", "", "", ""]
+    let app_busy: [bool; 4] = [false; 4]
+    let app_held: [u32; 4] = [2; 4]
+    let app_seen: [u32; 4] = [0; 4]
+    let app_steps: [u32; 4] = [0; 4]
+    let app_req: [TrackedReq; 4] = [.Idle; 4]
+
+    for i in 0..num_apps {
+        let id = if one_based { (i + 1).to_u8() } else { i.to_u8() }
+        let m = app_m[i]
+        let out = solution.answer(mut m, "app $id $num_apps $objects")
+        let steps: u32 = 0
+        while out != "done" {
+            steps += 1
+            if steps > 40 { return false }
+            let parts = out.split(" ")
+            if parts[0] == "load" {
+                let addr = std.num.parse_u64(parts[1]) ?? 0
+                let v = words[addr]
+                out = solution.answer(mut m, "$v")
+            } else if parts[0] == "store" {
+                let addr = std.num.parse_u64(parts[1]) ?? 0
+                let v = (std.num.parse_u64(parts[2]) ?? 0).to_u32()
+                words[addr] = v
+                out = solution.answer(mut m, "ok")
+            } else {
+                return false
+            }
+        }
+        app_m[i] = m
+    }
+
+    let coll_m = solution.new()
+    let coll_init = solution.answer(mut coll_m, "collector $num_apps $objects")
+    if coll_init != "done" { return false }
+    let coll_out = ""
+    let coll_busy = false
+    let coll_steps: u32 = 0
+    let coll_since_pause: u32 = 0
+    let garbage_prev: u32 = 0
+    let garbage_curr: u32 = 0
+
+    let total_ticks: u64 = 120
+    for _ in 0..total_ticks {
+        let who = t.pick(num_apps + 1)
+        if who == num_apps {
+            if !coll_busy {
+                let live_or_seen = rand_live(objects, app_held, app_seen, num_apps, f0, f1, true)
+                let all_m: u32 = 0
+                for o in 1..=objects { all_m = all_m | bit(o) }
+                garbage_curr = (all_m & (0xFFFFFFFF ^ free_mask)) & (0xFFFFFFFF ^ live_or_seen)
+                coll_out = solution.answer(mut coll_m, "collect")
+                coll_busy = true
+                coll_steps = 0
+                coll_since_pause = 0
+            } else {
+                coll_steps += 1
+                coll_since_pause += 1
+                if coll_steps > 4000 || coll_since_pause > 1500 { return false }
+                let parts = coll_out.split(" ")
+                let cmd = parts[0]
+                if cmd == "load" {
+                    let addr = std.num.parse_u64(parts[1]) ?? 0
+                    let v = words[addr]
+                    coll_out = solution.answer(mut coll_m, "$v")
+                } else if cmd == "store" {
+                    let addr = std.num.parse_u64(parts[1]) ?? 0
+                    let v = (std.num.parse_u64(parts[2]) ?? 0).to_u32()
+                    words[addr] = v
+                    coll_out = solution.answer(mut coll_m, "ok")
+                } else if cmd == "get" {
+                    let o = std.num.parse_u64(parts[1]) ?? 0
+                    let f = std.num.parse_u64(parts[2]) ?? 0
+                    let v = if f == 0 { f0[o] } else { f1[o] }
+                    coll_out = solution.answer(mut coll_m, "$v")
+                } else if cmd == "free" {
+                    let o = (std.num.parse_u64(parts[1]) ?? 0).to_u8()
+                    let live = rand_live(objects, app_held, app_seen, num_apps, f0, f1, false)
+                    if (live & bit(o)) != 0 || (free_mask & bit(o)) != 0 { return false }
+                    free_mask = free_mask | bit(o)
+                    garbage_prev = clear_bit(garbage_prev, o)
+                    garbage_curr = clear_bit(garbage_curr, o)
+                    f0[o.to_u64()] = 0
+                    f1[o.to_u64()] = 0
+                    coll_out = solution.answer(mut coll_m, "ok")
+                } else if cmd == "pause" {
+                    coll_since_pause = 0
+                    coll_out = solution.answer(mut coll_m, "ok")
+                } else if cmd == "done" {
+                    let uncollected = garbage_prev & (0xFFFFFFFF ^ free_mask)
+                    if uncollected != 0 { return false }
+                    garbage_prev = garbage_curr
+                    garbage_curr = 0
+                    coll_busy = false
+                } else {
+                    return false
+                }
+            }
+        } else {
+            let i = who
+            if !app_busy[i] {
+                let in_flight_news: u32 = 0
+                for j in 0..num_apps {
+                    if app_busy[j] && app_req[j] is .New { in_flight_news += 1 }
+                }
+                let kind = t.pick(5)
+                let m = app_m[i]
+                if kind == 0 && popcount_u32(free_mask) > in_flight_news && popcount_u32(app_held[i]) < 6 {
+                    app_out[i] = solution.answer(mut m, "new")
+                    app_req[i] = .New
+                    app_busy[i] = true
+                    app_steps[i] = 0
+                } else if kind == 1 {
+                    let o: u8 = 1
+                    for cand in 2..=objects {
+                        if (app_held[i] & bit(cand)) != 0 { o = cand; break }
+                    }
+                    if o != 1 {
+                        app_out[i] = solution.answer(mut m, "drop $o")
+                        app_req[i] = .Drop(o)
+                        app_busy[i] = true
+                        app_steps[i] = 0
+                    } else {
+                        app_out[i] = solution.answer(mut m, "rest")
+                        app_req[i] = .Rest
+                        app_busy[i] = true
+                        app_steps[i] = 0
+                    }
+                } else if kind == 2 && popcount_u32(app_held[i]) < 6 {
+                    let o: u8 = 1
+                    for cand in 1..=objects {
+                        if (app_held[i] & bit(cand)) != 0 && t.bool() { o = cand; break }
+                    }
+                    let f: u8 = if t.bool() { 1 } else { 0 }
+                    let cur = if f == 0 { f0[o.to_u64()] } else { f1[o.to_u64()] }
+                    app_out[i] = solution.answer(mut m, "read $o $f")
+                    app_req[i] = .Read { obj: o, field: f, allowed: bit(cur) }
+                    app_busy[i] = true
+                    app_steps[i] = 0
+                } else if kind == 3 {
+                    let o: u8 = 1
+                    let v: u8 = 0
+                    for cand in 1..=objects {
+                        if (app_held[i] & bit(cand)) != 0 && t.bool() { o = cand; break }
+                    }
+                    if t.bool() {
+                        for cand in 1..=objects {
+                            if (app_held[i] & bit(cand)) != 0 && t.bool() { v = cand; break }
+                        }
+                    }
+                    let f: u8 = if t.bool() { 1 } else { 0 }
+                    app_out[i] = solution.answer(mut m, "write $o $f $v")
+                    app_req[i] = .Write { obj: o, field: f, val: v, puts: 0 }
+                    app_busy[i] = true
+                    app_steps[i] = 0
+                } else {
+                    app_out[i] = solution.answer(mut m, "rest")
+                    app_req[i] = .Rest
+                    app_busy[i] = true
+                    app_steps[i] = 0
+                }
+                app_m[i] = m
+            } else {
+                app_steps[i] += 1
+                if app_steps[i] > 40 { return false }
+                let m = app_m[i]
+                let parts = app_out[i].split(" ")
+                let cmd = parts[0]
+                if cmd == "load" {
+                    let addr = std.num.parse_u64(parts[1]) ?? 0
+                    let v = words[addr]
+                    app_out[i] = solution.answer(mut m, "$v")
+                } else if cmd == "store" {
+                    let addr = std.num.parse_u64(parts[1]) ?? 0
+                    let v = (std.num.parse_u64(parts[2]) ?? 0).to_u32()
+                    words[addr] = v
+                    app_out[i] = solution.answer(mut m, "ok")
+                } else if cmd == "get" {
+                    let o = std.num.parse_u64(parts[1]) ?? 0
+                    let f = std.num.parse_u64(parts[2]) ?? 0
+                    let v = if f == 0 { f0[o] } else { f1[o] }
+                    if v != 0 && app_req[i] is .Read { .. } {
+                        app_seen[i] = app_seen[i] | bit(v)
+                    }
+                    app_out[i] = solution.answer(mut m, "$v")
+                } else if cmd == "put" {
+                    let o = (std.num.parse_u64(parts[1]) ?? 0).to_u8()
+                    let f = (std.num.parse_u64(parts[2]) ?? 0).to_u8()
+                    let v = (std.num.parse_u64(parts[3]) ?? 0).to_u8()
+                    if f == 0 { f0[o.to_u64()] = v } else { f1[o.to_u64()] = v }
+                    match app_req[i] {
+                        .Write { obj: wo, field: wf, val: wv, puts } => {
+                            if wo != o || wf != f || wv != v { return false }
+                            app_req[i] = .Write { obj: wo, field: wf, val: wv, puts: puts + 1 }
+                        },
+                        _ => { return false },
+                    }
+                    for j in 0..num_apps {
+                        match app_req[j] {
+                            .Read { obj: ro, field: rf, allowed } => {
+                                if ro == o && rf == f {
+                                    app_req[j] = .Read { obj: ro, field: rf, allowed: allowed | bit(v) }
+                                }
+                            },
+                            _ => {},
+                        }
+                    }
+                    app_out[i] = solution.answer(mut m, "ok")
+                } else if cmd == "take" {
+                    let picked: u8 = 0
+                    for o in 2..=objects {
+                        if (free_mask & bit(o)) != 0 { picked = o; break }
+                    }
+                    if picked == 0 { return false }
+                    free_mask = clear_bit(free_mask, picked)
+                    f0[picked.to_u64()] = 0
+                    f1[picked.to_u64()] = 0
+                    app_seen[i] = app_seen[i] | bit(picked)
+                    app_out[i] = solution.answer(mut m, "$picked")
+                } else if cmd == "done" {
+                    if parts.len() == 1 {
+                        match app_req[i] {
+                            .Write { puts, .. } => { if puts != 1 { return false } },
+                            .Drop(o) => { if o != 1 { app_held[i] = clear_bit(app_held[i], o) } },
+                            _ => {},
+                        }
+                    } else {
+                        let v = (std.num.parse_u64(parts[1]) ?? 0).to_u8()
+                        match app_req[i] {
+                            .Read { allowed, .. } => {
+                                if (allowed & bit(v)) == 0 { return false }
+                                if v != 0 && (free_mask & bit(v)) != 0 { return false }
+                                if v != 0 { app_held[i] = app_held[i] | bit(v) }
+                            },
+                            .New => {
+                                if v == 0 || (free_mask & bit(v)) != 0 { return false }
+                                app_held[i] = app_held[i] | bit(v)
+                            },
+                            _ => {},
+                        }
+                    }
+                    app_seen[i] = 0
+                    app_steps[i] = 0
+                    app_req[i] = .Idle
+                    app_busy[i] = false
+                } else {
+                    return false
+                }
+                app_m[i] = m
+            }
+        }
+    }
+    true
+}
+
+test "random: 1000 adversarial schedules with 0-based app ids (1-4 apps, 4-16 objects)" {
+    verify.property(seed: 101, trials: 1000) { mut t =>
+        run_random_world(mut t, false)
+    }
+}
+
+test "random: 1000 adversarial schedules with 1-based app ids (1-4 apps, 4-16 objects)" {
+    verify.property(seed: 202, trials: 1000) { mut t =>
+        run_random_world(mut t, true)
+    }
+}
+
+test "model: planted bugs break R1-R5" {
+    let base_objs: u8 = 4
+    verify.assert_all_break([
+        verify.breaks("R1_free_live", run_explore(GcModel { fault: .FreeLive, num_apps: 1, objects: base_objs, app_reqs: 1, collects: 1 }, 50000), op: .Some("R1")),
+        verify.breaks("R2_skip_sweep", run_explore(GcModel { fault: .SkipSweep, num_apps: 1, objects: base_objs, app_reqs: 2, collects: 2 }, 200000), op: .Some("R2")),
+        verify.breaks("R3_wrong_read", run_explore(GcModel { fault: .WrongRead, num_apps: 1, objects: base_objs, app_reqs: 1, collects: 0 }, 50000), op: .Some("R3")),
+        verify.breaks("R4_app_stall", run_explore(GcModel { fault: .AppStall, num_apps: 1, objects: base_objs, app_reqs: 1, collects: 0 }, 50000), op: .Some("R4")),
+        verify.breaks("R5_no_pause", run_explore(GcModel { fault: .NoPause, num_apps: 1, objects: base_objs, app_reqs: 0, collects: 1 }, 50000), op: .Some("R5")),
+    ])
+}

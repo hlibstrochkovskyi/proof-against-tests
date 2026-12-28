@@ -1,0 +1,251 @@
+namespace solution
+
+pub const TAIL: u64 = 326
+pub const HEAD: u64 = 327
+pub const TAKEN: u64 = 161
+pub const EMPTY: u64 = 322
+pub const CELLS: u64 = 161
+
+@derive(Copy)
+pub enum Op {
+    Load { w: u64 },
+    Store { w: u64, v: u64 },
+    Cas { w: u64, old: u64, next: u64 },
+    Save { w: u64 },
+}
+
+@derive(Copy)
+pub enum PowerCut { Lost }
+
+@derive(Copy)
+pub struct Machine { thread: u64, seq: u64 }
+
+pub fn new() -> Machine { Machine { thread: 0, seq: 0 } }
+
+pub struct Mem {
+    pub sim: bool,
+    lines: Vec<str>,
+    next: u64,
+    partial: std.bytes.Bytes,
+    pub cur: Vec<u64>,
+    pub dur: Vec<u64>,
+    pub left: u64,
+    pub seed: u64,
+    pub ops: u64,
+    pub saves: u64,
+}
+
+pub fn new_real() -> Mem {
+    Mem { sim: false, lines: Vec.new(), next: 0, partial: std.bytes.Bytes.new(), cur: Vec.new(), dur: Vec.new(), left: 0, seed: 0, ops: 0, saves: 0 }
+}
+
+fn num(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 48 && b <= 57 { n = n * 10 + b.to_u64() - 48 }
+    }
+    n
+}
+
+pub fn field(line: str, k: u64) -> u64 {
+    let f: u64 = 0
+    let n: u64 = 0
+    for i in 0..line.len() {
+        let b = line.byte(i)
+        if b == ' ' {
+            if f == k { return n }
+            f += 1
+            n = 0
+        } else {
+            n = n * 10 + b.to_u64() - 48
+        }
+    }
+    n
+}
+
+fn fill(mut mem: Mem) -> bool needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let input = std.bytes.Bytes.new()
+    if std.sys.Stdio.read_in(mut input)? == 0 { return false }
+    mem.lines.clear()
+    mem.next = 0
+    for i in 0..input.len() {
+        let b = input.view_of()[i]
+        if b == '\n' {
+            mem.lines.push(mem.partial.to_str()?)
+            mem.partial.clear()
+        } else {
+            mem.partial.push_byte(b)
+        }
+    }
+    true
+}
+
+pub fn next_line(mut mem: Mem) -> Option<str> needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    while mem.next >= mem.lines.len() {
+        if !fill(mut mem)? { return .None }
+    }
+    let line = mem.lines.get_cloned(mem.next)
+    mem.next += 1
+    line
+}
+
+fn reply(mut mem: Mem) -> u64 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    match next_line(mut mem)? {
+        .Some(s) => num(s),
+        .None => 0,
+    }
+}
+
+fn sim_exec(mut mem: Mem, op: Op) -> u64 fails { PowerCut } {
+    if mem.left == 0 { fail .Lost }
+    mem.left -= 1
+    mem.ops += 1
+    match op {
+        .Load { w } => mem.cur[w],
+        .Store { w, v } => {
+            mem.cur[w] = v
+            0
+        },
+        .Cas { w, old, next } => {
+            let seen = mem.cur[w]
+            if seen == old { mem.cur[w] = next }
+            seen
+        },
+        .Save { w } => {
+            mem.saves += 1
+            mem.dur[w] = mem.cur[w]
+            0
+        },
+    }
+}
+
+pub fn exec(mut mem: Mem, op: Op) -> u64 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, PowerCut } {
+    if mem.sim { return sim_exec(mut mem, op)? }
+    match op {
+        .Load { w } => {
+            std.sys.Stdio.write_out("load $w\n")?
+            reply(mut mem)?
+        },
+        .Store { w, v } => {
+            std.sys.Stdio.write_out("store $w $v\n")?
+            let _ = reply(mut mem)?
+            0
+        },
+        .Cas { w, old, next } => {
+            std.sys.Stdio.write_out("cas $w $old $next\n")?
+            reply(mut mem)?
+        },
+        .Save { w } => {
+            std.sys.Stdio.write_out("save $w\n")?
+            let _ = reply(mut mem)?
+            0
+        },
+    }
+}
+
+fn put(mut m: Machine, mut mem: Mem, v: u64) -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, PowerCut } {
+    let s = m.seq + 1
+    m.seq = s
+    let code = v * 256 + m.thread * 64 + s
+    let done = false
+    while !done {
+        let t = exec(mut mem, .Load { w: TAIL })?
+        let x = exec(mut mem, .Load { w: t })?
+        if x != 0 {
+            let _ = exec(mut mem, .Save { w: t })?
+            let _ = exec(mut mem, .Cas { w: TAIL, old: t, next: t + 1 })?
+            let _ = exec(mut mem, .Save { w: TAIL })?
+        } else {
+            if t > 0 { let _ = exec(mut mem, .Save { w: t - 1 })? }
+            let seen = exec(mut mem, .Cas { w: t, old: 0, next: code })?
+            if seen == 0 {
+                let _ = exec(mut mem, .Save { w: t })?
+                let _ = exec(mut mem, .Cas { w: TAIL, old: t, next: t + 1 })?
+                let _ = exec(mut mem, .Save { w: TAIL })?
+                done = true
+            }
+        }
+    }
+    "done"
+}
+
+fn take(mut m: Machine, mut mem: Mem) -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, PowerCut } {
+    let s = m.seq + 1
+    m.seq = s
+    let answer: u64 = 0
+    let done = false
+    while !done {
+        let h = exec(mut mem, .Load { w: HEAD })?
+        let x = exec(mut mem, .Load { w: h })?
+        if x == 0 {
+            let _ = exec(mut mem, .Store { w: EMPTY + m.thread, v: s })?
+            let _ = exec(mut mem, .Save { w: EMPTY + m.thread })?
+            done = true
+        } else {
+            let _ = exec(mut mem, .Save { w: h })?
+            let tk = exec(mut mem, .Load { w: TAKEN + h })?
+            if tk != 0 {
+                let _ = exec(mut mem, .Save { w: TAKEN + h })?
+                let _ = exec(mut mem, .Cas { w: HEAD, old: h, next: h + 1 })?
+                let _ = exec(mut mem, .Save { w: HEAD })?
+            } else {
+                let seen = exec(mut mem, .Cas { w: TAKEN + h, old: 0, next: m.thread * 64 + s })?
+                if seen == 0 {
+                    let _ = exec(mut mem, .Save { w: TAKEN + h })?
+                    let _ = exec(mut mem, .Cas { w: HEAD, old: h, next: h + 1 })?
+                    let _ = exec(mut mem, .Save { w: HEAD })?
+                    answer = x / 256
+                    done = true
+                }
+            }
+        }
+    }
+    "done $answer"
+}
+
+fn start(mut m: Machine, mut mem: Mem, i: u64) -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, PowerCut } {
+    m.thread = i
+    let best: u64 = 0
+    let kind: u64 = 0
+    let cell: u64 = 0
+    for c in 0..CELLS {
+        let x = exec(mut mem, .Load { w: c })?
+        if x != 0 && (x / 64) % 4 == i && x % 64 > best {
+            best = x % 64
+            kind = 1
+            cell = c
+        }
+        let y = exec(mut mem, .Load { w: TAKEN + c })?
+        if y != 0 && y / 64 == i && y % 64 > best {
+            best = y % 64
+            kind = 2
+            cell = c
+        }
+    }
+    let e = exec(mut mem, .Load { w: EMPTY + i })?
+    if e > best {
+        best = e
+        kind = 3
+    }
+    let r: u64 = 0
+    if kind == 1 {
+        let _ = exec(mut mem, .Save { w: cell })?
+    }
+    if kind == 2 {
+        let _ = exec(mut mem, .Save { w: TAKEN + cell })?
+        r = exec(mut mem, .Load { w: cell })? / 256
+    }
+    if kind == 3 {
+        let _ = exec(mut mem, .Save { w: EMPTY + i })?
+    }
+    m.seq = best
+    "ready $best $r"
+}
+
+pub fn answer(mut m: Machine, mut mem: Mem, line: str) -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, PowerCut } {
+    let c = line.byte(0)
+    if c == 's' { return start(mut m, mut mem, field(line, 1))? }
+    if c == 'p' { return put(mut m, mut mem, field(line, 1))? }
+    take(mut m, mut mem)?
+}

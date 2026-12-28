@@ -1,0 +1,28 @@
+{
+ "agent": {
+  "cost": null,
+  "ended": "success",
+  "tokens": {
+   "cached": 2141110,
+   "input": 2284148,
+   "output": 58157
+  },
+  "turns": 41,
+  "words": "Implemented the crash-safe key-value store in [solution.blood](file:///home/user/.cache/verify-bench/runs/helium-low-wal-blood-1/work/solution.blood), replaced `example_tests.blood` with [solution_tests.blood](file:///home/user/.cache/verify-bench/runs/helium-low-wal-blood-1/work/solution_tests.blood), and recorded verification claims in [CLAIM.json](file:///home/user/.cache/verify-bench/runs/helium-low-wal-blood-1/work/CLAIM.json).\n\n### Summary\n- **Design:** Append-only, 4-byte-padded WAL (`wal`) with CRC32 checksums and monotonic sequence numbers, paired with atomic checkpointing (`tmp` \u2192 `sync tmp` \u2192 `rename tmp db` \u2192 `syncdir` \u2192 `trunc wal 0` \u2192 `sync wal`) triggered when `wal_len >= 2560` bytes. Each `batch` is written as a single WAL record so all operations apply atomically on recovery. `open` reads `db` and replays valid `wal` records with `seq > base_seq`, truncating any partial/corrupted tail and syncing `wal`.\n- **Bug found & fixed:** The 1000-trial random crash-recovery test caught that `parse_wal` called `crc32` from offset `0` instead of the record start offset `off`, causing every WAL record after the first to fail checksum verification on recovery. Fixed `crc32` to accept `(data, start, end)`.\n- **Verification:** `./check.sh` passed cleanly:\n  - `blood check`: ok\n  - `blood lint`: 0 findings\n  - `blood test --release`: 3/3 passed (1000-trial random crash-recovery property test over `put`/`del`/`batch` with double-crash stability checks, 500-change bounded space/writing test, and roundtrip unit test)\n  - `blood build -o ./solution.bin`: ok\n  - `python3 claim.py`: ok\n"
+ },
+ "arm": "blood",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "ok: check\nok: 0 lint findings\nok listed=0 picked=3 executed=3 passed=3 failed=0 skipped=0 refused=0\nok: built app.main -> ./solution.bin\ncheck: everything passed\n"
+ },
+ "effort": "low",
+ "exit": 0,
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "helium",
+ "rep": 1,
+ "seconds": 334,
+ "task": "wal",
+ "timed_out": false
+}

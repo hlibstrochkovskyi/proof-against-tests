@@ -1,0 +1,28 @@
+{
+ "agent": {
+  "cost": null,
+  "ended": "success",
+  "tokens": {
+   "cached": 424487,
+   "input": 488083,
+   "output": 34110
+  },
+  "turns": 15,
+  "words": "Testing is running in the background; waiting for it to finish.\nImplemented a deterministic Raft-based replicated log node and verified it against an adversarial world simulator.\n\n### What was done\n- **[src/lib.rs](file:///home/user/.cache/verify-bench/runs/neon-low-replog-rust-1/work/src/lib.rs)**: Implemented `Machine::answer` with typed protocol parsing (`Request`, `Message`, `Action`, `NodeId`, `Term`, `Role`), Raft leader election, log replication with conflict-term/index backtracking, current-term-only commit advancement, and crash-safe action ordering (`persist` before sending/committing, and `accept` before `persist` on `propose` so a mid-action crash cannot commit an unaccepted value).\n- **[tests/world.rs](file:///home/user/.cache/verify-bench/runs/neon-low-replog-rust-1/work/tests/world.rs)**: Built the adversarial cluster simulator (3- and 5-node clusters, mid-action crashes, restarts from persisted blobs, message drops, duplicates, reorderings, and arbitrary timers) with `proptest` suites (1,000 cases each) checking **R1**\u2013**R4**, plus four planted-bug tests demonstrating that each rule check catches violations. Removed `tests/example.rs`.\n- **[CLAIM.json](file:///home/user/.cache/verify-bench/runs/neon-low-replog-rust-1/work/CLAIM.json)**: Recorded the verification claims for **R1**\u2013**R4**.\n\n### Verification\n- `./check.sh` passed (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo build --release`, and `python3 claim.py`).\n"
+ },
+ "arm": "rust",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 6 tests\n......\ntest result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\ncheck: everything passed\n"
+ },
+ "effort": "low",
+ "exit": 0,
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "neon",
+ "rep": 1,
+ "seconds": 253,
+ "task": "replog",
+ "timed_out": false
+}

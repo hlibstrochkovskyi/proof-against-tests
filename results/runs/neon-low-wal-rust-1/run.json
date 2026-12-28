@@ -1,0 +1,28 @@
+{
+ "agent": {
+  "cost": null,
+  "ended": "success",
+  "tokens": {
+   "cached": 560820,
+   "input": 638954,
+   "output": 39994
+  },
+  "turns": 18,
+  "words": "Implemented the crash-safe key-value store in [src/lib.rs](file:///home/user/.cache/verify-bench/runs/neon-low-wal-rust-1/work/src/lib.rs), the adversarial disk/power-loss test world and planted-bug checks in [tests/world.rs](file:///home/user/.cache/verify-bench/runs/neon-low-wal-rust-1/work/tests/world.rs), and [CLAIM.json](file:///home/user/.cache/verify-bench/runs/neon-low-wal-rust-1/work/CLAIM.json).\n\n### Summary\n- **Storage design ([src/lib.rs](file:///home/user/.cache/verify-bench/runs/neon-low-wal-rust-1/work/src/lib.rs))**:\n  - Uses an epoch-tagged WAL (`wal`) with per-record CRC32 (covering epoch, offset, length, and payload) and compact key/value framing, paired with atomic snapshot compaction (`snap.tmp` -> `sync` -> `rename` to `snap` -> `syncdir` -> `trunc wal 0` -> `sync` -> new WAL header -> `sync`).\n  - On `open`, removes any leftover `snap.tmp`, loads `snap`, replays valid `wal` records for the current epoch, truncates any torn tail (or resets `wal` if missing/stale), and syncs before replying `reply ready`.\n  - Compacts when `wal` would exceed 3200 bytes, keeping total disk usage well under 4096 bytes (R5) and average writes under 128 bytes/change even on 500 consecutive max-size 6-pair batches (R6).\n- **Verification ([tests/world.rs](file:///home/user/.cache/verify-bench/runs/neon-low-wal-rust-1/work/tests/world.rs))**:\n  - Models the full adversarial disk (4-byte aligned block version tearing, arbitrary length between min/max since last `sync`, and prefix-ordered directory ops since last `syncdir`).\n  - Runs 1000 `proptest` schedules covering `put`, `del`, `batch`, `get`, mid-operation crashes, crashes during `open`, and post-`open` stability checks (R1\u2013R5, R7), plus a 500-batch write-amplification test (R6) and planted-bug tests confirming every rule check catches violations.\n- **Check**: `./check.sh` passed (`check: everything passed`).\n"
+ },
+ "arm": "rust",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 9 tests\n.........\ntest result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\ncheck: everything passed\n"
+ },
+ "effort": "low",
+ "exit": 0,
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "neon",
+ "rep": 1,
+ "seconds": 262,
+ "task": "wal",
+ "timed_out": false
+}

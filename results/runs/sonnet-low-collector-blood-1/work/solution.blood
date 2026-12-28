@@ -1,0 +1,572 @@
+namespace solution
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Obj { id: u32 }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Field { Zero, One }
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct ObjSet { bits: u32 }
+
+pub fn ObjSet.has(s: ObjSet, o: Obj) -> bool { s.bits & obj_bit(o) != 0u32 }
+
+pub fn ObjSet.with(s: ObjSet, o: Obj) -> ObjSet { ObjSet { bits: s.bits | obj_bit(o) } }
+
+pub fn ObjSet.without(s: ObjSet, o: Obj) -> ObjSet { ObjSet { bits: s.bits & (s.bits ^ obj_bit(o)) } }
+
+pub fn ObjSet.join(s: ObjSet, t: ObjSet) -> ObjSet { ObjSet { bits: s.bits | t.bits } }
+
+pub fn ObjSet.minus(s: ObjSet, t: ObjSet) -> ObjSet { ObjSet { bits: s.bits & (s.bits ^ t.bits) } }
+
+pub fn ObjSet.lowest(s: ObjSet) -> Option<Obj> {
+    for id in 1u32..17u32 {
+        if s.has(Obj { id }) { return .Some(Obj { id }) }
+    }
+    .None
+}
+
+pub fn obj_bit(o: Obj) -> u32 {
+    let b: u32 = 1
+    for _ in 1u32..o.id { b = b * 2u32 }
+    b
+}
+
+fn root() -> ObjSet { ObjSet { bits: 1 } }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Word {
+    Cycle
+    Seq(u32)
+    Held(u32)
+    Sticky(u32)
+    Alloc(Obj)
+}
+
+pub fn Word.index(w: Word) -> u32 {
+    match w {
+        .Cycle => 0u32,
+        .Seq(a) => 1u32 + a,
+        .Held(a) => 6u32 + a,
+        .Sticky(a) => 11u32 + a,
+        .Alloc(o) => 15u32 + o.id,
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Op {
+    Load(Word)
+    Store(Word, u32)
+    Cas(Word, u32, u32)
+    Get(Obj, Field)
+    Put(Obj, Field, Option<Obj>)
+    Take
+    Free(Obj)
+    Pause
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Answer {
+    Done
+    Value(Option<Obj>)
+    Object(Obj)
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Next { Do(Op), Reply(Answer) }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Request {
+    BeApp(u32)
+    BeCollector(u32, u32)
+    Read(Obj, Field)
+    Write(Obj, Field, Option<Obj>)
+    New
+    Drop(Obj)
+    Rest
+    Collect
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Job {
+    Read(Obj, Field)
+    Write(Obj, Field, Option<Obj>)
+    New
+    Drop(Obj)
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum AppPc {
+    Idle
+    Entering(Job)
+    LoadingCycle(Job)
+    LoadingSticky(Job, u32)
+    Refreshing(Job)
+    Reading
+    Writing
+    Taking
+    Recording(Obj)
+    Noting(Answer)
+    Holding(Answer)
+    Leaving(Answer)
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct App {
+    me: u32
+    held: ObjSet
+    seq: u32
+    tag: u32
+    sticky: ObjSet
+    pc: AppPc
+}
+
+pub fn App.new(me: u32) -> App {
+    App { me, held: root(), seq: 0u32, tag: 0u32, sticky: ObjSet { bits: 0u32 }, pc: .Idle }
+}
+
+fn pack(tag: u32, s: ObjSet) -> u32 { tag * 65536u32 + s.bits }
+
+fn tag_of(word: u32) -> u32 { word / 65536u32 }
+
+fn set_of(word: u32) -> ObjSet { ObjSet { bits: word & 65535u32 } }
+
+fn object_of(v: u32) -> Option<Obj> {
+    if v == 0u32 { .None } else { .Some(Obj { id: v }) }
+}
+
+fn start_app(mut a: App, job: Job) -> Next {
+    a.pc = .Entering(job)
+    a.seq = if a.seq == 4294967295u32 { 0u32 } else { a.seq + 1u32 }
+    .Do(.Store(.Seq(a.me), a.seq))
+}
+
+fn begin_job(mut a: App, job: Job) -> Next {
+    match job {
+        .Read(o, f) => {
+            a.pc = .Reading
+            .Do(.Get(o, f))
+        },
+        .Write(o, f, v) => {
+            a.pc = .Writing
+            .Do(.Put(o, f, v))
+        },
+        .New => {
+            a.pc = .Taking
+            .Do(.Take)
+        },
+        .Drop(o) => {
+            a.held = a.held.without(o).join(root())
+            a.pc = .Holding(.Done)
+            .Do(.Store(.Held(a.me), a.held.bits))
+        },
+    }
+}
+
+fn leave(mut a: App, answer: Answer) -> Next {
+    a.pc = .Leaving(answer)
+    a.seq = if a.seq == 4294967295u32 { 0u32 } else { a.seq + 1u32 }
+    .Do(.Store(.Seq(a.me), a.seq))
+}
+
+fn acquire(mut a: App, o: Obj, answer: Answer) -> Next {
+    a.held = a.held.with(o)
+    a.sticky = a.sticky.with(o)
+    a.pc = .Noting(answer)
+    .Do(.Store(.Sticky(a.me), pack(a.tag, a.sticky)))
+}
+
+fn resume_app(mut a: App, value: u32) -> Next {
+    match a.pc {
+        .Idle => .Reply(.Done),
+        .Entering(job) => {
+            a.pc = .LoadingCycle(job)
+            .Do(.Load(.Cycle))
+        },
+        .LoadingCycle(job) => {
+            a.pc = .LoadingSticky(job, value)
+            .Do(.Load(.Sticky(a.me)))
+        },
+        .LoadingSticky(job, cycle) => {
+            a.tag = cycle
+            if tag_of(value) == cycle {
+                a.sticky = set_of(value)
+                begin_job(mut a, job)
+            } else {
+                a.sticky = a.held
+                a.pc = .Refreshing(job)
+                .Do(.Store(.Sticky(a.me), pack(cycle, a.sticky)))
+            }
+        },
+        .Refreshing(job) => begin_job(mut a, job),
+        .Reading => match object_of(value) {
+            .None => leave(mut a, .Value(.None)),
+            .Some(o) => acquire(mut a, o, .Value(.Some(o))),
+        },
+        .Writing => leave(mut a, .Done),
+        .Taking => {
+            let o = Obj { id: value }
+            a.pc = .Recording(o)
+            .Do(.Store(.Alloc(o), 1u32))
+        },
+        .Recording(o) => acquire(mut a, o, .Object(o)),
+        .Noting(answer) => {
+            a.pc = .Holding(answer)
+            .Do(.Store(.Held(a.me), a.held.bits))
+        },
+        .Holding(answer) => leave(mut a, answer),
+        .Leaving(answer) => {
+            a.pc = .Idle
+            a.tag = 0u32
+            a.sticky = ObjSet { bits: 0u32 }
+            .Reply(answer)
+        },
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Grace { Opening, Pass }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum GcPc {
+    Idle
+    Inspecting(u32)
+    Clearing(u32)
+    Publishing
+    Polling(Grace, u32, Option<u32>)
+    Waiting(Grace, u32, u32)
+    Listing(Obj)
+    Resting
+    Scanning(Obj, Field)
+    ReadingHeld(u32)
+    ReadingSticky(u32)
+    Forgetting(Obj)
+    Freeing(Obj)
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Collector {
+    apps: u32
+    objects: u32
+    tags: u32
+    cycle: u32
+    marked: ObjSet
+    unscanned: ObjSet
+    candidates: ObjSet
+    grew: bool
+    pc: GcPc
+}
+
+pub fn Collector.new(apps: u32, objects: u32, tags: u32) -> Collector {
+    let none = ObjSet { bits: 0u32 }
+    Collector { apps, objects, tags, cycle: 0u32, marked: none, unscanned: none, candidates: none, grew: false, pc: .Idle }
+}
+
+fn Collector.slots(c: Collector) -> u32 { c.apps + 1u32 }
+
+fn Collector.following(c: Collector) -> u32 {
+    if c.cycle >= c.tags { 1u32 } else { c.cycle + 1u32 }
+}
+
+fn inspect(mut c: Collector, app: u32) -> Next {
+    if app < c.slots() {
+        c.pc = .Inspecting(app)
+        return .Do(.Load(.Sticky(app)))
+    }
+    c.cycle = c.following()
+    c.pc = .Publishing
+    .Do(.Store(.Cycle, c.cycle))
+}
+
+fn poll(mut c: Collector, grace: Grace, app: u32) -> Next {
+    if app < c.slots() {
+        c.pc = .Polling(grace, app, .None)
+        return .Do(.Load(.Seq(app)))
+    }
+    match grace {
+        .Opening => list(mut c, 2u32),
+        .Pass => {
+            c.grew = false
+            c.pc = .ReadingHeld(0u32)
+            .Do(.Load(.Held(0u32)))
+        },
+    }
+}
+
+fn list(mut c: Collector, id: u32) -> Next {
+    if id <= c.objects {
+        let o = Obj { id }
+        c.pc = .Listing(o)
+        return .Do(.Load(.Alloc(o)))
+    }
+    c.marked = root()
+    rest_before_pass(mut c)
+}
+
+fn rest_before_pass(mut c: Collector) -> Next {
+    c.unscanned = c.marked
+    c.pc = .Resting
+    .Do(.Pause)
+}
+
+fn scan(mut c: Collector) -> Next {
+    match c.unscanned.lowest() {
+        .Some(o) => {
+            c.pc = .Scanning(o, .Zero)
+            .Do(.Get(o, .Zero))
+        },
+        .None => poll(mut c, .Pass, 0u32),
+    }
+}
+
+fn mark(mut c: Collector, found: ObjSet) {
+    let fresh = found.minus(c.marked)
+    if fresh.bits != 0u32 {
+        c.marked = c.marked.join(fresh)
+        c.unscanned = c.unscanned.join(fresh)
+        c.grew = true
+    }
+}
+
+fn sweep(mut c: Collector) -> Next {
+    match c.candidates.minus(c.marked).lowest() {
+        .Some(o) => {
+            c.candidates = c.candidates.without(o)
+            c.pc = .Forgetting(o)
+            .Do(.Store(.Alloc(o), 0u32))
+        },
+        .None => {
+            c.marked = ObjSet { bits: 0u32 }
+            c.candidates = ObjSet { bits: 0u32 }
+            c.grew = false
+            c.pc = .Idle
+            .Reply(.Done)
+        },
+    }
+}
+
+fn resume_collector(mut c: Collector, value: u32) -> Next {
+    match c.pc {
+        .Idle => .Reply(.Done),
+        .Inspecting(app) => {
+            if tag_of(value) == c.following() {
+                c.pc = .Clearing(app)
+                .Do(.Cas(.Sticky(app), value, 0u32))
+            } else {
+                inspect(mut c, app + 1u32)
+            }
+        },
+        .Clearing(app) => inspect(mut c, app + 1u32),
+        .Publishing => poll(mut c, .Opening, 0u32),
+        .Polling(grace, app, before) => {
+            let moved = if before is .Some(b) { b != value } else { false }
+            if value & 1u32 == 0u32 || moved {
+                poll(mut c, grace, app + 1u32)
+            } else {
+                c.pc = .Waiting(grace, app, value)
+                .Do(.Pause)
+            }
+        },
+        .Waiting(grace, app, seen) => {
+            c.pc = .Polling(grace, app, .Some(seen))
+            .Do(.Load(.Seq(app)))
+        },
+        .Listing(o) => {
+            if value != 0u32 { c.candidates = c.candidates.with(o) }
+            list(mut c, o.id + 1u32)
+        },
+        .Resting => scan(mut c),
+        .Scanning(o, f) => {
+            if object_of(value) is .Some(child) {
+                mark(mut c, ObjSet { bits: obj_bit(child) })
+            }
+            match f {
+                .Zero => {
+                    c.pc = .Scanning(o, .One)
+                    .Do(.Get(o, .One))
+                },
+                .One => {
+                    c.unscanned = c.unscanned.without(o)
+                    scan(mut c)
+                },
+            }
+        },
+        .ReadingHeld(app) => {
+            mark(mut c, set_of(value))
+            c.pc = .ReadingSticky(app)
+            .Do(.Load(.Sticky(app)))
+        },
+        .ReadingSticky(app) => {
+            if tag_of(value) == c.cycle { mark(mut c, set_of(value)) }
+            let after = app + 1u32
+            if after < c.slots() {
+                c.pc = .ReadingHeld(after)
+                .Do(.Load(.Held(after)))
+            } else if c.grew {
+                rest_before_pass(mut c)
+            } else {
+                sweep(mut c)
+            }
+        },
+        .Forgetting(o) => {
+            c.pc = .Freeing(o)
+            .Do(.Free(o))
+        },
+        .Freeing(_) => sweep(mut c),
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Role {
+    Unset
+    App(App)
+    Collector(Collector)
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Machine { role: Role, tags: u32 }
+
+pub fn new() -> Machine { Machine { role: .Unset, tags: 65535 } }
+
+pub fn start(mut m: Machine, request: Request) -> Next {
+    match request {
+        .BeApp(me) => {
+            m.role = .App(App.new(me))
+            .Reply(.Done)
+        },
+        .BeCollector(apps, objects) => {
+            m.role = .Collector(Collector.new(apps, objects, m.tags))
+            .Reply(.Done)
+        },
+        .Read(o, f) => app_job(mut m, .Read(o, f)),
+        .Write(o, f, v) => app_job(mut m, .Write(o, f, v)),
+        .New => app_job(mut m, .New),
+        .Drop(o) => app_job(mut m, .Drop(o)),
+        .Rest => .Reply(.Done),
+        .Collect => match m.role {
+            .Collector(c) => {
+                let gc = c
+                let next = inspect(mut gc, 0u32)
+                m.role = .Collector(gc)
+                next
+            },
+            _ => .Reply(.Done),
+        },
+    }
+}
+
+fn app_job(mut m: Machine, job: Job) -> Next {
+    match m.role {
+        .App(a) => {
+            let app = a
+            let next = start_app(mut app, job)
+            m.role = .App(app)
+            next
+        },
+        _ => .Reply(.Done),
+    }
+}
+
+pub fn resume(mut m: Machine, value: u32) -> Next {
+    match m.role {
+        .Unset => .Reply(.Done),
+        .App(a) => {
+            let app = a
+            let next = resume_app(mut app, value)
+            m.role = .App(app)
+            next
+        },
+        .Collector(c) => {
+            let gc = c
+            let next = resume_collector(mut gc, value)
+            m.role = .Collector(gc)
+            next
+        },
+    }
+}
+
+pub fn Machine.waiting(m: Machine) -> bool {
+    match m.role {
+        .Unset => false,
+        .App(a) => a.pc != .Idle,
+        .Collector(c) => c.pc != .Idle,
+    }
+}
+
+fn number(parts: Vec<str>, at: u64) -> u32 {
+    if at >= parts.len() { return 0u32 }
+    let wide = std.num.parse_u64(parts[at]) catch {
+        std.Malformed { .. } => 0u64,
+        std.Overflow { .. } => 0u64,
+    }
+    let v: u32 = 0
+    let left = wide
+    let place: u32 = 1
+    for _ in 0..32 {
+        if left % 2u64 == 1u64 { v = v + place }
+        left = left / 2u64
+        if left == 0u64 { break }
+        place = place * 2u32
+    }
+    v
+}
+
+fn object(parts: Vec<str>, at: u64) -> Obj { Obj { id: number(parts, at) } }
+
+fn field(parts: Vec<str>, at: u64) -> Field {
+    if number(parts, at) == 0u32 { .Zero } else { .One }
+}
+
+pub fn parse(line: str) -> Request {
+    let parts: Vec<str> = []
+    for part in line.split(" ") { parts.push(part.clone()) }
+    if parts.len() == 0 { return .Rest }
+    let verb = parts[0].clone()
+    if verb == "app" { return .BeApp(number(parts, 1)) }
+    if verb == "collector" { return .BeCollector(number(parts, 1), number(parts, 2)) }
+    if verb == "read" { return .Read(object(parts, 1), field(parts, 2)) }
+    if verb == "write" { return .Write(object(parts, 1), field(parts, 2), object_of(number(parts, 3))) }
+    if verb == "new" { return .New }
+    if verb == "drop" { return .Drop(object(parts, 1)) }
+    if verb == "collect" { return .Collect }
+    .Rest
+}
+
+fn reply_value(line: str) -> u32 {
+    let parts: Vec<str> = []
+    parts.push(line.clone())
+    number(parts, 0)
+}
+
+fn field_number(f: Field) -> u32 {
+    match f { .Zero => 0u32, .One => 1u32 }
+}
+
+fn id_of(v: Option<Obj>) -> u32 {
+    match v { .Some(o) => o.id, .None => 0u32 }
+}
+
+pub fn render(next: Next) -> str {
+    match next {
+        .Do(op) => match op {
+            .Load(w) => "load ${w.index()}",
+            .Store(w, v) => "store ${w.index()} $v",
+            .Cas(w, old, new) => "cas ${w.index()} $old $new",
+            .Get(o, f) => "get ${o.id} ${field_number(f)}",
+            .Put(o, f, v) => "put ${o.id} ${field_number(f)} ${id_of(v)}",
+            .Take => "take",
+            .Free(o) => "free ${o.id}",
+            .Pause => "pause",
+        },
+        .Reply(answer) => match answer {
+            .Done => "done",
+            .Value(v) => "done ${id_of(v)}",
+            .Object(o) => "done ${o.id}",
+        },
+    }
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    let next = if m.waiting() { resume(mut m, reply_value(line)) } else { start(mut m, parse(line)) }
+    render(next)
+}

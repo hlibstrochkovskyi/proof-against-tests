@@ -1,0 +1,118 @@
+namespace solution
+
+fn more_requests(heaps: u32) -> Setup {
+    let s = base()
+    s.heaps = heaps
+    s.quota = 3
+    s
+}
+
+fn two_fields() -> Setup {
+    let s = base()
+    s.fields = 2
+    s.objects = 4
+    s
+}
+
+fn two_apps() -> Setup {
+    let s = base()
+    s.apps = 2
+    s.quota = 1
+    s
+}
+
+fn two_apps_two_fields() -> Setup {
+    let s = two_apps()
+    s.fields = 2
+    s.collects = 1
+    s.heaps = 16
+    s
+}
+
+fn numbered_from_one(move s: Setup) -> Setup {
+    s.first = 1
+    s
+}
+
+fn moving_reference() -> Setup {
+    let s = base()
+    s.quota = 3
+    s.collects = 1
+    s.heaps = 16
+    s
+}
+
+fn tag_wraps(tags: u32) -> Setup {
+    let s = base()
+    s.tags = tags
+    s.collects = 3
+    s
+}
+
+fn turns(apps: u32) -> Setup {
+    let s = base()
+    s.apps = apps
+    s.fair = true
+    if apps > 1u32 {
+        s.quota = 1
+        s.collects = 1
+    }
+    s
+}
+
+fn through_text() -> Setup {
+    let s = base()
+    s.text = true
+    s.collects = 1
+    s
+}
+
+fn prove(s: Setup) needs { std.test.Asserts } {
+    let proof = explore(s, 1000000)
+    if !(proof is .Proved { .. }) { std.test.fail_msg(tell(s, proof)) }
+}
+
+fn caught(name: str, rule: str, move s: Setup, tamper: Tamper) needs { std.test.Asserts } {
+    s.tamper = tamper
+    verify.assert_all_break([verify.breaks(name, explore(s, 1000000), op: .Some(rule.clone()))])
+}
+
+fn alone() -> Setup {
+    let s = base()
+    s.quota = 0
+    s.collects = 1
+    s
+}
+
+@timeout(ms: 300000)
+test "model: all rules hold in every schedule, and every planted bug is caught" {
+    for kind in 0u32..4u32 {
+        prove(more_requests(obj_bit(Obj { id: kind + 1u32 })))
+    }
+    prove(two_fields())
+    prove(two_apps())
+    prove(two_apps_two_fields())
+    prove(moving_reference())
+    prove(tag_wraps(1u32))
+    prove(tag_wraps(2u32))
+    prove(turns(1u32))
+    prove(turns(2u32))
+    prove(through_text())
+    prove(numbered_from_one(two_apps()))
+    prove(numbered_from_one(base()))
+
+    caught("R1 held set not published", "R1", base(), .LoseHeld)
+    caught("R1 references seen in this cycle not published", "R1", moving_reference(), .LoseSticky)
+    caught("R1 collector skips the grace periods", "R1", base(), .SkipGrace)
+    caught("R1 freed object stays a candidate", "R1", base(), .KeepAlloc)
+    caught("R2 drop not published", "R2", base(), .KeepDropped)
+    caught("R2 allocations ignored", "R2", base(), .IgnoreAlloc)
+    caught("R2 stale tag not cleared", "R2", tag_wraps(1u32), .KeepStale)
+    caught("R3 write done twice", "R3", base(), .WriteTwice)
+    caught("R3 wrong value read", "R3", base(), .WrongRead)
+    caught("R4 app waits for the collector", "R4", base(), .AppWaits)
+    let fair = alone()
+    fair.fair = true
+    caught("R5 collector waits forever", "R5", fair, .WaitForever)
+    caught("R5 collector never pauses", "R5", alone(), .PauseIgnored)
+}

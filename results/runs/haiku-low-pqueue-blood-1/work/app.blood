@@ -1,0 +1,15 @@
+namespace app
+
+fn serve() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, solution.PowerCut } {
+    let machine = solution.new()
+    let mem = solution.new_real()
+    while true {
+        let .Some(line) = solution.next_line(mut mem)? else { return }
+        let answer = solution.answer(mut machine, mut mem, line)?
+        std.sys.Stdio.write_out("$answer\n")?
+    }
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, solution.PowerCut } {
+    provide { std.sys.Host } { serve()? }
+}

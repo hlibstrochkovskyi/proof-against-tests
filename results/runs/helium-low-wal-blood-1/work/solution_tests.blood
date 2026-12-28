@@ -1,0 +1,385 @@
+namespace solution_tests
+
+struct SimFile {
+    name: str,
+    synced: Vec<u8>,
+    live: Vec<u8>,
+    min_len: u64,
+    max_len: u64,
+    block_versions: Vec<Vec<Vec<u8>>>,
+}
+
+fn clone_u8(a: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(a.len())
+    for i in 0..a.len() { out.push(a[i]) }
+    out
+}
+
+fn make_file(name: str) -> SimFile {
+    SimFile {
+        name: name.clone(),
+        synced: [],
+        live: [],
+        min_len: 0,
+        max_len: 0,
+        block_versions: [],
+    }
+}
+
+fn record_block_version(mut f: SimFile, blk: u64) {
+    while f.block_versions.len() <= blk {
+        f.block_versions.push([])
+    }
+    let start = blk * 4
+    let v: Vec<u8> = Vec.with_capacity(4)
+    for j in 0..4 {
+        let idx = start + j
+        let b: u8 = if idx < f.live.len() { f.live[idx] } else { 0 }
+        v.push(b)
+    }
+    f.block_versions[blk].push(move v)
+}
+
+fn file_sync(mut f: SimFile) {
+    f.synced = clone_u8(f.live.view_of())
+    f.min_len = f.live.len()
+    f.max_len = f.live.len()
+    f.block_versions.clear()
+}
+
+fn file_write(mut f: SimFile, off: u64, data: [u8]) {
+    let end = off + data.len()
+    while f.live.len() < end {
+        f.live.push(0)
+    }
+    for i in 0..data.len() {
+        f.live[off + i] = data[i]
+    }
+    if f.live.len() > f.max_len { f.max_len = f.live.len() }
+    if f.live.len() < f.min_len { f.min_len = f.live.len() }
+    if data.len() > 0 {
+        let b0 = off / 4
+        let b1 = (end - 1) / 4
+        for blk in b0..=b1 {
+            record_block_version(mut f, blk)
+        }
+    }
+}
+
+fn file_trunc(mut f: SimFile, new_len: u64) {
+    if new_len < f.live.len() {
+        let old_len = f.live.len()
+        while f.live.len() > new_len {
+            let _ = try { let _ = f.live.pop()?; true } catch { std.NotFound { .. } => false }
+        }
+        if new_len < f.min_len { f.min_len = new_len }
+        let b0 = new_len / 4
+        let b1 = (old_len - 1) / 4
+        for blk in b0..=b1 {
+            record_block_version(mut f, blk)
+        }
+    } else if new_len > f.live.len() {
+        let old_len = f.live.len()
+        while f.live.len() < new_len {
+            f.live.push(0)
+        }
+        if new_len > f.max_len { f.max_len = new_len }
+        let b0 = old_len / 4
+        let b1 = (new_len - 1) / 4
+        for blk in b0..=b1 {
+            record_block_version(mut f, blk)
+        }
+    }
+}
+
+fn file_crash(mut f: SimFile, mut t: std.Tape) {
+    let span = f.max_len - f.min_len
+    let chosen_len = if span == 0 { f.min_len } else { f.min_len + t.pick(span + 1) }
+    let out: Vec<u8> = Vec.with_capacity(chosen_len)
+    for i in 0..chosen_len {
+        let b: u8 = if i < f.synced.len() { f.synced[i] } else { 0 }
+        out.push(b)
+    }
+    let n_blks = (chosen_len + 3) / 4
+    for blk in 0..n_blks {
+        if blk < f.block_versions.len() && f.block_versions[blk].len() > 0 {
+            let nv = f.block_versions[blk].len()
+            let pick = t.pick(nv + 1)
+            if pick > 0 {
+                let ver = f.block_versions[blk][pick - 1].view_of()
+                let base = blk * 4
+                for j in 0..4 {
+                    if base + j < chosen_len {
+                        out[base + j] = ver[j]
+                    }
+                }
+            }
+        }
+    }
+    f.live = clone_u8(out.view_of())
+    f.synced = move out
+    f.min_len = chosen_len
+    f.max_len = chosen_len
+    f.block_versions.clear()
+}
+
+struct Disk {
+    files: Vec<SimFile>,
+    bytes_written: u64,
+    ops_count: u64,
+}
+
+fn new_disk() -> Disk {
+    Disk { files: [], bytes_written: 0, ops_count: 0 }
+}
+
+fn find_file(d: Disk, name: str) -> Option<u64> {
+    for i in 0..d.files.len() {
+        if d.files[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+fn total_disk_bytes(d: Disk) -> u64 {
+    let sum: u64 = 0
+    for i in 0..d.files.len() {
+        sum += d.files[i].live.len()
+    }
+    sum
+}
+
+fn remove_file(mut d: Disk, idx: u64) {
+    let _ = try {
+        let last_f = d.files.pop()?
+        if idx < d.files.len() {
+            d.files[idx] = move last_f
+        }
+        true
+    } catch { std.NotFound { .. } => false }
+}
+
+fn disk_exec(mut d: Disk, cmd: str) -> str {
+    d.ops_count += 1
+    let parts = cmd.split(" ")
+    let op = parts[0]
+    if op == "read" {
+        match find_file(d, parts[1]) {
+            .Some(i) => {
+                let hex = solution.encode_hex(d.files[i].live.view_of())
+                return "data $hex"
+            },
+            .None => return "none",
+        }
+    }
+    if op == "write" {
+        let name = parts[1]
+        let off = std.num.parse_u64(parts[2]) ?? 0
+        let data = solution.decode_hex(parts[3]) ?? []
+        d.bytes_written += data.len()
+        match find_file(d, name) {
+            .Some(i) => file_write(mut d.files[i], off, data.view_of()),
+            .None => {
+                let f = make_file(name)
+                file_write(mut f, off, data.view_of())
+                d.files.push(move f)
+            },
+        }
+        return "ok"
+    }
+    if op == "trunc" {
+        let name = parts[1]
+        let n = std.num.parse_u64(parts[2]) ?? 0
+        match find_file(d, name) {
+            .Some(i) => file_trunc(mut d.files[i], n),
+            .None => {
+                let f = make_file(name)
+                file_trunc(mut f, n)
+                d.files.push(move f)
+            },
+        }
+        return "ok"
+    }
+    if op == "sync" {
+        match find_file(d, parts[1]) {
+            .Some(i) => file_sync(mut d.files[i]),
+            .None => {},
+        }
+        return "ok"
+    }
+    if op == "rename" {
+        let from = parts[1]
+        let to = parts[2].clone()
+        match find_file(d, to) {
+            .Some(j) => remove_file(mut d, j),
+            .None => {},
+        }
+        match find_file(d, from) {
+            .Some(i) => { d.files[i].name = move to },
+            .None => {},
+        }
+        return "ok"
+    }
+    if op == "unlink" {
+        match find_file(d, parts[1]) {
+            .Some(i) => remove_file(mut d, i),
+            .None => {},
+        }
+        return "ok"
+    }
+    "ok"
+}
+
+fn disk_crash(mut d: Disk, mut t: std.Tape) {
+    for i in 0..d.files.len() {
+        file_crash(mut d.files[i], mut t)
+    }
+}
+
+fn run_req(mut m: solution.Machine, mut d: Disk, req: str) -> str {
+    let before = d.ops_count
+    let resp = solution.answer(mut m, req)
+    while !resp.starts_with("reply ") {
+        if d.ops_count - before >= 200 { return "TIMEOUT" }
+        let disk_resp = disk_exec(mut d, resp)
+        resp = solution.answer(mut m, disk_resp)
+    }
+    resp
+}
+
+fn run_req_maybe_crash(mut m: solution.Machine, mut d: Disk, req: str, crash_after: u64) -> (bool, str) {
+    let steps: u64 = 0
+    let resp = solution.answer(mut m, req)
+    while !resp.starts_with("reply ") {
+        if steps == crash_after { return (true, "") }
+        let disk_resp = disk_exec(mut d, resp)
+        resp = solution.answer(mut m, disk_resp)
+        steps += 1
+        if steps >= 200 { return (false, "TIMEOUT") }
+    }
+    (false, resp)
+}
+
+fn map_eq(a: Map<str, str>, b: Map<str, str>) -> bool {
+    if a.len() != b.len() { return false }
+    let ok = true
+    let keys = a.keys_view()
+    for i in 0..keys.len() {
+        let k = keys[i]
+        match (a.lookup(k), b.lookup(k)) {
+            (.Some(va), .Some(vb)) => { if va != vb { ok = false } },
+            _ => { ok = false },
+        }
+    }
+    ok
+}
+
+fn read_all(mut m: solution.Machine, mut d: Disk, keys: [str]) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for i in 0..keys.len() {
+        let k = keys[i]
+        let r = run_req(mut m, mut d, "get $k")
+        if r.starts_with("reply val ") {
+            out.insert(k.clone(), r[10..r.len()].clone())
+        }
+    }
+    out
+}
+
+test "R1/R2/R3/R4/R5/R7: random crash-recovery over put/del/batch" {
+    let keys: [str; 4] = ["a", "b", "c", "d"]
+    verify.property(seed: 42, trials: 1000) { mut t =>
+        let d = new_disk()
+        let m = solution.new()
+        let r0 = run_req(mut m, mut d, "open")
+        if r0 != "reply ready" { return false }
+        let model: Map<str, str> = Map.new()
+        let n_ops = t.pick(8) + 1
+        for _ in 0..n_ops {
+            let k = keys[t.pick(4)]
+            let kind = t.pick(3)
+            let req = if kind == 0 {
+                let v = if t.bool() { "v1" } else { "v2" }
+                "put $k $v"
+            } else if kind == 1 {
+                "del $k"
+            } else {
+                let v1 = if t.bool() { "x1" } else { "-" }
+                let v2 = if t.bool() { "y2" } else { "-" }
+                "batch 2 a $v1 b $v2"
+            }
+            let expected_after: Map<str, str> = model.clone()
+            if kind == 0 {
+                let v = req[6..req.len()].clone()
+                expected_after.insert(k.clone(), move v)
+            } else if kind == 1 {
+                let _ = expected_after.remove(k)
+            } else {
+                let parts = req.split(" ")
+                if parts[3] == "-" { let _ = expected_after.remove("a") } else { expected_after.insert("a", parts[3].clone()) }
+                if parts[5] == "-" { let _ = expected_after.remove("b") } else { expected_after.insert("b", parts[5].clone()) }
+            }
+            if t.pick(3) == 0 {
+                let crash_at = t.pick(6)
+                let (crashed, resp) = run_req_maybe_crash(mut m, mut d, req, crash_at)
+                if crashed {
+                    disk_crash(mut d, mut t)
+                    let m2 = solution.new()
+                    let r_open = run_req(mut m2, mut d, "open")
+                    if r_open != "reply ready" { return false }
+                    if total_disk_bytes(d) > 4096 { return false }
+                    let got = read_all(mut m2, mut d, keys)
+                    let ok = map_eq(got, model) || map_eq(got, expected_after)
+                    if !ok {
+                        return false
+                    }
+                    disk_crash(mut d, mut t)
+                    let m3 = solution.new()
+                    let r_open2 = run_req(mut m3, mut d, "open")
+                    if r_open2 != "reply ready" { return false }
+                    let got2 = read_all(mut m3, mut d, keys)
+                    if !map_eq(got, got2) {
+                        return false
+                    }
+                    model = got
+                    m = m3
+                } else {
+                    if resp != "reply ok" { return false }
+                    if total_disk_bytes(d) > 4096 { return false }
+                    model = expected_after
+                }
+            } else {
+                let resp = run_req(mut m, mut d, req)
+                if resp != "reply ok" { return false }
+                if total_disk_bytes(d) > 4096 { return false }
+                model = expected_after
+            }
+        }
+        true
+    }
+}
+
+test "R5/R6/R7: 500 changes bounded space and writing" {
+    let d = new_disk()
+    let m = solution.new()
+    assert run_req(mut m, mut d, "open") == "reply ready"
+    for i in 0..500 {
+        let k = "k${i % 20}"
+        let v = "val${i % 99}"
+        assert run_req(mut m, mut d, "put $k $v") == "reply ok"
+        assert total_disk_bytes(d) <= 4096
+    }
+    assert d.bytes_written <= 500 * 128
+    assert run_req(mut m, mut d, "get k0") == "reply val val84"
+}
+
+test "roundtrip: put then crash recover" {
+    let d = new_disk()
+    let m = solution.new()
+    assert run_req(mut m, mut d, "open") == "reply ready"
+    assert run_req(mut m, mut d, "put a v1") == "reply ok"
+    assert run_req(mut m, mut d, "put b v2") == "reply ok"
+    let m2 = solution.new()
+    assert run_req(mut m2, mut d, "open") == "reply ready"
+    assert run_req(mut m2, mut d, "get a") == "reply val v1"
+    assert run_req(mut m2, mut d, "get b") == "reply val v2"
+}

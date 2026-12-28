@@ -1,0 +1,29 @@
+{
+ "agent": {
+  "cost": null,
+  "ended": "success",
+  "tokens": {
+   "cached": 1117476,
+   "input": 1150015,
+   "output": 9355
+  },
+  "turns": 36,
+  "words": "Implemented the lock in `solution.blood`, added verification tests and `CLAIM.json`, and built `solution.bin`.\n\n**`./check.sh` passed.** All seven tests passed, including exhaustive bounded searches, six mutation checks, and 1,000 randomized six-thread schedules.\n\nOne qualification is documented in `CLAIM.json`: the R4 model treats an unfinished writer unlock as writer activity until its release is published. The exhaustive proofs cover the stated bounds."
+ },
+ "arm": "blood",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "ok: check\nlock_tests.blood:12:1: advice lint[large_copy_struct] (solution.World): `@derive(Copy)` struct `solution.World` is 304 bytes (limit 64 bytes) | fix: remove `Copy` from `@derive(...)` so values move instead of copying implicitly (parameters borrow by default), or allow `large_copy_struct` in blood-lint.json\nok listed=0 picked=7 executed=7 passed=7 failed=0 skipped=0 refused=0\nok: built app.main -> ./solution.bin\ncheck: everything passed\n"
+ },
+ "effort": "low",
+ "exit": 0,
+ "full_name": "gpt-6.3-astra",
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "astra",
+ "rep": 1,
+ "seconds": 383,
+ "task": "gate",
+ "timed_out": false
+}

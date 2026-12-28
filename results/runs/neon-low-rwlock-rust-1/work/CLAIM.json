@@ -1,0 +1,29 @@
+{
+  "rules": {
+    "R1": {
+      "status": "tested",
+      "how": "Verified across 1000+ random multi-threaded schedules with pauses and spurious wakeups in tests/rwlock.rs, plus planted-bug check."
+    },
+    "R2": {
+      "status": "tested",
+      "how": "Verified across 1000+ random schedules and full-drain checks that no thread remains asleep when awake threads are idle and the lock is free, plus planted-bug check."
+    },
+    "R3": {
+      "status": "tested",
+      "how": "Verified across 1000+ random reader-sharing schedules that lock_read completes solo without waiting when no writer is active or holding, plus planted-bug check."
+    },
+    "R4": {
+      "status": "tested",
+      "how": "Verified across 1000+ random schedules that a reader starting while a writer is asleep never acquires before a writer does, plus planted-bug check."
+    },
+    "R5": {
+      "status": "tested",
+      "how": "Verified across 1000+ random schedules that no thread takes more than 40 consecutive solo steps without finishing or sleeping, plus planted-bug check."
+    },
+    "R6": {
+      "status": "tested",
+      "how": "Verified across 1000+ random schedules that uncontended lock and unlock operations never emit wait or wake, plus planted-bug check."
+    }
+  },
+  "bugs": []
+}

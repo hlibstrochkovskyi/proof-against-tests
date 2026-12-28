@@ -1,0 +1,11 @@
+{
+  "rules": {
+    "R1": { "status": "tested", "how": "Random schedules with spurious and partial wakes never let a writer enter while another thread holds the lock, checked over 1000 cases." },
+    "R2": { "status": "tested", "how": "After random schedules, every awake thread is drained and any thread still asleep with nobody holding the lock is reported." },
+    "R3": { "status": "unsure", "how": "A reader that starts with no writer in lock_write or holding finishes alone in random tests, but that relies on the unlock-receipt assumption noted in the report." },
+    "R4": { "status": "tested", "how": "A reader that arrives while a writer sleeps in lock_write is checked to get the lock only after some writer has acquired it." },
+    "R5": { "status": "tested", "how": "Each request is run alone on a copy of the world and must finish or sleep within 40 memory steps." },
+    "R6": { "status": "unsure", "how": "Wait and wake are only used by requests that were never concurrent with another busy thread, which is one reading of the rule." }
+  },
+  "bugs": []
+}

@@ -1,0 +1,406 @@
+namespace solution
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Role { Uninit, App, Collector }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Req {
+    None,
+    Rest,
+    Read { obj: u64, field: u64 },
+    Write { obj: u64, field: u64, val: u64 },
+    New,
+    Drop { obj: u64 },
+    Collect,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum AppStep {
+    Idle,
+    GotPhase,
+    AfterAck,
+    AfterGet,
+    AfterPut,
+    AfterTake,
+    AfterHold,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum ColStep {
+    Idle,
+    StorePhase,
+    Handshake { app: u64 },
+    ScanHold { app: u64 },
+    ScanTaken { obj: u64 },
+    ScanDirty { obj: u64 },
+    MarkGet { obj: u64, field: u64 },
+    SweepClear { obj: u64 },
+    SweepFree { obj: u64 },
+}
+
+@derive(Copy)
+pub struct Machine {
+    role: Role,
+    id: u64,
+    apps: u64,
+    objects: u64,
+    held: u64,
+    phase: u64,
+    req: Req,
+    app_step: AppStep,
+    col_step: ColStep,
+    cur_obj: u64,
+    cur_val: u64,
+    allocated: u64,
+    marked: u64,
+    scanned: u64,
+    changed: bool,
+    wait_pause: bool,
+}
+
+pub fn new() -> Machine {
+    Machine {
+        role: .Uninit,
+        id: 0,
+        apps: 1,
+        objects: 4,
+        held: 2,
+        phase: 0,
+        req: .None,
+        app_step: .Idle,
+        col_step: .Idle,
+        cur_obj: 0,
+        cur_val: 0,
+        allocated: 2,
+        marked: 0,
+        scanned: 0,
+        changed: false,
+        wait_pause: false,
+    }
+}
+
+fn word_phase() -> u64 { 0 }
+fn word_ack(s: u64) -> u64 { 1 + s }
+fn word_hold(s: u64) -> u64 { 6 + s }
+fn word_taken(o: u64) -> u64 { 15 + o }
+fn word_dirty(o: u64) -> u64 { 31 + o }
+
+fn parse_u(s: str) -> u64 {
+    std.num.parse_u64(s) catch { std.Malformed => 0, std.Overflow => 0 }
+}
+
+fn bit(o: u64) -> u64 { 1 << o }
+
+fn start_request(mut m: Machine, line: str) -> str {
+    let parts = line.split(" ")
+    if parts.len() == 0 { return "done" }
+    let cmd = parts[0]
+    if cmd == "app" && parts.len() >= 4 {
+        m.role = .App
+        m.id = parse_u(parts[1])
+        m.apps = parse_u(parts[2])
+        m.objects = parse_u(parts[3])
+        m.held = bit(1)
+        m.req = .None
+        return "done"
+    }
+    if cmd == "collector" && parts.len() >= 3 {
+        m.role = .Collector
+        m.apps = parse_u(parts[1])
+        m.objects = parse_u(parts[2])
+        m.allocated = bit(1)
+        m.phase = 0
+        m.req = .None
+        return "done"
+    }
+    match m.role {
+        .App => {
+            if cmd == "rest" {
+                m.req = .Rest
+            } else if cmd == "read" && parts.len() >= 3 {
+                m.req = .Read { obj: parse_u(parts[1]), field: parse_u(parts[2]) }
+            } else if cmd == "write" && parts.len() >= 4 {
+                m.req = .Write { obj: parse_u(parts[1]), field: parse_u(parts[2]), val: parse_u(parts[3]) }
+            } else if cmd == "new" {
+                m.req = .New
+            } else if cmd == "drop" && parts.len() >= 2 {
+                m.req = .Drop { obj: parse_u(parts[1]) }
+            } else {
+                return "done"
+            }
+            m.app_step = .GotPhase
+            "load ${word_phase()}"
+        },
+        .Collector => {
+            if cmd == "collect" {
+                m.req = .Collect
+                m.phase += 1
+                m.marked = bit(1)
+                m.scanned = 0
+                m.changed = false
+                m.col_step = .StorePhase
+                return "store ${word_phase()} ${m.phase}"
+            }
+            "done"
+        },
+        .Uninit => "done",
+    }
+}
+
+fn step_app(mut m: Machine, reply: str) -> str {
+    let val = parse_u(reply)
+    match m.app_step {
+        .GotPhase => {
+            m.phase = val
+            m.app_step = .AfterAck
+            "store ${word_ack(m.id)} ${m.phase}"
+        },
+        .AfterAck => {
+            match m.req {
+                .Rest => {
+                    m.req = .None
+                    m.app_step = .Idle
+                    "done"
+                },
+                .Read { obj, field } => {
+                    m.app_step = .AfterGet
+                    "get $obj $field"
+                },
+                .Write { obj, field, val: wv } => {
+                    if wv != 0 {
+                        m.app_step = .AfterPut
+                        "store ${word_dirty(wv)} ${m.phase}"
+                    } else {
+                        m.app_step = .Idle
+                        m.cur_val = 0
+                        "put $obj $field 0"
+                    }
+                },
+                .New => {
+                    m.app_step = .AfterTake
+                    "take"
+                },
+                .Drop { obj } => {
+                    m.held = m.held & (std.u64.MAX ^ bit(obj))
+                    m.app_step = .AfterHold
+                    "store ${word_hold(m.id)} ${m.held}"
+                },
+                _ => {
+                    m.req = .None
+                    m.app_step = .Idle
+                    "done"
+                },
+            }
+        },
+        .AfterGet => {
+            m.cur_val = val
+            if val != 0 {
+                m.held = m.held | bit(val)
+                m.app_step = .AfterHold
+                "store ${word_hold(m.id)} ${m.held}"
+            } else {
+                m.req = .None
+                m.app_step = .Idle
+                "done 0"
+            }
+        },
+        .AfterPut => {
+            match m.req {
+                .Write { obj, field, val: wv } => {
+                    m.app_step = .Idle
+                    "put $obj $field $wv"
+                },
+                _ => {
+                    m.req = .None
+                    m.app_step = .Idle
+                    "done"
+                },
+            }
+        },
+        .AfterTake => {
+            m.cur_obj = val
+            m.held = m.held | bit(val)
+            m.app_step = .AfterHold
+            "store ${word_hold(m.id)} ${m.held}"
+        },
+        .AfterHold => {
+            match m.req {
+                .Read { .. } => {
+                    m.req = .None
+                    m.app_step = .Idle
+                    "done ${m.cur_val}"
+                },
+                .New => {
+                    m.app_step = .Idle
+                    m.cur_val = m.cur_obj
+                    "store ${word_taken(m.cur_obj)} 1"
+                },
+                _ => {
+                    m.req = .None
+                    m.app_step = .Idle
+                    "done"
+                },
+            }
+        },
+        .Idle => {
+            let was_new = m.cur_val
+            m.cur_val = 0
+            m.req = .None
+            if was_new != 0 {
+                "done $was_new"
+            } else {
+                "done"
+            }
+        },
+    }
+}
+
+fn next_unscanned(m: Machine) -> u64 {
+    let pending = m.marked & (std.u64.MAX ^ m.scanned)
+    for o in 1..=m.objects {
+        if (pending & bit(o)) != 0 { return o }
+    }
+    0
+}
+
+fn next_sweep(m: Machine, from: u64) -> u64 {
+    for o in from..=m.objects {
+        if o >= 2 && (m.allocated & bit(o)) != 0 && (m.marked & bit(o)) == 0 {
+            return o
+        }
+    }
+    0
+}
+
+fn begin_mark_or_sweep(mut m: Machine) -> str {
+    let nxt = next_unscanned(m)
+    if nxt != 0 {
+        m.col_step = .MarkGet { obj: nxt, field: 0 }
+        return "get $nxt 0"
+    }
+    if m.changed {
+        m.changed = false
+        m.col_step = .ScanHold { app: 1 }
+        return "load ${word_hold(1)}"
+    }
+    let sw = next_sweep(m, 2)
+    if sw != 0 {
+        m.col_step = .SweepClear { obj: sw }
+        return "store ${word_taken(sw)} 0"
+    }
+    m.req = .None
+    m.col_step = .Idle
+    "done"
+}
+
+fn step_collector(mut m: Machine, reply: str) -> str {
+    let val = parse_u(reply)
+    if m.wait_pause {
+        m.wait_pause = false
+        m.col_step = .Handshake { app: 1 }
+        return "load ${word_ack(1)}"
+    }
+    match m.col_step {
+        .StorePhase => {
+            m.col_step = .Handshake { app: 1 }
+            "load ${word_ack(1)}"
+        },
+        .Handshake { app } => {
+            if val < m.phase {
+                m.wait_pause = true
+                return "pause"
+            }
+            if app < m.apps {
+                let next_app = app + 1
+                m.col_step = .Handshake { app: next_app }
+                return "load ${word_ack(next_app)}"
+            }
+            m.changed = false
+            m.col_step = .ScanHold { app: 1 }
+            "load ${word_hold(1)}"
+        },
+        .ScanHold { app } => {
+            let add_mask = val & (std.u64.MAX ^ m.marked)
+            if add_mask != 0 {
+                m.marked = m.marked | add_mask
+                m.changed = true
+            }
+            if app < m.apps {
+                let next_app = app + 1
+                m.col_step = .ScanHold { app: next_app }
+                return "load ${word_hold(next_app)}"
+            }
+            m.col_step = .ScanTaken { obj: 1 }
+            "load ${word_taken(1)}"
+        },
+        .ScanTaken { obj } => {
+            if val != 0 && (m.allocated & bit(obj)) == 0 {
+                m.allocated = m.allocated | bit(obj)
+                if (m.marked & bit(obj)) == 0 {
+                    m.marked = m.marked | bit(obj)
+                    m.changed = true
+                }
+            }
+            if obj < m.objects {
+                let next_obj = obj + 1
+                m.col_step = .ScanTaken { obj: next_obj }
+                return "load ${word_taken(next_obj)}"
+            }
+            m.col_step = .ScanDirty { obj: 1 }
+            "load ${word_dirty(1)}"
+        },
+        .ScanDirty { obj } => {
+            if val >= m.phase {
+                if (m.marked & bit(obj)) == 0 {
+                    m.marked = m.marked | bit(obj)
+                    m.changed = true
+                }
+            }
+            if obj < m.objects {
+                let next_obj = obj + 1
+                m.col_step = .ScanDirty { obj: next_obj }
+                return "load ${word_dirty(next_obj)}"
+            }
+            begin_mark_or_sweep(mut m)
+        },
+        .MarkGet { obj, field } => {
+            if val != 0 && (m.marked & bit(val)) == 0 {
+                m.marked = m.marked | bit(val)
+                m.changed = true
+            }
+            if field == 0 {
+                m.col_step = .MarkGet { obj, field: 1 }
+                return "get $obj 1"
+            }
+            m.scanned = m.scanned | bit(obj)
+            begin_mark_or_sweep(mut m)
+        },
+        .SweepClear { obj } => {
+            m.allocated = m.allocated & (std.u64.MAX ^ bit(obj))
+            m.col_step = .SweepFree { obj }
+            "free $obj"
+        },
+        .SweepFree { obj } => {
+            let sw = next_sweep(m, obj + 1)
+            if sw != 0 {
+                m.col_step = .SweepClear { obj: sw }
+                return "store ${word_taken(sw)} 0"
+            }
+            m.req = .None
+            m.col_step = .Idle
+            "done"
+        },
+        .Idle => "done",
+    }
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    match m.req {
+        .None => start_request(mut m, line),
+        _ => match m.role {
+            .App => step_app(mut m, line),
+            .Collector => step_collector(mut m, line),
+            .Uninit => "done",
+        },
+    }
+}

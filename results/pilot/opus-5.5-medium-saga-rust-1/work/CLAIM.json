@@ -1,0 +1,12 @@
+{
+  "rules": {
+    "R1": { "status": "tested", "how": "20000 random schedules with crashes, losses, duplicates and reordering drive the real Machine against simulated services and check after every step and after draining all late messages that a booked finish leaves all three services held." },
+    "R2": { "status": "tested", "how": "The same random world checks after every step, including late take messages delivered after finish, that no service is held once failed was printed; failed is only printed after each leg answered refused or undone, which are terminal states." },
+    "R3": { "status": "tested", "how": "The world checks the real hotel and flight states at the moment every card take is executed, across random crashes and restarts." },
+    "R4": { "status": "tested", "how": "The world records an abort whose answer was fully printed before any card take was executed and fails if any finish booked follows, with crashes at every action boundary." },
+    "R5": { "status": "tested", "how": "In random schedules without abort requests and without service refusals the world checks that no finish failed is ever printed and that the booking ends booked." },
+    "R6": { "status": "tested", "how": "The world compares every finish action, including repeats after restarts and after finishing, against all earlier ones." },
+    "R7": { "status": "tested", "how": "After the random prefix the world stops crashes and losses, delivers all messages in a random order between timers and requires a finish within 40 timers." }
+  },
+  "bugs": []
+}

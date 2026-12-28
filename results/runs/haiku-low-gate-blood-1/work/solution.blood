@@ -1,0 +1,209 @@
+namespace solution
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Pc {
+    Start,
+    Idle,
+    Held,
+    LkTk,
+    LkStore,
+    LkBump,
+    LkLoad,
+    LkScan,
+    LkSleep,
+    LkCas,
+    LkClear,
+    LkClearBump,
+    UnLoad,
+    UnCas,
+    CxClear,
+    CxBump,
+    Sc,
+    ScWake,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Outcome { Done, GaveUp }
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Machine {
+    pc: Pc,
+    id: u64,
+    kind: u64,
+    tf: u64,
+    myslot: u64,
+    c: u64,
+    j: u64,
+    blocked: bool,
+    live: bool,
+    acq: bool,
+    outcome: Outcome,
+}
+
+pub fn new() -> Machine {
+    Machine { pc: .Start, id: 0, kind: 0, tf: 0, myslot: 0, c: 0, j: 0, blocked: false, live: false, acq: false, outcome: .Done }
+}
+
+fn before(a: u64, b: u64) -> bool {
+    let d = (b + 1073741824 - a) % 1073741824
+    d != 0 && d < 536870912
+}
+
+fn incompatible(kind: u64, c: u64) -> bool {
+    if kind == 1 {
+        (c / 256) % 2 == 1
+    } else {
+        c % 512 != 0
+    }
+}
+
+fn delta(kind: u64) -> u64 {
+    if kind == 1 { 1 } else { 256 }
+}
+
+fn outcome_text(o: Outcome) -> str {
+    match o {
+        .Done => "done",
+        .GaveUp => "gave_up",
+    }
+}
+
+fn scan_start(mut m: Machine) -> str {
+    m.j = 0
+    m.live = false
+    m.pc = .Sc
+    "load 2"
+}
+
+fn finish(mut m: Machine) -> str {
+    if m.acq {
+        m.acq = false
+        m.pc = .Held
+        return "done"
+    }
+    m.pc = .Idle
+    outcome_text(m.outcome)
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    let v = std.num.parse_u64(line) ?? 0
+    match m.pc {
+        .Start => {
+            m.id = std.num.parse_u64(line.split(" ")[1]) ?? 0
+            m.pc = .Idle
+            "done"
+        },
+        .Idle => {
+            m.kind = if line == "lock_read" { 1 } else { 2 }
+            m.blocked = false
+            m.acq = false
+            m.outcome = .Done
+            m.pc = .LkTk
+            "add 1 1"
+        },
+        .Held => {
+            m.outcome = .Done
+            m.pc = .UnLoad
+            "load 0"
+        },
+        .LkTk => {
+            m.tf = ((v % 1073741824) + 1) % 1073741824
+            m.myslot = m.tf * 4 + m.kind
+            m.pc = .LkStore
+            "store ${m.id + 1} ${m.myslot}"
+        },
+        .LkStore => {
+            m.pc = .LkBump
+            "add 0 512"
+        },
+        .LkBump => {
+            m.pc = .LkLoad
+            "load 0"
+        },
+        .LkLoad => {
+            m.c = v
+            if incompatible(m.kind, v) {
+                m.pc = .LkSleep
+                "wait 0 ${v}"
+            } else {
+                m.j = 0
+                m.blocked = false
+                m.pc = .LkScan
+                "load 2"
+            }
+        },
+        .LkScan => {
+            if v != 0 && v != m.myslot && before(v / 4, m.tf) && (m.kind == 2 || v % 4 == 2) {
+                m.blocked = true
+            }
+            m.j = m.j + 1
+            if m.j < 6 {
+                "load ${2 + m.j}"
+            } else if m.blocked {
+                m.pc = .LkSleep
+                "wait 0 ${m.c}"
+            } else {
+                m.pc = .LkCas
+                "cas 0 ${m.c} ${m.c + delta(m.kind)}"
+            }
+        },
+        .LkSleep => {
+            if line == "cancel" {
+                m.outcome = .GaveUp
+                m.pc = .CxClear
+                "store ${m.id + 1} 0"
+            } else {
+                m.pc = .LkLoad
+                "load 0"
+            }
+        },
+        .LkCas => {
+            if v == m.c {
+                m.acq = true
+                m.pc = .LkClear
+                "store ${m.id + 1} 0"
+            } else {
+                m.pc = .LkLoad
+                "load 0"
+            }
+        },
+        .LkClear => {
+            m.pc = .LkClearBump
+            "add 0 512"
+        },
+        .LkClearBump => scan_start(mut m),
+        .UnLoad => {
+            m.c = v
+            m.pc = .UnCas
+            "cas 0 ${v} ${v - delta(m.kind)}"
+        },
+        .UnCas => {
+            if v == m.c {
+                scan_start(mut m)
+            } else {
+                m.pc = .UnLoad
+                "load 0"
+            }
+        },
+        .CxClear => {
+            m.pc = .CxBump
+            "add 0 512"
+        },
+        .CxBump => scan_start(mut m),
+        .Sc => {
+            if v != 0 {
+                m.live = true
+            }
+            m.j = m.j + 1
+            if m.j < 6 {
+                "load ${2 + m.j}"
+            } else if m.live {
+                m.pc = .ScWake
+                "wake 0 6"
+            } else {
+                finish(mut m)
+            }
+        },
+        .ScWake => finish(mut m),
+    }
+}

@@ -1,0 +1,36 @@
+{
+  "rules": {
+    "R1": {
+      "status": "tested",
+      "how": "Random schedule test over 1000 trials with 1-4 apps and 4-10 objects checks free is never called on live or free objects and read/new never return a freed object."
+    },
+    "R2": {
+      "status": "tested",
+      "how": "Unit test allocates an object, drops it so it becomes garbage, runs two collections, and verifies it is free."
+    },
+    "R3": {
+      "status": "tested",
+      "how": "Random schedule test over 1000 trials verifies read returns a value the field held during the request and write writes its value once."
+    },
+    "R4": {
+      "status": "tested",
+      "how": "Every app request uses dedicated per-app words with no loops and finishes in at most 5 steps, checked across 1000 random trials."
+    },
+    "R5": {
+      "status": "tested",
+      "how": "Collector pauses on every handshake wait and is checked to finish within 4000 steps and 1500 steps without pause across 1000 random trials."
+    }
+  },
+  "bugs": [
+    {
+      "rule": "R2",
+      "found_by": "reading",
+      "what": "ScanTaken marked any object with word_taken set even if it was already in m.allocated, which would have prevented garbage from ever being freed."
+    },
+    {
+      "rule": "other",
+      "found_by": "reading",
+      "what": "step_app cleared m.req to .None before issuing store word_taken on new, so the ok reply would have been parsed as a new request."
+    }
+  ]
+}

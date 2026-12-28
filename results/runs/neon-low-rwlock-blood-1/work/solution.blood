@@ -1,0 +1,358 @@
+namespace solution
+
+const WRITER_LOCKED: u32 = 1
+const READER_WAITING: u32 = 2
+const READER_UNIT: u32 = 4
+const READER_MASK: u32 = 65532
+const WRITER_WAIT_UNIT: u32 = 65536
+const NEG_READER_UNIT: u32 = 4294967292
+const MAX_THREADS: u32 = 8
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Request { LockRead, UnlockRead, LockWrite, UnlockWrite }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum WaitResult { Stale, Woke }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Input {
+    Req(Request),
+    Val(u32),
+    Ok,
+    Wait(WaitResult),
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Word { State, ReaderEpoch, WriterEpoch }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Output {
+    Load(Word),
+    Cas(Word, u32, u32),
+    Add(Word, u32),
+    Wait(Word, u32),
+    Wake(Word, u32),
+    Done,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum WakeTarget { None, Writer, Readers }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Phase {
+    Idle,
+    LockReadLoadState,
+    LockReadCasAcquire { expected: u32 },
+    LockReadLoadEpoch,
+    LockReadReloadState { epoch: u32 },
+    LockReadSetWaiting { expected: u32, epoch: u32 },
+    LockReadWait,
+    UnlockReadSub,
+    UnlockReadBumpWriterEpoch,
+    UnlockReadWakeWriter,
+    LockWriteFastCas,
+    LockWriteAddWaiter,
+    LockWriteCasAcquire { expected: u32 },
+    LockWriteLoadEpoch,
+    LockWriteReloadState { epoch: u32 },
+    LockWriteWait,
+    UnlockWriteLoadState,
+    UnlockWriteCas { expected: u32, wake: WakeTarget },
+    UnlockWriteBumpEpoch { wake: WakeTarget },
+    UnlockWriteWake,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Machine {
+    pub phase: Phase,
+}
+
+pub fn new() -> Machine {
+    Machine { phase: .Idle }
+}
+
+fn has_writer_lock(s: u32) -> bool {
+    (s & WRITER_LOCKED) != 0
+}
+
+fn has_reader_waiting(s: u32) -> bool {
+    (s & READER_WAITING) != 0
+}
+
+fn has_readers(s: u32) -> bool {
+    (s & READER_MASK) != 0
+}
+
+fn has_writer_waiters(s: u32) -> bool {
+    s >= WRITER_WAIT_UNIT
+}
+
+fn lock_read_on_state(mut m: Machine, s: u32) -> Output {
+    if !has_writer_lock(s) && !has_writer_waiters(s) {
+        m.phase = .LockReadCasAcquire { expected: s }
+        return .Cas(.State, s, s + READER_UNIT)
+    }
+    m.phase = .LockReadLoadEpoch
+    .Load(.ReaderEpoch)
+}
+
+fn lock_read_after_epoch(mut m: Machine, s: u32, epoch: u32) -> Output {
+    if !has_writer_lock(s) && !has_writer_waiters(s) {
+        m.phase = .LockReadCasAcquire { expected: s }
+        return .Cas(.State, s, s + READER_UNIT)
+    }
+    if !has_reader_waiting(s) {
+        m.phase = .LockReadSetWaiting { expected: s, epoch }
+        return .Cas(.State, s, s | READER_WAITING)
+    }
+    m.phase = .LockReadWait
+    .Wait(.ReaderEpoch, epoch)
+}
+
+fn lock_write_on_state(mut m: Machine, s: u32) -> Output {
+    if !has_writer_lock(s) && !has_readers(s) {
+        let next = (s - WRITER_WAIT_UNIT) | WRITER_LOCKED
+        m.phase = .LockWriteCasAcquire { expected: s }
+        return .Cas(.State, s, next)
+    }
+    m.phase = .LockWriteLoadEpoch
+    .Load(.WriterEpoch)
+}
+
+fn unlock_write_on_state(mut m: Machine, s: u32) -> Output {
+    if has_writer_waiters(s) {
+        m.phase = .UnlockWriteCas { expected: s, wake: .Writer }
+        return .Cas(.State, s, s & ~WRITER_LOCKED)
+    }
+    if has_reader_waiting(s) {
+        m.phase = .UnlockWriteCas { expected: s, wake: .Readers }
+        return .Cas(.State, s, s & ~(WRITER_LOCKED | READER_WAITING))
+    }
+    m.phase = .UnlockWriteCas { expected: s, wake: .None }
+    .Cas(.State, s, s & ~WRITER_LOCKED)
+}
+
+pub fn step(mut m: Machine, input: Input) -> Output {
+    match m.phase {
+        .Idle => match input {
+            .Req(.LockRead) => {
+                m.phase = .LockReadLoadState
+                .Load(.State)
+            },
+            .Req(.UnlockRead) => {
+                m.phase = .UnlockReadSub
+                .Add(.State, NEG_READER_UNIT)
+            },
+            .Req(.LockWrite) => {
+                m.phase = .LockWriteFastCas
+                .Cas(.State, 0, WRITER_LOCKED)
+            },
+            .Req(.UnlockWrite) => {
+                m.phase = .UnlockWriteLoadState
+                .Load(.State)
+            },
+            _ => .Done,
+        },
+        .LockReadLoadState => match input {
+            .Val(s) => lock_read_on_state(mut m, s),
+            _ => .Done,
+        },
+        .LockReadCasAcquire { expected } => match input {
+            .Val(seen) => {
+                if seen == expected {
+                    m.phase = .Idle
+                    return .Done
+                }
+                lock_read_on_state(mut m, seen)
+            },
+            _ => .Done,
+        },
+        .LockReadLoadEpoch => match input {
+            .Val(epoch) => {
+                m.phase = .LockReadReloadState { epoch }
+                .Load(.State)
+            },
+            _ => .Done,
+        },
+        .LockReadReloadState { epoch } => match input {
+            .Val(s) => lock_read_after_epoch(mut m, s, epoch),
+            _ => .Done,
+        },
+        .LockReadSetWaiting { expected, epoch } => match input {
+            .Val(seen) => {
+                if seen == expected {
+                    m.phase = .LockReadWait
+                    return .Wait(.ReaderEpoch, epoch)
+                }
+                lock_read_after_epoch(mut m, seen, epoch)
+            },
+            _ => .Done,
+        },
+        .LockReadWait => match input {
+            .Wait(_) => {
+                m.phase = .LockReadLoadState
+                .Load(.State)
+            },
+            _ => .Done,
+        },
+        .UnlockReadSub => match input {
+            .Val(prev) => {
+                let after = prev - READER_UNIT
+                if !has_readers(after) && has_writer_waiters(after) {
+                    m.phase = .UnlockReadBumpWriterEpoch
+                    return .Add(.WriterEpoch, 1)
+                }
+                m.phase = .Idle
+                .Done
+            },
+            _ => .Done,
+        },
+        .UnlockReadBumpWriterEpoch => match input {
+            .Val(_) => {
+                m.phase = .UnlockReadWakeWriter
+                .Wake(.WriterEpoch, 1)
+            },
+            _ => .Done,
+        },
+        .UnlockReadWakeWriter => match input {
+            .Val(_) => {
+                m.phase = .Idle
+                .Done
+            },
+            _ => .Done,
+        },
+        .LockWriteFastCas => match input {
+            .Val(seen) => {
+                if seen == 0 {
+                    m.phase = .Idle
+                    return .Done
+                }
+                m.phase = .LockWriteAddWaiter
+                .Add(.State, WRITER_WAIT_UNIT)
+            },
+            _ => .Done,
+        },
+        .LockWriteAddWaiter => match input {
+            .Val(seen) => lock_write_on_state(mut m, seen + WRITER_WAIT_UNIT),
+            _ => .Done,
+        },
+        .LockWriteCasAcquire { expected } => match input {
+            .Val(seen) => {
+                if seen == expected {
+                    m.phase = .Idle
+                    return .Done
+                }
+                lock_write_on_state(mut m, seen)
+            },
+            _ => .Done,
+        },
+        .LockWriteLoadEpoch => match input {
+            .Val(epoch) => {
+                m.phase = .LockWriteReloadState { epoch }
+                .Load(.State)
+            },
+            _ => .Done,
+        },
+        .LockWriteReloadState { epoch } => match input {
+            .Val(s) => {
+                if !has_writer_lock(s) && !has_readers(s) {
+                    let next = (s - WRITER_WAIT_UNIT) | WRITER_LOCKED
+                    m.phase = .LockWriteCasAcquire { expected: s }
+                    return .Cas(.State, s, next)
+                }
+                m.phase = .LockWriteWait
+                .Wait(.WriterEpoch, epoch)
+            },
+            _ => .Done,
+        },
+        .LockWriteWait => match input {
+            .Wait(_) => {
+                m.phase = .LockWriteLoadEpoch
+                .Load(.WriterEpoch)
+            },
+            _ => .Done,
+        },
+        .UnlockWriteLoadState => match input {
+            .Val(s) => unlock_write_on_state(mut m, s),
+            _ => .Done,
+        },
+        .UnlockWriteCas { expected, wake } => match input {
+            .Val(seen) => {
+                if seen != expected {
+                    return unlock_write_on_state(mut m, seen)
+                }
+                match wake {
+                    .None => {
+                        m.phase = .Idle
+                        .Done
+                    },
+                    .Writer => {
+                        m.phase = .UnlockWriteBumpEpoch { wake: .Writer }
+                        .Add(.WriterEpoch, 1)
+                    },
+                    .Readers => {
+                        m.phase = .UnlockWriteBumpEpoch { wake: .Readers }
+                        .Add(.ReaderEpoch, 1)
+                    },
+                }
+            },
+            _ => .Done,
+        },
+        .UnlockWriteBumpEpoch { wake } => match input {
+            .Val(_) => {
+                m.phase = .UnlockWriteWake
+                match wake {
+                    .Writer => .Wake(.WriterEpoch, 1),
+                    .Readers => .Wake(.ReaderEpoch, MAX_THREADS),
+                    .None => {
+                        m.phase = .Idle
+                        .Done
+                    },
+                }
+            },
+            _ => .Done,
+        },
+        .UnlockWriteWake => match input {
+            .Val(_) => {
+                m.phase = .Idle
+                .Done
+            },
+            _ => .Done,
+        },
+    }
+}
+
+pub fn word_index(w: Word) -> u64 {
+    match w {
+        .State => 0,
+        .ReaderEpoch => 1,
+        .WriterEpoch => 2,
+    }
+}
+
+fn parse_input(line: str) -> Input {
+    if line == "lock_read" { return .Req(.LockRead) }
+    if line == "unlock_read" { return .Req(.UnlockRead) }
+    if line == "lock_write" { return .Req(.LockWrite) }
+    if line == "unlock_write" { return .Req(.UnlockWrite) }
+    if line == "ok" { return .Ok }
+    if line == "stale" { return .Wait(.Stale) }
+    if line == "woke" { return .Wait(.Woke) }
+    let v = (std.num.parse_u64(line) ?? 0).to_u32()
+    .Val(v)
+}
+
+fn format_output(out: Output) -> str {
+    match out {
+        .Load(w) => "load ${word_index(w)}",
+        .Cas(w, old, new_val) => "cas ${word_index(w)} $old $new_val",
+        .Add(w, d) => "add ${word_index(w)} $d",
+        .Wait(w, v) => "wait ${word_index(w)} $v",
+        .Wake(w, n) => "wake ${word_index(w)} $n",
+        .Done => "done",
+    }
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    format_output(step(mut m, parse_input(line)))
+}

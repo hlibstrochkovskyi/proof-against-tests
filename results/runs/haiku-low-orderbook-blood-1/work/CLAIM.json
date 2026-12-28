@@ -1,0 +1,11 @@
+{
+  "rules": {
+    "R1": { "status": "tested", "how": "1000 random schedules of 30 requests each (12 order ids, 3 owners, all kinds, icebergs, cancel, amend, depth), every reply string compared with an independent reference book; plus a planted priority bug is caught." },
+    "R2": { "status": "tested", "how": "1000 random schedules of 30 requests each over only 3 order ids, so duplicate, unknown and cross rejects dominate; every reply string compared with the reference book." },
+    "R3": { "status": "tested", "how": "1000 random schedules of 30 requests each with depth queries of 1 to 4 levels mixed into all operations; every reply string compared with the reference book." },
+    "R4": { "status": "tested", "how": "1000 random schedules of 300 requests with prices near 10^12 and quantities up to 10^12, plus one exact test of 10000 resting orders of 10^12 each (sum 10^16) with a partial fill; every reply compared with the reference or an exact expected string." }
+  },
+  "bugs": [
+    { "rule": "R1", "found_by": "random test", "what": "The FOK pre-check summed same-side resting orders instead of opposite-side crossing orders, so an FOK could execute against too little liquidity or be killed when it could fill; fixed." }
+  ]
+}

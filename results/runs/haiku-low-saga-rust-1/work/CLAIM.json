@@ -1,0 +1,12 @@
+{
+  "rules": {
+    "R1": { "status": "tested", "how": "Proptest worlds with crashes, losses, duplicates, reordering and aborts check after every step that a booked finish always has all three services held." },
+    "R2": { "status": "tested", "how": "The same worlds check after every step that once finish failed, no service is in the held state, including after late messages." },
+    "R3": { "status": "tested", "how": "The world checks at each card take send that the real hotel and flight services are held; a planted bug that breaks this was caught." },
+    "R4": { "status": "tested", "how": "The world records aborts whose answer completed before any card take and requires the result to be failed; a planted bug ignoring aborts was caught." },
+    "R5": { "status": "tested", "how": "With no aborts and all services accepting, the world requires booked; in general a failed finish requires a refusal or an abort." },
+    "R6": { "status": "tested", "how": "The world rejects any finish whose outcome differs from an earlier finish of the same run." },
+    "R7": { "status": "tested", "how": "After the chaos steps, a quiet phase without losses or crashes requires finish within 40 timers." }
+  },
+  "bugs": []
+}

@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 3e98295af2ea6ab33609527d8e03365a1e4ed4cb3ac0be597024aa3573e55da3 # shrinks to (plans, actions) = ([[(Read, false)], [(Write, true)]], [Run { thread: 1, pick: 0 }, Run { thread: 1, pick: 0 }, Run { thread: 1, pick: 0 }, Run { thread: 6, pick: 0 }])
+cc c97e484491db1dc085745489b637efd803966bb96692b4051dcb82cdddddb387 # shrinks to (plans, actions) = ([[(Read, false)], [(Write, true)]], [Run { thread: 2, pick: 0 }, Run { thread: 5, pick: 0 }, Run { thread: 5, pick: 0 }, Run { thread: 2, pick: 0 }, Run { thread: 1, pick: 0 }, Run { thread: 5, pick: 0 }, Run { thread: 1, pick: 0 }])

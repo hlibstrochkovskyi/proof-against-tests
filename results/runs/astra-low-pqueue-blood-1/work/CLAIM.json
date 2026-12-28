@@ -1,0 +1,10 @@
+{
+  "rules": {
+    "R1": {"status":"proved","how":"For two threads and up to five total requests with distinct puts by issue order, all 32 operation patterns and all schedules with unbounded crashes check replies against FIFO replay in successful CAS order."},
+    "R2": {"status":"proved","how":"Under the same two-thread five-request bounds every nonfinal entry and every answered prefix must be saved, and crashes explore retaining or losing the only possible unsaved word."},
+    "R3": {"status":"proved","how":"For two threads and five total requests with all operation patterns, every ready after arbitrary crashes and boot orders is compared to per-owner history replay."},
+    "R4": {"status":"proved","how":"For two threads and five total requests with arbitrary crashes the model checks 3000 steps per request between competing successful appends, including recovery."},
+    "R5": {"status":"proved","how":"For two threads and five total requests with arbitrary crashes the model checks at most ten saves per put or take between competing successful appends, supplemented by 1000 randomized four-thread full lifetimes for all rules."}
+  },
+  "bugs":[]
+}

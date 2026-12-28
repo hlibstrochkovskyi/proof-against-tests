@@ -1,0 +1,22 @@
+namespace app
+
+fn serve() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let machine = solution.new()
+    let input = std.bytes.Bytes.new()
+    let line = std.bytes.Bytes.new()
+    while true {
+        input.clear()
+        if std.sys.Stdio.read_in(mut input)? == 0 { return }
+        for i in 0..input.len() {
+            let byte = input.view_of()[i]
+            if byte != '\n' { line.push_byte(byte); continue }
+            let answer = solution.answer(mut machine, line.to_str()?)
+            line.clear()
+            std.sys.Stdio.write_out("$answer\n")?
+        }
+    }
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } { serve()? }
+}

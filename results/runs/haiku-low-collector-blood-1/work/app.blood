@@ -1,0 +1,16 @@
+namespace app
+
+fn serve() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let machine = solution.new()
+    let port = solution.wire(false)
+    while true {
+        let line = solution.read_line(mut port)?
+        if line.len() == 0 { return }
+        let answer = solution.answer(mut machine, mut port, line)?
+        std.sys.Stdio.write_out("$answer\n")?
+    }
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } { serve()? }
+}

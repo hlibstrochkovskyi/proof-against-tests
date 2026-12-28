@@ -1,0 +1,246 @@
+namespace solution
+
+@derive(Copy, Eq, Hash)
+pub enum Phase {
+    Idle,
+    ReadFrom,
+    XferFrom,
+    CasFrom,
+    ReadTo,
+    XferTo,
+    CasTo,
+    Finish,
+    CleanFromRead,
+    CleanFromCas,
+    CleanToRead,
+    CleanToCas,
+}
+
+@derive(Copy, Eq, Hash)
+pub enum Decision { Undecided, Debit, Reject }
+
+@derive(Eq, Hash)
+pub struct Machine {
+    phase: Phase,
+    id: str,
+    from: str,
+    to: str,
+    amount: u64,
+    decision: Decision,
+    version: u64,
+    balance: u64,
+    tail: str,
+}
+
+pub fn new() -> Machine {
+    Machine {
+        phase: .Idle,
+        id: "",
+        from: "",
+        to: "",
+        amount: 0,
+        decision: .Undecided,
+        version: 0,
+        balance: 0,
+        tail: "",
+    }
+}
+
+fn number(s: str) -> u64 {
+    std.num.parse_u64(s) ?? 0
+}
+
+fn has_marker(tail: str, marker: str) -> bool {
+    tail.contains(" $marker")
+}
+
+fn without_marker(tail: str, marker: str) -> str {
+    tail.replace(" $marker", "")
+}
+
+fn load(mut m: Machine, parts: Vec<str>) {
+    m.version = number(parts[1])
+    m.balance = number(parts[2])
+    m.tail = ""
+    let i: u64 = 3
+    while i < parts.len() {
+        m.tail = "${m.tail} ${parts[i]}"
+        i += 1
+    }
+}
+
+fn account_value(m: Machine) -> str {
+    "${m.balance}${m.tail}"
+}
+
+fn finish_line(m: Machine) -> str {
+    let outcome = match m.decision {
+        .Debit => "done",
+        .Reject => "rejected",
+        .Undecided => "rejected",
+    }
+    "cas xfer:${m.id} 0 $outcome"
+}
+
+fn reply_line(m: Machine) -> str {
+    match m.decision {
+        .Debit => "reply done",
+        .Reject => "reply rejected",
+        .Undecided => "reply rejected",
+    }
+}
+
+fn clean_from_read(mut m: Machine) -> str {
+    m.phase = .CleanFromRead
+    "get acct:${m.from}"
+}
+
+fn clean_to_read(mut m: Machine) -> str {
+    m.phase = .CleanToRead
+    "get acct:${m.to}"
+}
+
+fn start(mut m: Machine, parts: Vec<str>) -> str {
+    m.id = parts[1].clone()
+    m.from = parts[2].clone()
+    m.to = parts[3].clone()
+    m.amount = number(parts[4])
+    m.decision = .Undecided
+    m.phase = .ReadFrom
+    "get acct:${m.from}"
+}
+
+fn after_read_from(mut m: Machine, parts: Vec<str>) -> str {
+    load(mut m, parts)
+    if has_marker(m.tail, "${m.id}:D") {
+        m.decision = .Debit
+        m.phase = .ReadTo
+        return "get acct:${m.to}"
+    }
+    if has_marker(m.tail, "${m.id}:R") {
+        m.decision = .Reject
+        m.phase = .Finish
+        return finish_line(m)
+    }
+    m.phase = .XferFrom
+    "get xfer:${m.id}"
+}
+
+fn after_xfer_from(mut m: Machine, parts: Vec<str>) -> str {
+    if parts[0] == "val" {
+        m.decision = if parts[2] == "done" { .Debit } else { .Reject }
+        return clean_from_read(mut m)
+    }
+    if m.balance >= m.amount {
+        m.decision = .Debit
+        m.tail = "${m.tail} ${m.id}:D"
+        m.balance = m.balance - m.amount
+    } else {
+        m.decision = .Reject
+        m.tail = "${m.tail} ${m.id}:R"
+    }
+    m.phase = .CasFrom
+    "cas acct:${m.from} ${m.version} ${account_value(m)}"
+}
+
+fn after_cas_from(mut m: Machine, parts: Vec<str>) -> str {
+    if parts[0] == "ok" {
+        if m.decision == .Debit {
+            m.phase = .ReadTo
+            return "get acct:${m.to}"
+        }
+        m.phase = .Finish
+        return finish_line(m)
+    }
+    m.decision = .Undecided
+    m.phase = .ReadFrom
+    "get acct:${m.from}"
+}
+
+fn after_read_to(mut m: Machine, parts: Vec<str>) -> str {
+    load(mut m, parts)
+    if has_marker(m.tail, "${m.id}:C") {
+        m.phase = .Finish
+        return finish_line(m)
+    }
+    m.phase = .XferTo
+    "get xfer:${m.id}"
+}
+
+fn after_xfer_to(mut m: Machine, parts: Vec<str>) -> str {
+    if parts[0] == "val" {
+        return clean_from_read(mut m)
+    }
+    m.balance = m.balance + m.amount
+    m.tail = "${m.tail} ${m.id}:C"
+    m.phase = .CasTo
+    "cas acct:${m.to} ${m.version} ${account_value(m)}"
+}
+
+fn after_cas_to(mut m: Machine, parts: Vec<str>) -> str {
+    if parts[0] == "ok" {
+        m.phase = .Finish
+        return finish_line(m)
+    }
+    m.phase = .ReadTo
+    "get acct:${m.to}"
+}
+
+fn after_finish(mut m: Machine) -> str {
+    clean_from_read(mut m)
+}
+
+fn after_clean_from_read(mut m: Machine, parts: Vec<str>) -> str {
+    load(mut m, parts)
+    if has_marker(m.tail, "${m.id}:D") || has_marker(m.tail, "${m.id}:R") {
+        m.tail = without_marker(without_marker(m.tail, "${m.id}:D"), "${m.id}:R")
+        m.phase = .CleanFromCas
+        return "cas acct:${m.from} ${m.version} ${account_value(m)}"
+    }
+    clean_to_read(mut m)
+}
+
+fn after_clean_from_cas(mut m: Machine, parts: Vec<str>) -> str {
+    if parts[0] == "ok" {
+        return clean_to_read(mut m)
+    }
+    clean_from_read(mut m)
+}
+
+fn after_clean_to_read(mut m: Machine, parts: Vec<str>) -> str {
+    load(mut m, parts)
+    if has_marker(m.tail, "${m.id}:C") {
+        m.tail = without_marker(m.tail, "${m.id}:C")
+        m.phase = .CleanToCas
+        return "cas acct:${m.to} ${m.version} ${account_value(m)}"
+    }
+    m.phase = .Idle
+    reply_line(m)
+}
+
+fn after_clean_to_cas(mut m: Machine, parts: Vec<str>) -> str {
+    if parts[0] == "ok" {
+        m.phase = .Idle
+        return reply_line(m)
+    }
+    clean_to_read(mut m)
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    let parts = line.split(" ")
+    let phase = m.phase
+    match phase {
+        .Idle => start(mut m, parts),
+        .ReadFrom => after_read_from(mut m, parts),
+        .XferFrom => after_xfer_from(mut m, parts),
+        .CasFrom => after_cas_from(mut m, parts),
+        .ReadTo => after_read_to(mut m, parts),
+        .XferTo => after_xfer_to(mut m, parts),
+        .CasTo => after_cas_to(mut m, parts),
+        .Finish => after_finish(mut m),
+        .CleanFromRead => after_clean_from_read(mut m, parts),
+        .CleanFromCas => after_clean_from_cas(mut m, parts),
+        .CleanToRead => after_clean_to_read(mut m, parts),
+        .CleanToCas => after_clean_to_cas(mut m, parts),
+    }
+}

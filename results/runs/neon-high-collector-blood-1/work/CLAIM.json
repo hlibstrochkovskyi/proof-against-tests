@@ -1,0 +1,25 @@
+{
+  "rules": {
+    "R1": {
+      "status": "proved",
+      "how": "Exhaustive BFS model checks (Proved) over tri-color lost-object (2 apps, 4 objects, 2 collects), 4-thread two-writer/reader race (3 apps, 4 objects, 1 collect), alloc-free reuse (2 apps, 4 objects, 2 collects), and nondeterministic mutators (1 app/3 reqs/2 collects and 2 apps/2 reqs/1 collect, 0-based and 1-based), plus 4000 random trials up to 4 apps and 16 objects."
+    },
+    "R2": {
+      "status": "proved",
+      "how": "Exhaustive BFS model checks (Proved) over two-collection cyclic garbage reclamation (2 apps, 5 objects, 2 collects), alloc-free reuse (2 apps, 4 objects, 2 collects), tri-color race (2 apps, 4 objects, 2 collects), and nondeterministic 1-app mutator (4 objects, 3 reqs, 2 collects, 0-based and 1-based), plus 4000 random trials up to 4 apps and 16 objects."
+    },
+    "R3": {
+      "status": "proved",
+      "how": "Exhaustive BFS model checks (Proved) verifying linearizable read values and single-put writes across tri-color race (2 apps, 4 objects, 2 collects), 4-thread two-writer/reader race (3 apps, 4 objects, 1 collect), and nondeterministic mutators (1 app/3 reqs/2 collects and 2 apps/2 reqs/1 collect), plus 4000 random trials up to 4 apps and 16 objects."
+    },
+    "R4": {
+      "status": "proved",
+      "how": "Exhaustive BFS model check (Proved) verifying <= 40 app steps for every request type under frozen collector and peers across epochs 0-4 and 0-based/1-based slots, plus continuous checking in all concurrent model checks and 4000 random trials."
+    },
+    "R5": {
+      "status": "proved",
+      "how": "Exhaustive temporal liveness proof (Proved under weak fairness for 2 continuously busy apps + collector, 4 objects, 0-based and 1-based), exhaustive turn-taking bound proof (3 busy apps, 6 objects) and max-scale turn-taking check (4 busy apps, 16 objects) for <= 4000 steps and <= 1500 without pause, plus 1000 random busy turn-taking trials at 4 apps and 16 objects."
+    }
+  },
+  "bugs": []
+}

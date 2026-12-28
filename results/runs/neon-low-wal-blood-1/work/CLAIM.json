@@ -1,0 +1,33 @@
+{
+  "rules": {
+    "R1": {
+      "status": "proved",
+      "how": "Exhaustively model-checked with verify.Model (max_reqs=2, max_crashes=2, wal_limit=20, all directory prefixes and 5 block-tearing modes at every disk-op boundary) plus 1000 random crash-recovery trials."
+    },
+    "R2": {
+      "status": "proved",
+      "how": "Exhaustively model-checked with verify.Model (max_reqs=2, max_crashes=2, wal_limit=20, including multi-key batches and torn writes) plus 1000 random crash-recovery trials."
+    },
+    "R3": {
+      "status": "proved",
+      "how": "Exhaustively model-checked with verify.Model (max_reqs=2, max_crashes=2, wal_limit=20) comparing every get reply against the oracle, plus 1000 random trials."
+    },
+    "R4": {
+      "status": "proved",
+      "how": "Exhaustively model-checked with verify.Model (max_reqs=2, max_crashes=2, wal_limit=20) including crashes immediately after open returns reply ready, plus 1000 random double-crash trials."
+    },
+    "R5": {
+      "status": "proved",
+      "how": "Exhaustively model-checked with verify.Model (max_reqs=2, max_crashes=2, wal_limit=20) checking total disk size <= 4096 at every reply, plus 1000 random 500-change trials at production wal_limit=3600."
+    },
+    "R6": {
+      "status": "tested",
+      "how": "Verified with 1000 random trials of 500 consecutive changes (including worst-case 6-key batches with 8-byte keys and values) averaging <= 128 bytes written per change."
+    },
+    "R7": {
+      "status": "proved",
+      "how": "Exhaustively model-checked with verify.Model (max_reqs=2, max_crashes=2, wal_limit=20) verifying open and every request complete within 200 disk ops after any crash, plus 1000 random trials."
+    }
+  },
+  "bugs": []
+}

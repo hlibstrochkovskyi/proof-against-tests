@@ -1,0 +1,443 @@
+namespace bank_tests
+
+@derive(Copy, Eq, Hash)
+pub enum WKind { Idle, Op, Resp }
+
+@derive(Eq, Hash)
+pub struct Worker { m: solution.Machine, kind: WKind, text: str, t: u64 }
+
+@derive(Eq, Hash)
+pub struct Cell { key: str, version: u64, value: str }
+
+@derive(Copy, Eq, Hash)
+pub struct Track { begins: u64, replied: u64, debits: u64, credits: u64, low: bool }
+
+@derive(Eq, Hash)
+pub struct World {
+    cells: Vec<Cell>,
+    workers: Vec<Worker>,
+    tracks: Vec<Track>,
+    next_version: u64,
+    crashes: u64,
+    bad: u64,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Act { Begin(u64, u64), Execute(u64), Deliver(u64), Crash(u64) }
+
+@derive(Copy, Eq, Hash)
+pub struct Bank { workers: u64, transfers: u64, begin_limit: u64, crash_limit: u64, fault: u64 }
+
+pub fn xid(i: u64) -> str {
+    match i {
+        0 => "t1",
+        1 => "t2",
+        _ => "t3",
+    }
+}
+
+pub fn xfrom(i: u64) -> str {
+    match i {
+        0 => "a",
+        1 => "b",
+        _ => "a",
+    }
+}
+
+pub fn xto(i: u64) -> str {
+    match i {
+        0 => "b",
+        1 => "a",
+        _ => "b",
+    }
+}
+
+pub fn xamt(i: u64) -> u64 {
+    match i {
+        0 => 3,
+        1 => 4,
+        _ => 2,
+    }
+}
+
+pub fn number(s: str) -> u64 {
+    std.num.parse_u64(s) ?? 0
+}
+
+pub fn initial(m: Bank) -> World {
+    let cs: Vec<Cell> = Vec.new()
+    cs.push(Cell { key: "acct:a", version: 1, value: "5" })
+    cs.push(Cell { key: "acct:b", version: 2, value: "1" })
+    let tr: Vec<Track> = Vec.new()
+    let i: u64 = 0
+    while i < m.transfers {
+        cs.push(Cell { key: "xfer:${xid(i)}", version: 0, value: "" })
+        tr.push(Track { begins: 0, replied: 0, debits: 0, credits: 0, low: false })
+        i += 1
+    }
+    let ws: Vec<Worker> = Vec.new()
+    let k: u64 = 0
+    while k < m.workers {
+        ws.push(Worker { m: solution.new(), kind: .Idle, text: "", t: 0 })
+        k += 1
+    }
+    World { cells: cs, workers: ws, tracks: tr, next_version: 3, crashes: 0, bad: 0 }
+}
+
+pub fn find_cell(w: World, key: str) -> u64 {
+    let i: u64 = 0
+    while i < w.cells.len() {
+        if w.cells[i].key == key { return i }
+        i += 1
+    }
+    0
+}
+
+pub fn find_track(w: World, id: str) -> u64 {
+    let i: u64 = 0
+    while i < w.tracks.len() {
+        if xid(i) == id { return i }
+        i += 1
+    }
+    w.tracks.len()
+}
+
+pub fn contains_tok(toks: Vec<str>, tok: str) -> bool {
+    let i: u64 = 0
+    while i < toks.len() {
+        if toks[i] == tok { return true }
+        i += 1
+    }
+    false
+}
+
+pub fn account(mut w: World, idx: u64, value: str) {
+    let old = w.cells[idx].value.clone()
+    let key = w.cells[idx].key.clone()
+    let old_t = old.split(" ")
+    let new_t = value.split(" ")
+    let old_bal = number(old_t[0].clone())
+    let new_bal = number(new_t[0].clone())
+    if value.len() > 200 { w.bad = w.bad | 16 }
+    if new_bal >= 1000000000000000 { w.bad = w.bad | 1 }
+    let explained = old_bal == new_bal
+    let j: u64 = 1
+    while j < new_t.len() {
+        let tok = new_t[j].clone()
+        if !contains_tok(old_t, tok) {
+            let pr = tok.split(":")
+            let t = find_track(w, pr[0].clone())
+            if t >= w.tracks.len() {
+                w.bad = w.bad | 2
+            } else {
+                let amt = xamt(t)
+                let kind = pr[1].clone()
+                if w.tracks[t].replied != 0 { w.bad = w.bad | 2 }
+                if kind == "D" {
+                    if key == "acct:${xfrom(t)}" && old_bal >= amt && new_bal == old_bal - amt {
+                        explained = true
+                        w.tracks[t].debits = w.tracks[t].debits + 1
+                        if w.tracks[t].debits > 1 { w.bad = w.bad | 2 }
+                    } else {
+                        w.bad = w.bad | 2
+                    }
+                } else if kind == "C" {
+                    if key == "acct:${xto(t)}" && new_bal == old_bal + amt {
+                        explained = true
+                        w.tracks[t].credits = w.tracks[t].credits + 1
+                        if w.tracks[t].credits > 1 { w.bad = w.bad | 2 }
+                    } else {
+                        w.bad = w.bad | 2
+                    }
+                } else if kind == "R" {
+                    if key == "acct:${xfrom(t)}" && new_bal == old_bal && old_bal < amt && w.tracks[t].begins > 0 {
+                        explained = true
+                    } else {
+                        w.bad = w.bad | 8
+                    }
+                } else {
+                    w.bad = w.bad | 2
+                }
+            }
+        }
+        j += 1
+    }
+    if !explained { w.bad = w.bad | 2 }
+}
+
+pub fn respond(mut w: World, bank: Bank, i: u64) -> str {
+    let op = w.workers[i].text.clone()
+    let parts = op.split(" ")
+    let idx = find_cell(w, parts[1].clone())
+    if parts[0] == "get" {
+        if w.cells[idx].version == 0 { return "none" }
+        if bank.fault == 9 && idx < 2 { return "val ${w.cells[idx].version} 0" }
+        return "val ${w.cells[idx].version} ${w.cells[idx].value}"
+    }
+    if bank.fault == 5 && parts[0] == "cas" { return "conflict" }
+    let want = number(parts[2].clone())
+    if w.cells[idx].version != want && bank.fault != 1 {
+        if bank.fault == 4 { return "ok" }
+        return "conflict"
+    }
+    let value = parts[3].clone()
+    let k: u64 = 4
+    while k < parts.len() {
+        value = "$value ${parts[k]}"
+        k += 1
+    }
+    if bank.fault == 6 && idx < 2 { value = "1000000000000000" }
+    if bank.fault == 8 && idx < 2 {
+        let r: u64 = 0
+        while r < 200 {
+            value = "0$value"
+            r += 1
+        }
+    }
+    if bank.fault == 9 && idx < 2 {
+        let real = w.cells[idx].value.split(" ")[0].clone()
+        let vt = value.split(" ")
+        let rest = ""
+        let k: u64 = 1
+        while k < vt.len() {
+            rest = "$rest ${vt[k]}"
+            k += 1
+        }
+        value = "$real$rest"
+    }
+    if idx >= 2 {
+        let t = idx - 2
+        if value == "done" && (w.tracks[t].debits != 1 || w.tracks[t].credits != 1) { w.bad = w.bad | 2 }
+        if value == "rejected" && (w.tracks[t].debits != 0 || w.tracks[t].credits != 0) { w.bad = w.bad | 2 }
+    } else {
+        account(mut w, idx, value.clone())
+    }
+    w.cells[idx].version = w.next_version
+    w.next_version = w.next_version + 1
+    w.cells[idx].value = value
+    "ok"
+}
+
+pub fn exec(mut w: World, bank: Bank, i: u64) {
+    let resp = respond(mut w, bank, i)
+    w.workers[i].kind = .Resp
+    w.workers[i].text = resp
+}
+
+pub fn deliver(mut w: World, bank: Bank, i: u64) {
+    let resp = w.workers[i].text.clone()
+    let out = solution.answer(mut w.workers[i].m, resp)
+    if out.starts_with("reply ") {
+        let code: u64 = if out == "reply done" { 1 } else { 2 }
+        let t = w.workers[i].t
+        if bank.fault == 7 && w.tracks[t].replied != 0 { code = 3 - code }
+        if w.tracks[t].replied == 0 {
+            if code == 1 && (w.tracks[t].debits != 1 || w.tracks[t].credits != 1) { w.bad = w.bad | 2 }
+            if code == 2 && (w.tracks[t].debits != 0 || w.tracks[t].credits != 0) { w.bad = w.bad | 2 }
+            if code == 2 && !w.tracks[t].low { w.bad = w.bad | 8 }
+            w.tracks[t].replied = code
+        } else if w.tracks[t].replied != code {
+            w.bad = w.bad | 4
+        }
+        w.workers[i].kind = .Idle
+        w.workers[i].text = ""
+    } else {
+        w.workers[i].kind = .Op
+        w.workers[i].text = out
+    }
+}
+
+pub fn update_low(mut w: World, bank: Bank) {
+    let t: u64 = 0
+    while t < bank.transfers {
+        let idx = find_cell(w, "acct:${xfrom(t)}")
+        let bal = number(w.cells[idx].value.split(" ")[0].clone())
+        if w.tracks[t].begins > 0 && bal < xamt(t) { w.tracks[t].low = true }
+        t += 1
+    }
+}
+
+pub fn begin_ok(m: Bank, w: World, i: u64, t: u64) -> bool {
+    w.workers[i].kind == .Idle && w.tracks[t].replied == 0 && w.tracks[t].begins < m.begin_limit
+}
+
+pub fn act_name(a: Act) -> str {
+    match a {
+        .Begin(i, t) => "begin w$i t$t",
+        .Execute(i) => "execute w$i",
+        .Deliver(i) => "deliver w$i",
+        .Crash(i) => "crash w$i",
+    }
+}
+
+pub fn enabled(m: Bank, w: World) -> Vec<Act> {
+    let out: Vec<Act> = Vec.new()
+    let i: u64 = 0
+    while i < m.workers {
+        if w.workers[i].kind == .Idle {
+            let t: u64 = 0
+            while t < m.transfers {
+                if begin_ok(m, w, i, t) { out.push(.Begin(i, t)) }
+                t += 1
+            }
+        } else if w.workers[i].kind == .Op {
+            out.push(.Execute(i))
+        } else {
+            out.push(.Deliver(i))
+        }
+        if w.workers[i].kind != .Idle && w.crashes < m.crash_limit { out.push(.Crash(i)) }
+        i += 1
+    }
+    out
+}
+
+pub fn apply(m: Bank, move w: World, act: Act) -> World {
+    let n = w
+    match act {
+        .Begin(i, t) => {
+            let line = "begin ${xid(t)} ${xfrom(t)} ${xto(t)} ${xamt(t)}"
+            let out = solution.answer(mut n.workers[i].m, line)
+            n.workers[i].kind = .Op
+            n.workers[i].text = out
+            n.workers[i].t = t
+            n.tracks[t].begins = n.tracks[t].begins + 1
+        },
+        .Execute(i) => exec(mut n, m, i),
+        .Deliver(i) => deliver(mut n, m, i),
+        .Crash(i) => {
+            n.workers[i].m = solution.new()
+            n.workers[i].kind = .Idle
+            n.workers[i].text = ""
+            n.crashes = n.crashes + 1
+        },
+    }
+    update_low(mut n, m)
+    n
+}
+
+impl verify.Named<Act> for Bank {
+    fn action_name(_m: Self, act: Act) -> str {
+        act_name(act)
+    }
+}
+
+impl verify.Model<World, Act> for Bank {
+    fn init(m: Self, mut out: Vec<World>) {
+        out.push(initial(m))
+    }
+    fn actions(m: Self, w: World, mut out: Vec<Act>) {
+        let all = enabled(m, w)
+        let i: u64 = 0
+        while i < all.len() {
+            out.push(all[i])
+            i += 1
+        }
+    }
+    fn step(m: Self, w: World, act: Act) -> Option<World> {
+        .Some(apply(m, w.clone(), act))
+    }
+    fn check(_m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        if w.bad & 1 != 0 { broken.push(verify.FailureId.invariant("R1", verify.FailureKind.Custom("balance overdrawn or out of range"))) }
+        if w.bad & 2 != 0 { broken.push(verify.FailureId.invariant("R2", verify.FailureKind.Custom("money moved other than exactly once"))) }
+        if w.bad & 4 != 0 { broken.push(verify.FailureId.invariant("R3", verify.FailureKind.Custom("two different replies for one transfer"))) }
+        if w.bad & 8 != 0 { broken.push(verify.FailureId.invariant("R4", verify.FailureKind.Custom("unfair rejection"))) }
+        if w.bad & 16 != 0 { broken.push(verify.FailureId.invariant("R6", verify.FailureKind.Custom("account record too long"))) }
+    }
+}
+
+pub fn explore(m: Bank) -> verify.Proof<Act> {
+    verify.spec<Bank, World, Act>(m).try_explore(.{ name: "bank", deadlock: false }).verdict
+}
+
+pub fn tell(proof: verify.Proof<Act>) -> str {
+    match proof {
+        .Proved { stats: .Graph { states, edges, depth, .. } } => "PROVED $states states, $edges edges, depth $depth",
+        .Bounded { states, depth, .. } => "NOT A PROOF, stopped after $states states at depth $depth",
+        .Violated { id, .. } => "VIOLATED ${id.text()}",
+        _ => "NO VERDICT",
+    }
+}
+
+test "bank: every schedule of the adversary keeps R1 R2 R3 R4 R6" {
+    let m = Bank { workers: 2, transfers: 2, begin_limit: 2, crash_limit: 2, fault: 0 }
+    let proof = explore(m)
+    proof.assert_proved()
+}
+
+test "bank: the model catches a store that ignores versions" {
+    verify.assert_all_break([verify.breaks("no version check", explore(Bank { workers: 2, transfers: 2, begin_limit: 2, crash_limit: 2, fault: 1 }), op: .Some("R2"))])
+}
+
+test "bank: the model catches a store that lies about a conflict" {
+    verify.assert_all_break([verify.breaks("lying conflict", explore(Bank { workers: 2, transfers: 2, begin_limit: 2, crash_limit: 2, fault: 4 }), op: .Some("R2"))])
+}
+
+test "bank: random schedules with three workers keep R1 R2 R3 R4 R6" {
+    verify.property(seed: 7, trials: 1000) { mut t =>
+        let m = Bank { workers: 3, transfers: 3, begin_limit: 3, crash_limit: 4, fault: 0 }
+        let w = initial(m)
+        let steps: u64 = 0
+        while steps < 300 {
+            let acts = enabled(m, w)
+            if acts.len() == 0 { break }
+            let k = t.pick(acts.len())
+            w = apply(m, move w, acts[k])
+            steps += 1
+        }
+        w.bad == 0
+    }
+}
+
+test "bank: a worker that runs alone replies within 200 steps" {
+    verify.property(seed: 11, trials: 1000) { mut t =>
+        let m = Bank { workers: 3, transfers: 3, begin_limit: 3, crash_limit: 4, fault: 0 }
+        let w = initial(m)
+        let prefix = t.pick(80)
+        let p: u64 = 0
+        while p < prefix {
+            let acts = enabled(m, w)
+            if acts.len() == 0 { break }
+            let k = t.pick(acts.len())
+            w = apply(m, move w, acts[k])
+            p += 1
+        }
+        let i = t.pick(m.workers)
+        let good = w.bad == 0
+        let steps: u64 = 0
+        if w.workers[i].kind == .Idle {
+            let k: u64 = 0
+            let found = false
+            while k < m.transfers && !found {
+                if begin_ok(m, w, i, k) {
+                    w = apply(m, move w, .Begin(i, k))
+                    found = true
+                    steps += 1
+                }
+                k += 1
+            }
+            if !found { return good }
+        }
+        while good && w.workers[i].kind != .Idle && steps <= 200 {
+            let act = if w.workers[i].kind == .Op { Act.Execute(i) } else { Act.Deliver(i) }
+            w = apply(m, move w, act)
+            steps += 1
+        }
+        good && w.workers[i].kind == .Idle && steps <= 200 && w.bad == 0
+    }
+}
+
+test "bank: the model catches an overdraft" {
+    verify.assert_all_break([verify.breaks("balance out of range", explore(Bank { workers: 2, transfers: 2, begin_limit: 2, crash_limit: 2, fault: 6 }), op: .Some("R1"))])
+}
+
+test "bank: the model catches a second reply that differs" {
+    verify.assert_all_break([verify.breaks("flipped second reply", explore(Bank { workers: 2, transfers: 2, begin_limit: 2, crash_limit: 2, fault: 7 }), op: .Some("R3"))])
+}
+
+test "bank: the model catches an unfair rejection" {
+    verify.assert_all_break([verify.breaks("lying balance read", explore(Bank { workers: 2, transfers: 2, begin_limit: 2, crash_limit: 2, fault: 9 }), op: .Some("R4"))])
+}
+
+test "bank: the model catches an oversized account record" {
+    verify.assert_all_break([verify.breaks("record doubling", explore(Bank { workers: 2, transfers: 2, begin_limit: 2, crash_limit: 2, fault: 8 }), op: .Some("R6"))])
+}

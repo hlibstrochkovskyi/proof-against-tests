@@ -1,0 +1,35 @@
+{
+  "rules": {
+    "R1": {
+      "status": "proved",
+      "how": "Exhaustive searches with unrestricted repeated requests on three threads and all 32 six-thread queues starting with a writer and five sleepers in ID order with up to three departures and no reentry check every pair of holders for conflicting modes and 1,000 six-thread schedules also exercise 500 actions each."
+    },
+    "R2": {
+      "status": "proved",
+      "how": "Exhaustive searches with unrestricted repeated requests on three threads and all 32 six-thread queues starting with a writer and five sleepers in ID order with up to three departures and no reentry check every quiescent state containing sleepers for a conflicting sleeper and holder and 1,000 six-thread schedules also exercise 500 actions each."
+    },
+    "R3": {
+      "status": "proved",
+      "how": "Exhaustive searches with unrestricted repeated requests on three threads and all 32 six-thread queues starting with a writer and five sleepers in ID order with up to three departures and no reentry record sleeping conflicting predecessors at request start and require their acquisition or cancellation before grant and 1,000 six-thread schedules also exercise 500 actions each."
+    },
+    "R4": {
+      "status": "proved",
+      "how": "Exhaustive searches with unrestricted repeated requests on three threads and all 32 six-thread queues starting with a writer and five sleepers in ID order with up to three departures and no reentry run each reader alone to completion in the absence of a writer, counting an unfinished writer unlock as writer activity because the release may still be unpublished and 1,000 six-thread schedules also exercise 500 actions each."
+    },
+    "R5": {
+      "status": "proved",
+      "how": "Exhaustive searches with unrestricted repeated requests on three threads and all 32 six-thread queues starting with a writer and five sleepers in ID order with up to three departures and no reentry run each active request alone from every state for at most 60 operations and require completion or sleep and 1,000 six-thread schedules also exercise 500 actions each."
+    },
+    "R6": {
+      "status": "proved",
+      "how": "Exhaustive searches with unrestricted repeated requests on three threads and all 32 six-thread queues starting with a writer and five sleepers in ID order with up to three departures and no reentry reject wait or wake issued while every other client is idle and 1,000 six-thread schedules also exercise 500 actions each."
+    }
+  },
+  "bugs": [
+    {
+      "rule": "R1",
+      "found_by": "reading",
+      "what": "The initial admission scan started at the newest entry and could miss older conflicting entries after a wake or check a wait against the pre-insertion queue."
+    }
+  ]
+}

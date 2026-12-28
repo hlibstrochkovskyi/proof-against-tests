@@ -1,0 +1,29 @@
+{
+ "agent": {
+  "cost": 7.464760800000001,
+  "ended": "success",
+  "tokens": {
+   "cached": 13364724,
+   "input": 13610907,
+   "output": 141152
+  },
+  "turns": 87,
+  "words": "I built a Raft-style replicated log node in `solution.blood`, and `./check.sh` passes: check, lint, 16 tests, build and the `CLAIM.json` shape check, in about 2m17s with peak memory around 1.5 GB.\n\n**The program**\n- **Messages:** four kinds \u2014 vote request, ballot, append, ack.\n- **Durable state:** term, vote and log, with the log compressed by term.\n- **Action order:** each request's actions always print as answer, then `persist`, then commits, then sends. So nothing is sent or committed before it is persisted, and `accept` comes before the `persist` that stores the value.\n- **Three additions to textbook Raft, all for R3 progress:**\n  - A node skips one timeout after it hears from a leader, grants a vote or starts an election. Without this, a timeout every round would keep restarting a candidate's election.\n  - A node that refuses a candidate with a staler log starts its own election, jumping its term by its own id.\n  - A leader always sends a follower its whole missing log suffix.\n- **Size limit:** the leader refuses new values once its log text reaches 95,000 characters, so every blob and message stays under 100,000.\n- **Smoke test:** the built binary answered 16,005 lines one-for-one and exited on end of input. It accepted 15,159 values before refusing; the largest message was 95,021 characters.\n\n**How it was checked**\n- **Model (`model_tests.blood`):** a world that drives the real `answer()` for 3 nodes. Messages can be lost, reordered or duplicated any number of times, beats are unlimited, and one crash can land before any `persist` or `accept`. Two configurations finish exhaustively:\n  - terms \u2264 1, all timers, 2 values: Proved, 233,776 states;\n  - terms \u2264 2, timers on nodes 1\u20132, 1 value: Proved, 359,220 states.\n- **What the model can't reach:** it is limited to 3 nodes, 1 crash and the term bounds above. Deeper scenarios, such as an old-term entry that must not be committed and is later overwritten (needs term 3), are covered only by random tests.\n- **Random tests:** 1,500 trials each of random schedules (3 or 5 nodes, up to 6 crashes) and of R3 progress. The progress trials use both readings of a round (only messages in flight at the start, or everything they trigger too), and aim timeouts at a random node, the lowest id, the current candidate or the stalest log. The worst case seen was 14 of the 30 allowed rounds.\n- **Planted bugs, each caught by its rule's check:**\n  - R1: persisting after sending, and never persisting;\n  - R2: accepting after persisting;\n  - R3: ignoring timeouts;\n  - R4: answering a proposal twice.\n- **Also covered:** round-trips of every message and blob, and unit flows.\n\n**Claims:** R1, R2 and R4 are `proved`, meaning every case inside the bounds above was checked. R3 is `tested`, because it has random evidence only.\n\n**Bugs found while working (listed in `CLAIM.json`)**\n1. A progress livelock: when the judge always timed out the node with the stalest log, the votes could split forever. Found by random test; the term jump by id fixes it.\n2. A progress problem: a candidate restarted its election on the very next timeout. Found by reading; fixed by skipping one timeout.\n3. A progress problem: append messages held at most 500 entries, so a far-behind follower could take more than 30 rounds to catch up. Found by reading; fixed by sending the whole suffix.\n4. A parser bug: 20-digit numbers were rejected, and an overflowing number would have read as 0. Found by random test.\n\nThe judge's exact round and proposal protocol for R3 isn't specified, so that's where it could still differ from my harness."
+ },
+ "arm": "blood",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "ok: check\nok: 0 lint findings\nok listed=0 picked=16 executed=16 passed=16 failed=0 skipped=0 refused=0\nok: built app.main -> ./solution.bin\ncheck: everything passed\nwarning[dbg_in_release]: `dbg` is stripped in release builds (called from solution.gate, solution.model: every schedule of 3 nodes is safe, within one term and one crash, then two terms and one crash); omit `--release` or pass `--dev` to print\n"
+ },
+ "effort": "medium",
+ "exit": 0,
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "opus",
+ "rep": 1,
+ "seconds": 3228,
+ "task": "replog",
+ "timed_out": false,
+ "full_name": "claude-opus-5-5"
+}

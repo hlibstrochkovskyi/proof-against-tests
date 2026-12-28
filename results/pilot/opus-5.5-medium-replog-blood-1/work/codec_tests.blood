@@ -1,0 +1,191 @@
+namespace solution
+
+priv fn draw_value(mut t: std.Tape) -> str {
+    let alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    let len = 1 + t.pick(6)
+    let v = ""
+    for _ in 0..len {
+        let k = t.pick(alphabet.len())
+        v.push(alphabet[k..k + 1])
+    }
+    v
+}
+
+priv fn draw_number(mut t: std.Tape) -> u64 {
+    match t.pick(4) {
+        0 => t.pick(3),
+        1 => t.pick(1000),
+        2 => t.draw<u64>(),
+        _ => std.u64.MAX - t.pick(3),
+    }
+}
+
+priv fn draw_log(mut t: std.Tape, max: u64) -> Vec<Entry> {
+    let log: Vec<Entry> = []
+    let term = 1 + t.pick(3)
+    for _ in 0..t.pick(max + 1) {
+        if t.pick(3) == 0 { term += 1 + t.pick(100000) }
+        log.push(Entry { term, value: draw_value(mut t) })
+    }
+    log
+}
+
+priv fn draw_msg(mut t: std.Tape) -> Msg {
+    match t.pick(4) {
+        0 => .Vote { term: draw_number(mut t), last_index: draw_number(mut t), last_term: draw_number(mut t) },
+        1 => .Ballot { term: draw_number(mut t), granted: t.bool() },
+        2 => .Append { term: draw_number(mut t), prev_index: draw_number(mut t), prev_term: draw_number(mut t), commit: draw_number(mut t), entries: draw_log(mut t, 20) },
+        _ => .Ack { term: draw_number(mut t), ok: t.bool(), index: draw_number(mut t) },
+    }
+}
+
+@timeout(ms: 480000)
+test "random: every message reads back as itself and is legal wire text" {
+    verify.property(.{ name: "msg_codec", seed: 31, trials: 2000 }) { mut t =>
+        let msg = draw_msg(mut t)
+        let text = encode_msg(msg)
+        is_wire_text(text) && decode_msg(text) == .Some(msg)
+    }
+}
+
+@timeout(ms: 480000)
+test "random: every durable state reads back as itself and is legal wire text" {
+    verify.property(.{ name: "blob_codec", seed: 32, trials: 2000 }) { mut t =>
+        let d = Durable { term: draw_number(mut t), voted: t.pick(6), log: draw_log(mut t, 40) }
+        let text = encode_durable(d)
+        is_wire_text(text) && text != "-" && decode_durable(text) == .Some(d)
+    }
+}
+
+@timeout(ms: 480000)
+test "random: the world's packed form of a node is exact" {
+    verify.property(.{ name: "pack", seed: 33, trials: 1000 }) { mut t =>
+        let n: u64 = if t.bool() { 3 } else { 5 }
+        let steps = t.pick(200)
+        let w = chaos(Bounds { n, values: 6, copies: 2, max_term: 12, timers: 31, crashes: 6, mutant: .Clean }, mut t, steps)
+        let ok = true
+        for slot in w.slots { if pack_machine(unpack_machine(slot.machine)) != slot.machine { ok = false } }
+        ok
+    }
+}
+
+@timeout(ms: 480000)
+test "random: request lines parse once into the right request" {
+    verify.property(.{ name: "parse", seed: 34, trials: 1000 }) { mut t =>
+        let v = draw_value(mut t)
+        let msg = draw_msg(mut t)
+        let from = 1 + t.pick(5)
+        let d = Durable { term: t.pick(50), voted: t.pick(4), log: draw_log(mut t, 10) }
+        parse_request("propose $v") == .Propose(v)
+            && parse_request("recv $from ${encode_msg(msg)}") == .Recv { from, msg }
+            && parse_request("start 2 5 ${encode_durable(d)}") == .Start { me: 2, n: 5, blob: .Some(d) }
+            && parse_request("start 3 3 -") == .Start { me: 3, n: 3, blob: .None }
+            && parse_request("timeout") == .Timeout
+            && parse_request("beat") == .Beat
+    }
+}
+
+priv fn leader_of_three() -> Machine {
+    let m = new()
+    let _ = answer(mut m, "start 1 3 -")
+    let _ = answer(mut m, "timeout")
+    let _ = answer(mut m, "recv 2 B.1.1")
+    m
+}
+
+@timeout(ms: 480000)
+test "unit: a node elects itself, takes a value and commits it once a majority holds it" {
+    let m = new()
+    assert answer(mut m, "start 1 3 -") == "-"
+    assert answer(mut m, "propose a") == "refuse"
+    assert answer(mut m, "timeout") == "persist 1.1._;send 2 V.1.0.0;send 3 V.1.0.0"
+    assert answer(mut m, "recv 2 B.1.1") == "send 2 A.1.0.0.0._;send 3 A.1.0.0.0._"
+    assert answer(mut m, "propose x1") == "accept;persist 1.1.1:x1;send 2 A.1.0.0.0.1:x1;send 3 A.1.0.0.0.1:x1"
+    assert answer(mut m, "recv 2 K.1.1.1") == "commit x1"
+    assert answer(mut m, "beat") == "send 2 A.1.1.1.1._;send 3 A.1.0.0.1.1:x1"
+    assert answer(mut m, "timeout") == "-"
+}
+
+@timeout(ms: 480000)
+test "unit: a follower appends, persists before it answers, and commits what the leader committed" {
+    let m = new()
+    assert answer(mut m, "start 2 3 -") == "-"
+    assert answer(mut m, "recv 1 V.1.0.0") == "persist 1.1._;send 1 B.1.1"
+    assert answer(mut m, "recv 3 V.1.0.0") == "send 3 B.1.0"
+    assert answer(mut m, "recv 1 A.1.0.0.0.1:x1/y2") == "persist 1.1.1:x1/y2;send 1 K.1.1.2"
+    assert answer(mut m, "recv 1 A.1.2.1.1._") == "commit x1;send 1 K.1.1.2"
+    assert answer(mut m, "recv 1 A.1.0.0.2.1:x1") == "send 1 K.1.1.1"
+    assert answer(mut m, "recv 1 A.1.1.1.2.1:y2") == "commit y2;send 1 K.1.1.2"
+    assert answer(mut m, "propose z") == "refuse"
+}
+
+@timeout(ms: 480000)
+test "unit: a restarted node keeps its term, vote and log, and commits again from the beginning" {
+    let m = new()
+    assert answer(mut m, "start 2 3 1.1.1:x1/y2") == "-"
+    assert answer(mut m, "recv 3 V.1.2.1") == "send 3 B.1.0"
+    assert answer(mut m, "recv 1 A.1.2.1.2._") == "commit x1;commit y2;send 1 K.1.1.2"
+}
+
+@timeout(ms: 480000)
+test "unit: a node refuses a candidate with a staler log and runs itself, jumping by its id" {
+    let m = new()
+    assert answer(mut m, "start 2 3 1.1.1:x1") == "-"
+    assert answer(mut m, "recv 3 V.4.0.0") == "persist 6.2.1:x1;send 3 B.4.0;send 1 V.6.1.1;send 3 V.6.1.1"
+}
+
+@timeout(ms: 480000)
+test "unit: a stale leader steps down and a timeout right after an election is skipped once" {
+    let m = leader_of_three()
+    assert answer(mut m, "recv 3 K.5.0.0") == "persist 5.0._"
+    assert answer(mut m, "timeout") == "-"
+    assert answer(mut m, "timeout") == "persist 6.1._;send 2 V.6.0.0;send 3 V.6.0.0"
+    assert answer(mut m, "timeout") == "-"
+    assert answer(mut m, "timeout") == "persist 7.1._;send 2 V.7.0.0;send 3 V.7.0.0"
+}
+
+@timeout(ms: 480000)
+test "unit: messages from itself or nobody change nothing, and other requests never answer" {
+    let m = leader_of_three()
+    assert answer(mut m, "recv 1 V.9.0.0") == "-"
+    assert answer(mut m, "recv 7 V.9.0.0") == "-"
+    assert answer(mut m, "beat") == "send 2 A.1.0.0.0._;send 3 A.1.0.0.0._"
+}
+
+priv fn fill_until_refused(jumpy: bool) -> bool {
+    let m = leader_of_three()
+    let ok = true
+    let refused = false
+    let k: u64 = 0
+    while !refused && k < 30000 {
+        if jumpy && k % 3 == 0 {
+            let term = 1 + (if m.node is .Some(node) { node.term } else { 0 })
+            let _ = answer(mut m, "recv 2 K.${term + 99990}.0.0")
+            let _ = answer(mut m, "timeout")
+            let _ = answer(mut m, "timeout")
+            let _ = answer(mut m, "recv 2 B.${term + 99990 + 1}.1")
+        }
+        let out = answer(mut m, "propose v${k % 99999}")
+        if out.starts_with("refuse") { refused = true }
+        for part in out.split(";") {
+            let w = part.split(" ")
+            if w.len() >= 2 && !is_wire_text(w[w.len() - 1]) { ok = false }
+        }
+        k += 1
+    }
+    let beat = answer(mut m, "beat")
+    for part in beat.split(";") {
+        let w = part.split(" ")
+        if w.len() == 3 && !is_wire_text(w[2]) { ok = false }
+    }
+    let restarted = new()
+    let blob = if m.node is .Some(node) { encode_durable(Durable { term: node.term, voted: node.voted, log: node.log.clone() }) } else { "-" }
+    let _ = answer(mut restarted, "start 1 3 $blob")
+    ok && refused && k > 1000 && restarted == Machine { node: .Some(Node { role: .Follower, commit: 0, heard: false, ..(m.node ?? Node { me: 0, n: 0, term: 0, voted: 0, log: [], role: .Follower, commit: 0, heard: false }) }) }
+}
+
+@timeout(ms: 480000)
+test "unit: blobs and payloads stay under 100000 characters until the leader refuses, with one term or many" {
+    assert fill_until_refused(false)
+    assert fill_until_refused(true)
+}

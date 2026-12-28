@@ -1,0 +1,287 @@
+namespace solution
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Phase {
+    Idle,
+    StartLoadSafe,
+    StartLoadLog { idx: u32, safe: u32 },
+    StartSaveLog { idx: u32, safe: u32 },
+    StartUpdateSafe { target: u32, seen_safe: u32 },
+    OpLoadSafe { op_val: u32 },
+    OpLoadLog { op_val: u32, idx: u32, safe: u32 },
+    OpSavePrev { op_val: u32, idx: u32, safe: u32 },
+    OpUpdateSafePrev { op_val: u32, idx: u32, target: u32, seen_safe: u32 },
+    OpCasLog { op_val: u32, idx: u32, safe: u32 },
+    OpSaveSelf { op_val: u32, idx: u32, res: u32 },
+    OpUpdateSafeSelf { op_val: u32, target: u32, seen_safe: u32, res: u32 },
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Input {
+    Start { tid: u32, n: u32 },
+    Put { val: u32 },
+    Take,
+    Val(u32),
+    Ok,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Output {
+    Load(u32),
+    Store { word: u32, val: u32 },
+    Cas { word: u32, old: u32, new_val: u32 },
+    Add { word: u32, delta: u32 },
+    Save(u32),
+    Ready { k: u32, r: u32 },
+    DonePut,
+    DoneTake(u32),
+}
+
+@derive(Eq, Ord, Hash)
+pub struct Machine {
+    pub tid: u32,
+    pub num_threads: u32,
+    pub phase: Phase,
+    pub local_len: u32,
+    pub my_k: u32,
+    pub my_last_r: u32,
+    pub q: Vec<u32>,
+    pub q_head: u64,
+}
+
+pub fn new() -> Machine {
+    Machine {
+        tid: 0,
+        num_threads: 0,
+        phase: .Idle,
+        local_len: 0,
+        my_k: 0,
+        my_last_r: 0,
+        q: [],
+        q_head: 0,
+    }
+}
+
+fn encode_entry(tid: u32, seq: u32, val: u32) -> u32 {
+    ((tid & 3) << 26) | ((seq & 63) << 20) | (val & 1048575)
+}
+
+fn decode_tid(entry: u32) -> u32 {
+    (entry >> 26) & 3
+}
+
+fn decode_val(entry: u32) -> u32 {
+    entry & 1048575
+}
+
+fn apply_entry(mut m: Machine, entry: u32) -> u32 {
+    let etid = decode_tid(entry)
+    let eval = decode_val(entry)
+    if eval > 0 {
+        m.q.push(eval)
+        if etid == m.tid {
+            m.my_k += 1
+            m.my_last_r = 0
+        }
+        0
+    } else {
+        let res: u32 = if m.q_head < m.q.len() {
+            let v = m.q[m.q_head]
+            m.q_head += 1
+            v
+        } else {
+            0
+        }
+        if etid == m.tid {
+            m.my_k += 1
+            m.my_last_r = res
+        }
+        res
+    }
+}
+
+pub fn step(mut m: Machine, inp: Input) -> Output {
+    match m.phase {
+        .Idle => match inp {
+            .Start { tid, n } => {
+                m.tid = tid
+                m.num_threads = n
+                m.q.clear()
+                m.q_head = 0
+                m.local_len = 0
+                m.my_k = 0
+                m.my_last_r = 0
+                m.phase = .StartLoadSafe
+                .Load(0)
+            },
+            .Put { val } => {
+                m.phase = .OpLoadSafe { op_val: val }
+                .Load(0)
+            },
+            .Take => {
+                m.phase = .OpLoadSafe { op_val: 0 }
+                .Load(0)
+            },
+            _ => .DonePut,
+        },
+        .StartLoadSafe => {
+            let safe = match inp { .Val(v) => v, _ => 0 }
+            m.phase = .StartLoadLog { idx: 0, safe }
+            .Load(1)
+        },
+        .StartLoadLog { idx, safe } => {
+            let entry = match inp { .Val(v) => v, _ => 0 }
+            if entry != 0 {
+                let _ = apply_entry(mut m, entry)
+                m.local_len = idx + 1
+                if idx >= safe {
+                    m.phase = .StartSaveLog { idx, safe }
+                    .Save(1 + idx)
+                } else {
+                    m.phase = .StartLoadLog { idx: idx + 1, safe }
+                    .Load(1 + idx + 1)
+                }
+            } else {
+                if idx > safe {
+                    m.phase = .StartUpdateSafe { target: idx, seen_safe: safe }
+                    .Cas { word: 0, old: safe, new_val: idx }
+                } else {
+                    m.phase = .Idle
+                    .Ready { k: m.my_k, r: m.my_last_r }
+                }
+            }
+        },
+        .StartSaveLog { idx, safe } => {
+            m.phase = .StartLoadLog { idx: idx + 1, safe }
+            .Load(1 + idx + 1)
+        },
+        .StartUpdateSafe { target, seen_safe } => {
+            let prev = match inp { .Val(v) => v, _ => 0 }
+            if prev == seen_safe || prev >= target {
+                m.phase = .Idle
+                .Ready { k: m.my_k, r: m.my_last_r }
+            } else {
+                m.phase = .StartUpdateSafe { target, seen_safe: prev }
+                .Cas { word: 0, old: prev, new_val: target }
+            }
+        },
+        .OpLoadSafe { op_val } => {
+            let safe = match inp { .Val(v) => v, _ => 0 }
+            let idx = m.local_len
+            m.phase = .OpLoadLog { op_val, idx, safe }
+            .Load(1 + idx)
+        },
+        .OpLoadLog { op_val, idx, safe } => {
+            let entry = match inp { .Val(v) => v, _ => 0 }
+            if entry != 0 {
+                let _ = apply_entry(mut m, entry)
+                m.local_len = idx + 1
+                if idx >= safe {
+                    m.phase = .OpSavePrev { op_val, idx, safe }
+                    .Save(1 + idx)
+                } else {
+                    m.phase = .OpLoadLog { op_val, idx: idx + 1, safe }
+                    .Load(1 + idx + 1)
+                }
+            } else {
+                if idx > safe {
+                    m.phase = .OpUpdateSafePrev { op_val, idx, target: idx, seen_safe: safe }
+                    .Cas { word: 0, old: safe, new_val: idx }
+                } else {
+                    let my_entry = encode_entry(m.tid, m.my_k + 1, op_val)
+                    m.phase = .OpCasLog { op_val, idx, safe }
+                    .Cas { word: 1 + idx, old: 0, new_val: my_entry }
+                }
+            }
+        },
+        .OpSavePrev { op_val, idx, safe } => {
+            m.phase = .OpLoadLog { op_val, idx: idx + 1, safe }
+            .Load(1 + idx + 1)
+        },
+        .OpUpdateSafePrev { op_val, idx, target, seen_safe } => {
+            let prev = match inp { .Val(v) => v, _ => 0 }
+            if prev == seen_safe || prev >= target {
+                let new_safe = if prev >= target { prev } else { target }
+                let my_entry = encode_entry(m.tid, m.my_k + 1, op_val)
+                m.phase = .OpCasLog { op_val, idx, safe: new_safe }
+                .Cas { word: 1 + idx, old: 0, new_val: my_entry }
+            } else {
+                m.phase = .OpUpdateSafePrev { op_val, idx, target, seen_safe: prev }
+                .Cas { word: 0, old: prev, new_val: target }
+            }
+        },
+        .OpCasLog { op_val, idx, safe } => {
+            let prev = match inp { .Val(v) => v, _ => 0 }
+            if prev == 0 {
+                let my_entry = encode_entry(m.tid, m.my_k + 1, op_val)
+                let res = apply_entry(mut m, my_entry)
+                m.local_len = idx + 1
+                m.phase = .OpSaveSelf { op_val, idx, res }
+                .Save(1 + idx)
+            } else {
+                let _ = apply_entry(mut m, prev)
+                m.local_len = idx + 1
+                if idx >= safe {
+                    m.phase = .OpSavePrev { op_val, idx, safe }
+                    .Save(1 + idx)
+                } else {
+                    m.phase = .OpLoadLog { op_val, idx: idx + 1, safe }
+                    .Load(1 + idx + 1)
+                }
+            }
+        },
+        .OpSaveSelf { op_val, idx, res } => {
+            let target = idx + 1
+            m.phase = .OpUpdateSafeSelf { op_val, target, seen_safe: idx, res }
+            .Cas { word: 0, old: idx, new_val: target }
+        },
+        .OpUpdateSafeSelf { op_val, target, seen_safe, res } => {
+            let prev = match inp { .Val(v) => v, _ => 0 }
+            if prev == seen_safe || prev >= target {
+                m.phase = .Idle
+                if op_val > 0 { .DonePut } else { .DoneTake(res) }
+            } else {
+                m.phase = .OpUpdateSafeSelf { op_val, target, seen_safe: prev, res }
+                .Cas { word: 0, old: prev, new_val: target }
+            }
+        },
+    }
+}
+
+fn parse_u32(s: str) -> u32 {
+    let n = std.num.parse_u64(s) ?? 0
+    n.to_u32()
+}
+
+fn parse_input(line: str) -> Input {
+    if line == "ok" { return .Ok }
+    if line == "take" { return .Take }
+    let parts = line.split(" ")
+    if parts.len() == 0 { return .Val(0) }
+    if parts[0] == "start" && parts.len() >= 3 {
+        return .Start { tid: parse_u32(parts[1]), n: parse_u32(parts[2]) }
+    }
+    if parts[0] == "put" && parts.len() >= 2 {
+        return .Put { val: parse_u32(parts[1]) }
+    }
+    .Val(parse_u32(parts[0]))
+}
+
+fn format_output(out: Output) -> str {
+    match out {
+        .Load(w) => "load $w",
+        .Store { word, val } => "store $word $val",
+        .Cas { word, old, new_val } => "cas $word $old $new_val",
+        .Add { word, delta } => "add $word $delta",
+        .Save(w) => "save $w",
+        .Ready { k, r } => "ready $k $r",
+        .DonePut => "done",
+        .DoneTake(v) => "done $v",
+    }
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    let inp = parse_input(line)
+    let out = step(mut m, inp)
+    format_output(out)
+}

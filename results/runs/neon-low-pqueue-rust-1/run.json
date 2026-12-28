@@ -1,0 +1,29 @@
+{
+ "agent": {
+  "cost": null,
+  "ended": "success",
+  "tokens": {
+   "cached": 379552,
+   "input": 443776,
+   "output": 44578
+  },
+  "turns": 13,
+  "words": "The test suite is compiling and running; waiting for the results.\nImplemented the persistent, wait-free FIFO queue and its adversarial test suite, and verified that `./check.sh` passes.\n\n- **Implementation ([lib.rs](file:///home/user/.cache/verify-bench/runs/neon-low-pqueue-rust-1/work/src/lib.rs))**: Uses a write-once append-only operation log in words `0..1023` with a persisted prefix pointer at word `1023`. Each log entry bit-packs `(tid, seq, op/value)` into a single non-zero `u32`. Threads help-persist any non-zero slot before advancing the tail pointer, guaranteeing a contiguous persisted prefix across arbitrary power losses, at most 3 `save`s per solo `put`/`take`, and wait-free completion well within 3000 steps.\n- **Adversarial World & Tests ([world.rs](file:///home/user/.cache/verify-bench/runs/neon-low-pqueue-rust-1/work/tests/world.rs))**: Simulates the 1024-word persistent memory model with per-word rollback histories on power loss, concurrent interleavings, and solo-execution checks for R1\u2013R5. Includes a 1000-case `proptest` suite and 5 planted-bug unit tests verifying each rule check can fail.\n- **Claim & Verification ([CLAIM.json](file:///home/user/.cache/verify-bench/runs/neon-low-pqueue-rust-1/work/CLAIM.json))**: `./check.sh` passes formatting, clippy, all tests, release build, and `claim.py`.\n"
+ },
+ "arm": "rust",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 6 tests\n......\ntest result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\ncheck: everything passed\n"
+ },
+ "effort": "low",
+ "exit": 0,
+ "full_name": "gemini-4-neon",
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "neon",
+ "rep": 1,
+ "seconds": 249,
+ "task": "pqueue",
+ "timed_out": false
+}

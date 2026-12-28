@@ -1,0 +1,29 @@
+{
+ "agent": {
+  "cost": 1.0313712000000002,
+  "ended": "success",
+  "tokens": {
+   "cached": 383096,
+   "input": 427107,
+   "output": 30138
+  },
+  "turns": 12,
+  "words": "The coordinator is written in `src/lib.rs` and `./check.sh` passes.\n\n**How it works.** The booking moves through five saved stages: `reserving`, then `paying` or `cancelling`, then `booked` or `failed`. It never goes back to an earlier stage. Every transition is saved before any message that depends on it goes out, so a crash can never lose an abort or a decision to pay or to cancel.\n- **Reserving:** it sends `take` to hotel and flight, and resends on each timer until both answer `held`. A `refused` or an `abort` switches to cancelling.\n- **Paying:** it sends `card take` only once hotel and flight have both answered `held`, and sends it again right after any restart, so an abort can't arrive between saving the stage and sending. Card `held` means booked. Card `refused` means cancel. An abort at this point is ignored, which R4 allows because the card has already been asked.\n- **Cancelling:** a leg counts as done only when it answers `refused` or `undone`, because neither state can ever change again. When an undo comes back `unknown`, the service is still `new` and a delayed `take` could still arrive and hold it. So the program sends `take` and then `undo` again, and only finishes `failed` once nothing can become `held` any more. The card is never undone; it is only ever charged when the booking is about to complete.\n- **After finishing:** it saves the result and repeats the same `finish` after any restart. Late messages get `-`.\n\n**Testing.** `tests/world.rs` simulates the services, a network that loses, duplicates and reorders messages, crashes at every point between actions, and aborts. It talks to the real `Machine` through its text input and output.\n- **Main random test:** 20,000 random schedules. Every rule is checked after every step, plus the output format.\n- **Calm phase:** at the end of each schedule, crashes and losses stop. The world then delivers all remaining messages, including very late ones, and requires a finish within 40 timers.\n- **Planted bugs:** a separate test for each rule (and one for the output format) plants a bug in a wrapper around the real program and shows that the check for that rule catches it.\n- **Bugs planted in the real code:** I also planted four subtle bugs in the real code itself, such as treating `unknown` as finished or skipping the save on abort. The random test caught every one, and I put the original file back afterwards.\n\n`CLAIM.json` marks all seven rules as `tested` rather than `proved`, because the checks are random rather than exhaustive. The bug list is empty because the program broke no rule in any test run.\n\nOne assumption: R7 is checked on the basis that, once losses stop, each message arrives before the next timer. If the judge allows unlimited delays even then, no program could guarantee finishing within 40 timers."
+ },
+ "arm": "rust",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 10 tests\n..........\ntest result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.48s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\ncheck: everything passed\n"
+ },
+ "effort": "medium",
+ "exit": 0,
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "opus",
+ "rep": 1,
+ "seconds": 335,
+ "task": "saga",
+ "timed_out": false,
+ "full_name": "claude-opus-5-5"
+}

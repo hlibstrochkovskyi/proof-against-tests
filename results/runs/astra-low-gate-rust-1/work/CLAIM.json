@@ -1,0 +1,11 @@
+{
+  "rules": {
+    "R1": {"status":"tested","how":"Check all simultaneous holders after each simulated step in 1500 randomized schedules with up to six threads."},
+    "R2": {"status":"tested","how":"At quiescence with sleepers require a sleeping request and a conflicting holder."},
+    "R3": {"status":"tested","how":"Record conflicting sleepers at request start and reject grants until each predecessor succeeds or receives cancellation."},
+    "R4": {"status":"tested","how":"Check solo reader completion at schedule boundaries without writers, treating a writer still executing unlock as active until release completes."},
+    "R5": {"status":"tested","how":"Run active threads in isolation from sampled schedule prefixes for up to 60 steps and require sleep or completion."},
+    "R6": {"status":"tested","how":"Reject waits and wakes during requests that have run alone since their start."}
+  },
+  "bugs": []
+}
