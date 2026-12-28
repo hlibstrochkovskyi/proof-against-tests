@@ -1,0 +1,143 @@
+{
+ "points": [
+  {
+   "broken": null,
+   "second": 1725
+  },
+  {
+   "broken": null,
+   "second": 1740
+  },
+  {
+   "broken": null,
+   "second": 1815
+  },
+  {
+   "broken": [
+    "R3"
+   ],
+   "second": 1830
+  },
+  {
+   "broken": [
+    "R3"
+   ],
+   "second": 1860
+  },
+  {
+   "broken": [
+    "R3"
+   ],
+   "second": 1950
+  },
+  {
+   "broken": [
+    "R3"
+   ],
+   "second": 1965
+  },
+  {
+   "broken": [
+    "R3"
+   ],
+   "second": 1995
+  },
+  {
+   "broken": [
+    "R3"
+   ],
+   "second": 2010
+  },
+  {
+   "broken": [
+    "R3"
+   ],
+   "second": 2055
+  },
+  {
+   "broken": [
+    "R3"
+   ],
+   "second": 2070
+  },
+  {
+   "broken": [
+    "R3"
+   ],
+   "second": 2085
+  },
+  {
+   "broken": [
+    "R3"
+   ],
+   "second": 2115
+  },
+  {
+   "broken": [
+    "R3"
+   ],
+   "second": 2130
+  },
+  {
+   "broken": [
+    "R3"
+   ],
+   "second": 2145
+  },
+  {
+   "broken": [
+    "R1"
+   ],
+   "second": 2175
+  },
+  {
+   "broken": [
+    "R1"
+   ],
+   "second": 2190
+  },
+  {
+   "broken": [
+    "R1"
+   ],
+   "second": 2205
+  },
+  {
+   "broken": [
+    "R1"
+   ],
+   "second": 2220
+  },
+  {
+   "broken": [
+    "R1"
+   ],
+   "second": 2250
+  },
+  {
+   "broken": [
+    "R1"
+   ],
+   "second": 2265
+  },
+  {
+   "broken": [
+    "R1"
+   ],
+   "second": 2280
+  },
+  {
+   "broken": [
+    "R1"
+   ],
+   "second": 2370
+  },
+  {
+   "broken": [
+    "R1"
+   ],
+   "second": 2385
+  }
+ ],
+ "versions": 31
+}

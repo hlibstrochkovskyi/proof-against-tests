@@ -1,0 +1,30 @@
+{
+ "agent": {
+  "cost": 1.1303395999999999,
+  "ended": "success",
+  "tokens": {
+   "cached": 246438,
+   "input": 295950,
+   "output": 34251
+  },
+  "turns": 8,
+  "words": "The lock is finished and `./check.sh` passes in about 50 seconds, with the tests peaking at 1.1 GB of memory. I found no bugs in the lock itself, so the `bugs` list in `CLAIM.json` is empty.\n\n**How the lock works**\n- Word 0 holds the whole lock: a first-come queue of up to six entries, each a thread number plus read or write.\n- Who owns the lock follows from the queue alone. It's either the readers at the front or a writer in first place. Joining, unlocking and giving up are each one `cas`, so there is never a half-finished state.\n- Words 1\u20136 are one wake signal per thread. A waiter clears its signal, checks the queue again, then sleeps. Whoever removes an entry wakes every thread that now owns the lock.\n- A thread that hears `cancel` answers `done` if it already owns the lock. Otherwise it leaves the queue, wakes anyone it was blocking, and answers `gave_up`.\n\n**What was checked, using the real program code**\n- **Every schedule:** I covered all schedules, spurious wakes and cancels for up to 3 threads locking endlessly (1.7 million states), and for 4 threads locking once each (13.6 million states). Every rule was checked in every state.\n- **Random schedules:** 20,000 random schedules ran with 6 threads, each played on until every thread was asleep or done.\n- **Planted bugs:** eight bugs, at least one per rule, were caught by both the full search and the random tests.\n\n**Limits of the \"proved\" claims**\n- All six rules are marked `proved` within the bounds above, and `CLAIM.json` states those bounds. Five and six threads were only tested randomly.\n- States are deduplicated by a 64-bit hash, so there is a tiny theoretical chance that one was skipped.\n\n**How I read two rules**\n- **R4:** a reader may sleep while a writer has received `unlock` but not yet finished it, because no other thread can see that moment.\n- **R6:** a request must be quiet only if no other thread was active at any point during it. A thread that has just been handed the lock can finish and leave before the matching `wake` is sent."
+ },
+ "arm": "rust",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "\nrunning 2 tests\n..\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 5 tests\n.....\ntest result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 22.82s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\ncheck: everything passed\n"
+ },
+ "effort": "medium",
+ "ended_at": 1798489271,
+ "exit": 0,
+ "full_name": "claude-opus-5-6",
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "opus",
+ "rep": 1,
+ "seconds": 515,
+ "task": "gate",
+ "timed_out": false
+}

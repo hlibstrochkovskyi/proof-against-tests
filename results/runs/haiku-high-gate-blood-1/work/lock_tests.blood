@@ -1,0 +1,527 @@
+namespace lock_tests
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Req { Read, Write, Unlock }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Op {
+    Load { addr: u32 },
+    Cas { addr: u32, old: u32, nv: u32 },
+    Wait { addr: u32, val: u32 },
+    Wake { addr: u32, n: u32 },
+    Done,
+    GaveUp,
+    Bad,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Phase {
+    Idle,
+    Ask { op: Op },
+    Reply { cancel: bool },
+    Sleep { addr: u32, val: u32 },
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Th {
+    m: solution.Machine,
+    phase: Phase,
+    budget: u8,
+    req: Req,
+    hold: solution.Hold,
+    can_cancel: bool,
+    unlocking: bool,
+    quiet: bool,
+    used_wait: bool,
+    pending: u64,
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct World { mem: [u32; 8], th: [Th; 6], viol: u64 }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Act {
+    Start { t: u64, req: Req },
+    Run { t: u64 },
+    Spurious { t: u64 },
+    Cancel { t: u64 },
+}
+
+pub struct Cfg { n: u64, budget: u64 }
+
+fn num(s: str) -> u32 {
+    let v = std.num.parse_u64(s) ?? 0
+    v.to_u32()
+}
+
+fn parse_op(out: str) -> Op {
+    let parts = out.split(" ")
+    if parts[0] == "load" { return .Load { addr: num(parts[1]) } }
+    if parts[0] == "cas" { return .Cas { addr: num(parts[1]), old: num(parts[2]), nv: num(parts[3]) } }
+    if parts[0] == "wait" { return .Wait { addr: num(parts[1]), val: num(parts[2]) } }
+    if parts[0] == "wake" { return .Wake { addr: num(parts[1]), n: num(parts[2]) } }
+    if out == "done" { return .Done }
+    if out == "gave_up" { return .GaveUp }
+    .Bad
+}
+
+fn kind_of(r: Req) -> solution.Kind {
+    match r {
+        .Write => solution.Kind.Writer,
+        _ => solution.Kind.Reader,
+    }
+}
+
+fn conflict(a: solution.Kind, b: solution.Kind) -> bool {
+    a == solution.Kind.Writer || b == solution.Kind.Writer
+}
+
+fn sleeping(p: Phase) -> bool {
+    match p {
+        .Sleep { addr: _, val: _ } => true,
+        _ => false,
+    }
+}
+
+fn sleeping_on(p: Phase, addr: u32) -> bool {
+    match p {
+        .Sleep { addr: a, val: _ } => a == addr,
+        _ => false,
+    }
+}
+
+fn runnable(p: Phase) -> bool {
+    match p {
+        .Ask { op: _ } => true,
+        .Reply { cancel: _ } => true,
+        _ => false,
+    }
+}
+
+fn idle(p: Phase) -> bool {
+    match p {
+        .Idle => true,
+        _ => false,
+    }
+}
+
+fn holds_writer(t: Th) -> bool {
+    match t.hold {
+        .Held(k) => k == solution.Kind.Writer,
+        .Free => false,
+    }
+}
+
+fn holds_reader(t: Th) -> bool {
+    match t.hold {
+        .Held(k) => k == solution.Kind.Reader,
+        .Free => false,
+    }
+}
+
+fn holding(t: Th) -> bool {
+    match t.hold {
+        .Held(_) => true,
+        .Free => false,
+    }
+}
+
+fn holder_kind(t: Th) -> solution.Kind {
+    match t.hold {
+        .Held(k) => k,
+        .Free => solution.Kind.Reader,
+    }
+}
+
+fn idle_th() -> Th {
+    Th {
+        m: solution.new(),
+        phase: .Idle,
+        budget: 0,
+        req: .Read,
+        hold: .Free,
+        can_cancel: false,
+        unlocking: false,
+        quiet: false,
+        used_wait: false,
+        pending: 0,
+    }
+}
+
+fn blank_world() -> World {
+    World {
+        mem: [0, 0, 0, 0, 0, 0, 0, 0],
+        th: [idle_th(), idle_th(), idle_th(), idle_th(), idle_th(), idle_th()],
+        viol: 0,
+    }
+}
+
+fn boot(mut w: World, t: u64, budget: u64) -> World {
+    w.th[t].budget = budget.to_u8()
+    let m0 = w.th[t].m
+    let out = solution.answer(mut m0, "thread ${t + 1}")
+    w.th[t].m = m0
+    if out != "done" { w.viol = w.viol | 64 }
+    w
+}
+
+fn init_world(cfg: Cfg) -> World {
+    loop (t: u64 = 0, w: World = blank_world()) {
+        if t == cfg.n { break w }
+        continue(t + 1, boot(mut w, t, cfg.budget))
+    }
+}
+
+fn busy_other(w: World, t: u64) -> bool {
+    for j in 0..6 {
+        if j != t && (!idle(w.th[j].phase) || holding(w.th[j])) { return true }
+    }
+    false
+}
+
+fn track(mut w: World) -> World {
+    for t in 0..6 {
+        if !idle(w.th[t].phase) && w.th[t].quiet && busy_other(w, t) { w.th[t].quiet = false }
+    }
+    w
+}
+
+fn writer_present(w: World, t: u64) -> bool {
+    for j in 0..6 {
+        if j != t && (holds_writer(w.th[j]) || w.th[j].unlocking || (w.th[j].req == .Write && !idle(w.th[j].phase))) { return true }
+    }
+    false
+}
+
+fn end_request(mut w: World, t: u64) {
+    if w.th[t].quiet && w.th[t].used_wait { w.viol = w.viol | 4 }
+    w.th[t].quiet = false
+    w.th[t].used_wait = false
+}
+
+fn clear_pending(mut w: World, a: u64) {
+    let one: u64 = 1
+    for t in 0..6 {
+        w.th[t].pending = w.th[t].pending & ~(one << a)
+    }
+}
+
+fn finish_lock(mut w: World, t: u64) {
+    end_request(mut w, t)
+    w.th[t].phase = .Idle
+    w.th[t].hold = .Held(kind_of(w.th[t].req))
+    if w.th[t].pending != 0 { w.viol = w.viol | 1 }
+    w.th[t].pending = 0
+    clear_pending(mut w, t)
+}
+
+fn finish_unlock(mut w: World, t: u64) {
+    end_request(mut w, t)
+    w.th[t].phase = .Idle
+    w.th[t].hold = .Free
+    w.th[t].unlocking = false
+}
+
+fn gave_up(mut w: World, t: u64) {
+    end_request(mut w, t)
+    w.th[t].phase = .Idle
+    w.th[t].pending = 0
+    clear_pending(mut w, t)
+}
+
+fn accept(mut w: World, t: u64, out: str) -> World {
+    let op = parse_op(out)
+    match op {
+        .Done => {
+            if w.th[t].req == .Unlock { finish_unlock(mut w, t) } else { finish_lock(mut w, t) }
+        },
+        .GaveUp => { gave_up(mut w, t) },
+        .Bad => { w.viol = w.viol | 32 },
+        _ => { w.th[t].phase = .Ask { op: op } },
+    }
+    w
+}
+
+fn feed(mut w: World, t: u64, line: str) -> World {
+    let m = w.th[t].m
+    let out = solution.answer(mut m, line)
+    w.th[t].m = m
+    accept(mut w, t, out)
+}
+
+fn run_op(mut w: World, t: u64, op: Op) -> World {
+    match op {
+        .Load { addr } => {
+            let v = w.mem[addr]
+            feed(mut w, t, "$v")
+        },
+        .Cas { addr, old, nv } => {
+            let seen = w.mem[addr]
+            if seen == old { w.mem[addr] = nv }
+            feed(mut w, t, "$seen")
+        },
+        .Wait { addr, val } => {
+            if w.mem[addr] != val {
+                feed(mut w, t, "stale")
+            } else {
+                w.th[t].used_wait = true
+                if w.th[t].req == .Read && !writer_present(w, t) { w.viol = w.viol | 2 }
+                w.th[t].phase = .Sleep { addr: addr, val: val }
+                w
+            }
+        },
+        .Wake { addr, n } => {
+            w.th[t].used_wait = true
+            let woke = wake_some(w, addr, n)
+            w = woke.0
+            feed(mut w, t, "${woke.1}")
+        },
+        _ => w,
+    }
+}
+
+fn wake_some(w: World, addr: u32, n: u32) -> (World, u64) {
+    loop (j: u64 = 0, count: u64 = 0, cur: World = w) {
+        if j == 6 { break (cur, count) }
+        if count < n.to_u64() && sleeping_on(cur.th[j].phase, addr) {
+            continue(j + 1, count + 1, wake_one(mut cur, j))
+        } else {
+            continue(j + 1, count, cur)
+        }
+    }
+}
+
+fn wake_one(mut w: World, j: u64) -> World {
+    w.th[j].phase = .Reply { cancel: false }
+    w
+}
+
+fn run_thread(mut w: World, t: u64) -> World {
+    let ph = w.th[t].phase
+    match ph {
+        .Ask { op } => run_op(mut w, t, op),
+        .Reply { cancel } => {
+            let line = if cancel { "cancel" } else { "woke" }
+            feed(mut w, t, line)
+        },
+        _ => w,
+    }
+}
+
+fn can_start(w: World, t: u64, req: Req) -> bool {
+    if !idle(w.th[t].phase) || w.th[t].budget == 0 { return false }
+    if req == .Unlock { holding(w.th[t]) } else { !holding(w.th[t]) }
+}
+
+fn start(mut w: World, t: u64, req: Req) -> World {
+    w.th[t].budget -= 1
+    w.th[t].req = req
+    w.th[t].can_cancel = true
+    w.th[t].quiet = !busy_other(w, t)
+    w.th[t].used_wait = false
+    w.th[t].pending = 0
+    if req == .Unlock {
+        w.th[t].unlocking = holds_writer(w.th[t])
+        w.th[t].hold = .Free
+    } else {
+        let kind = kind_of(req)
+        let one: u64 = 1
+        for a in 0..6 {
+            if a != t && sleeping(w.th[a].phase) && conflict(kind, kind_of(w.th[a].req)) {
+                w.th[t].pending = w.th[t].pending | (one << a)
+            }
+        }
+    }
+    let line = if req == .Read { "lock_read" } else if req == .Write { "lock_write" } else { "unlock" }
+    feed(mut w, t, line)
+}
+
+fn solo_ok(w: World, t: u64) -> bool {
+    loop (k: u64 = 0, cur: World = w) {
+        if idle(cur.th[t].phase) || sleeping(cur.th[t].phase) { break true }
+        if k == 60 { break false }
+        continue(k + 1, run_thread(mut cur, t))
+    }
+}
+
+fn r2_holds(w: World) -> bool {
+    for j in 0..6 {
+        if runnable(w.th[j].phase) { return true }
+    }
+    let any_sleeper = false
+    for s in 0..6 {
+        if sleeping(w.th[s].phase) {
+            any_sleeper = true
+            for h in 0..6 {
+                if h != s && holding(w.th[h]) && conflict(kind_of(w.th[s].req), holder_kind(w.th[h])) { return true }
+            }
+        }
+    }
+    !any_sleeper
+}
+
+fn r1_holds(w: World) -> bool {
+    let writers = count_holders(w, true)
+    let readers = count_holders(w, false)
+    writers <= 1 && (writers == 0 || readers == 0)
+}
+
+fn count_holders(w: World, writers: bool) -> u64 {
+    let n: u64 = 0
+    for j in 0..6 {
+        if writers && holds_writer(w.th[j]) { n += 1 }
+        if !writers && holds_reader(w.th[j]) { n += 1 }
+    }
+    n
+}
+
+fn r5_holds(w: World) -> bool {
+    for j in 0..6 {
+        if runnable(w.th[j].phase) && !solo_ok(w, j) { return false }
+    }
+    true
+}
+
+impl verify.Named<Act> for Cfg {
+    fn action_name(_m: Self, act: Act) -> str {
+        match act {
+            .Start { t, req } => {
+                let r = if req == .Read { "lock_read" } else if req == .Write { "lock_write" } else { "unlock" }
+                "start t$t $r"
+            },
+            .Run { t } => "run t$t",
+            .Spurious { t } => "spurious woke t$t",
+            .Cancel { t } => "cancel t$t",
+        }
+    }
+}
+
+impl verify.Model<World, Act> for Cfg {
+    fn init(m: Self, mut out: Vec<World>) {
+        out.push(init_world(m))
+    }
+
+    fn actions(_m: Self, w: World, mut out: Vec<Act>) {
+        actions_of(w, mut out)
+    }
+
+    fn step(_m: Self, w: World, a: Act) -> Option<World> {
+        step_of(w, a)
+    }
+
+    fn check(_m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        check_world(w, mut broken)
+    }
+}
+
+fn actions_of(w: World, mut out: Vec<Act>) {
+    for t in 0..6 {
+        if can_start(w, t, .Read) { out.push(.Start { t: t, req: .Read }) }
+        if can_start(w, t, .Write) { out.push(.Start { t: t, req: .Write }) }
+        if can_start(w, t, .Unlock) { out.push(.Start { t: t, req: .Unlock }) }
+        if runnable(w.th[t].phase) { out.push(.Run { t: t }) }
+        if sleeping(w.th[t].phase) {
+            out.push(.Spurious { t: t })
+            if w.th[t].can_cancel { out.push(.Cancel { t: t }) }
+        }
+    }
+}
+
+fn step_of(w: World, a: Act) -> Option<World> {
+    match step_raw(w, a) {
+        .Some(nw) => {
+            let fresh = nw
+            .Some(track(mut fresh))
+        },
+        .None => .None,
+    }
+}
+
+fn step_raw(w: World, a: Act) -> Option<World> {
+        match a {
+            .Start { t, req } => {
+                if can_start(w, t, req) {
+                    let nw = w
+                    .Some(start(mut nw, t, req))
+                } else {
+                    .None
+                }
+            },
+            .Run { t } => {
+                if runnable(w.th[t].phase) {
+                    let nw = w
+                    .Some(run_thread(mut nw, t))
+                } else {
+                    .None
+                }
+            },
+            .Spurious { t } => {
+                let nw = w
+                if sleeping(nw.th[t].phase) {
+                    nw.th[t].phase = .Reply { cancel: false }
+                    .Some(nw)
+                } else {
+                    .None
+                }
+            },
+            .Cancel { t } => {
+                let nw = w
+                if sleeping(nw.th[t].phase) && nw.th[t].can_cancel {
+                    nw.th[t].phase = .Reply { cancel: true }
+                    nw.th[t].can_cancel = false
+                    clear_pending(mut nw, t)
+                    .Some(nw)
+                } else {
+                    .None
+                }
+            },
+        }
+    }
+
+fn check_world(w: World, mut broken: Vec<verify.FailureId>) {
+        if (w.viol & 1) != 0 { broken.push(verify.FailureId.invariant("R3", verify.FailureKind.Custom("a later conflicting request got the lock first"))) }
+        if (w.viol & 2) != 0 { broken.push(verify.FailureId.invariant("R4", verify.FailureKind.Custom("a reader slept while no writer held or waited"))) }
+        if (w.viol & 4) != 0 { broken.push(verify.FailureId.invariant("R6", verify.FailureKind.Custom("a request with no other thread around used wait or wake"))) }
+        if (w.viol & 32) != 0 { broken.push(verify.FailureId.invariant("protocol", verify.FailureKind.Custom("the program printed an unknown line"))) }
+        if (w.viol & 64) != 0 { broken.push(verify.FailureId.invariant("protocol", verify.FailureKind.Custom("thread registration did not answer done"))) }
+        if !r1_holds(w) { broken.push(verify.FailureId.invariant("R1", verify.FailureKind.Custom("two holders conflict"))) }
+        if !r2_holds(w) { broken.push(verify.FailureId.invariant("R2", verify.FailureKind.Custom("every thread sleeps and no sleeper waits for a conflicting holder"))) }
+        if !r5_holds(w) { broken.push(verify.FailureId.invariant("R5", verify.FailureKind.Custom("a thread running alone did not sleep or finish within 60 steps"))) }
+}
+
+fn explore(move cfg: Cfg) -> verify.Proof<Act> {
+    verify.spec<Cfg, World, Act>(move cfg).try_explore(.{ name: "lock", deadlock: false }).verdict
+}
+
+test "lock: two threads, every interleaving" {
+    explore(Cfg { n: 2, budget: 2 }).assert_proved()
+}
+
+test "lock: three threads, two requests each" {
+    explore(Cfg { n: 3, budget: 2 }).assert_proved()
+}
+
+fn world_ok(w: World) -> bool {
+    let broken: Vec<verify.FailureId> = []
+    check_world(w, mut broken)
+    broken.len() == 0
+}
+
+test "lock: six threads, random schedules" {
+    verify.property(seed: 11, trials: 1000) { mut t =>
+        let cur = init_world(Cfg { n: 6, budget: 2 })
+        let ok = world_ok(cur)
+        for _ in 0..300 {
+            let acts: Vec<Act> = []
+            actions_of(cur, mut acts)
+            if acts.len() == 0 { break }
+            let pick = t.pick(acts.len())
+            match step_of(cur, acts[pick]) {
+                .Some(nw) => { cur = nw },
+                .None => { ok = false },
+            }
+            if !world_ok(cur) { ok = false }
+        }
+        ok
+    }
+}

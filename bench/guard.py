@@ -14,6 +14,7 @@ from .paths import BASE, RUNS, SLICE, memory
 
 SPARED = {"claude", "agy", "codex", "bwrap", "systemd-run", "python3", "sh", "bash", "socat"}
 FULL = {"five_hour": 0.75, "seven_day": 0.88}
+MORE = {"claude": {"five_hour": 0.9}}  # what the operator gave free. The rest is for the runs that are on their way
 KILLS = []
 NEEDS = {"rust": 1200, "blood": 2650}  # megabytes: tests stay small most of the time, a model checker fills its cage
 
@@ -141,7 +142,7 @@ class Plans:
             except (OSError, ValueError, LookupError, subprocess.SubprocessError) as error:
                 self.rest(family, 600, f"can't read the plan ({error!r})")
                 return False
-            full = [(reset - time.time() + 60, f"{used:.0%} of {name}") for name, used, reset in windows if used >= FULL.get(name, 1) and reset > time.time()]
+            full = [(reset - time.time() + 60, f"{used:.0%} of {name}") for name, used, reset in windows if used >= (FULL | MORE.get(family, {})).get(name, 1) and reset > time.time()]
             if full:
                 self.rest(family, *max(full))
             return not full

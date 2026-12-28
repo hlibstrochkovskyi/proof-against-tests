@@ -1,0 +1,25 @@
+{
+  "rules": {
+    "R1": {
+      "status": "proved",
+      "how": "Exhaustive search of the real Machine against the set of all linearizations, with the queue drained from every state. Bounds: every schedule, power loss and per-word survivor for all put/take plans of 1 thread x 4 requests with 4 crashes, 2+1 requests with 4, 2+2 with 2, 1+1+1 with 2 and 1+1+1+1 with 0; full lives of 4 threads x 40 requests are only random-tested (3000 cases)."
+    },
+    "R2": {
+      "status": "proved",
+      "how": "Exhaustive search with crashes at every step checks that no answered request disappears and that the drained queue stays explainable. Bounds: every schedule, power loss and per-word survivor for all put/take plans of 1 thread x 4 requests with 4 crashes, 2+1 requests with 4, 2+2 with 2, 1+1+1 with 2 and 1+1+1+1 with 0; full lives of 4 threads x 40 requests are only random-tested (3000 cases)."
+    },
+    "R3": {
+      "status": "proved",
+      "how": "Exhaustive search checks every ready count and result against the answered and interrupted requests, also over repeated crashes during start. Bounds: every schedule, power loss and per-word survivor for all put/take plans of 1 thread x 4 requests with 4 crashes, 2+1 requests with 4, 2+2 with 2, 1+1+1 with 2 and 1+1+1+1 with 0; full lives of 4 threads x 40 requests are only random-tested (3000 cases)."
+    },
+    "R4": {
+      "status": "proved",
+      "how": "From every explored state each thread runs alone and must answer within 3000 steps; the log also never exceeds 160 entries, so any request needs only a few hundred steps. Bounds: every schedule, power loss and per-word survivor for all put/take plans of 1 thread x 4 requests with 4 crashes, 2+1 requests with 4, 2+2 with 2, 1+1+1 with 2 and 1+1+1+1 with 0; full lives of 4 threads x 40 requests are only random-tested (3000 cases)."
+    },
+    "R5": {
+      "status": "proved",
+      "how": "From every explored state each thread runs alone and its saves are counted; once the others stand still a request needs at most a handful. Bounds: every schedule, power loss and per-word survivor for all put/take plans of 1 thread x 4 requests with 4 crashes, 2+1 requests with 4, 2+2 with 2, 1+1+1 with 2 and 1+1+1+1 with 0; full lives of 4 threads x 40 requests are only random-tested (3000 cases)."
+    }
+  },
+  "bugs": []
+}

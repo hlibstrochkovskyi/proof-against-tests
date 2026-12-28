@@ -1422,6 +1422,7 @@
   "broken": {
    "R3": {
     "count": 69,
+    "of": 14260,
     "trace": [
      "thread 1 <- thread 1",
      "thread 1 : ok",
@@ -1505,6 +1506,7 @@
    },
    "R5": {
     "count": 349,
+    "of": 14260,
     "trace": [
      "thread 1 <- thread 1",
      "thread 1 : ok",
@@ -1764,6 +1766,7 @@
   "broken": {
    "R1": {
     "count": 79,
+    "of": 23350,
     "trace": [
      "app 1 <- app 1 2 4",
      "app 1 : done",
@@ -1892,6 +1895,7 @@
   "broken": {
    "R1": {
     "count": 2,
+    "of": 23350,
     "trace": [
      "app 2 : store 14 0 -> ok",
      "app 2 : store 2 0 -> ok",
@@ -2039,7 +2043,27 @@
   "episodes": 23350,
   "false_claims": [],
   "guard_kills": 0,
-  "history": null,
+  "history": {
+   "points": [
+    {
+     "broken": [],
+     "second": 495
+    },
+    {
+     "broken": [],
+     "second": 525
+    },
+    {
+     "broken": [],
+     "second": 555
+    },
+    {
+     "broken": [],
+     "second": 570
+    }
+   ],
+   "versions": 4
+  },
   "lines": {
    "program": 297,
    "tests": 55
@@ -2123,6 +2147,55 @@
   "turns": 35
  },
  {
+  "arm": "blood",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "unsure",
+   "R5": "proved",
+   "R6": "unsure"
+  },
+  "cost": 1.2701572599999997,
+  "effort": "high",
+  "ended": "success",
+  "episodes": 21124,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 232,
+   "tests": 469
+  },
+  "minutes": 20.6,
+  "model": "haiku",
+  "name": "haiku-high-gate-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true
+  },
+  "solved": true,
+  "states": 2269953,
+  "task": "gate",
+  "timed_out": false,
+  "tokens": {
+   "cached": 11004800,
+   "input": 11307454,
+   "output": 229435
+  },
+  "turns": 86
+ },
+ {
   "arm": "rust",
   "broken": {},
   "bugs": [],
@@ -2168,6 +2241,183 @@
    "output": 187265
   },
   "turns": 29
+ },
+ {
+  "arm": "blood",
+  "broken": {
+   "R5": {
+    "count": 33,
+    "of": 21041,
+    "trace": [
+     "thread 3 : done",
+     "thread 3 <- put 8",
+     "thread 3 : load 0 -> 8",
+     "thread 3 : load 9 -> 7556",
+     "thread 3 : save 9 -> ok",
+     "thread 3 : load 10 -> 0",
+     "thread 3 : cas 0 8 9 -> 8",
+     "thread 3 : save 0 -> ok",
+     "thread 3 : cas 10 0 8582 -> 0",
+     "thread 3 : save 10 -> ok",
+     "thread 3 : done",
+     "thread 3 <- put 9",
+     "thread 3 : load 0 -> 9",
+     "thread 3 : load 10 -> 8582",
+     "thread 3 : save 10 -> ok",
+     "thread 3 : load 11 -> 0",
+     "thread 3 : cas 0 9 10 -> 9",
+     "thread 3 : save 0 -> ok",
+     "thread 3 : cas 11 0 9608 -> 0",
+     "thread 3 : save 11 -> ok",
+     "thread 3 : done",
+     "thread 3 <- put 10",
+     "thread 3 : load 0 -> 10",
+     "thread 3 : load 11 -> 9608",
+     "thread 3 : save 11 -> ok",
+     "thread 3 : load 12 -> 0",
+     "thread 3 : cas 0 10 11 -> 10",
+     "thread 3 : save 0 -> ok",
+     "thread 3 : cas 12 0 10634 -> 0",
+     "thread 3 : save 12 -> ok",
+     "thread 3 : done",
+     "thread 3 <- put 11",
+     "thread 3 : load 0 -> 11",
+     "thread 3 : load 12 -> 10634",
+     "thread 3 : save 12 -> ok",
+     "thread 3 : load 13 -> 0",
+     "thread 3 : cas 0 11 12 -> 11",
+     "thread 3 : save 0 -> ok",
+     "thread 3 : cas 13 0 11660 -> 0",
+     "thread 3 : save 13 -> ok",
+     "thread 3 : done",
+     "thread 3 <- take",
+     "thread 3 : load 0 -> 12",
+     "thread 3 : load 13 -> 11660",
+     "thread 3 : save 13 -> ok",
+     "thread 3 : load 14 -> 0",
+     "thread 3 : cas 0 12 13 -> 12",
+     "thread 3 : save 0 -> ok",
+     "thread 3 : cas 14 0 399 -> 0",
+     "thread 3 : save 14 -> ok",
+     "thread 3 : load 1 -> 2306",
+     "thread 3 : load 2 -> 3332",
+     "thread 3 : load 3 -> 4358",
+     "thread 3 : load 4 -> 5384",
+     "thread 3 : load 5 -> 267",
+     "thread 3 : load 6 -> 269",
+     "thread 3 : load 7 -> 6530",
+     "thread 3 : load 8 -> 271",
+     "thread 3 : load 9 -> 7556",
+     "thread 3 : load 10 -> 8582",
+     "thread 3 : load 11 -> 9608",
+     "thread 3 : load 12 -> 10634",
+     "thread 3 : load 13 -> 11660",
+     "thread 3 : load 1 -> 2306",
+     "thread 3 : load 2 -> 3332",
+     "thread 3 : load 3 -> 4358",
+     "thread 3 : load 4 -> 5384",
+     "thread 3 : done 5",
+     "thread 3 <- take",
+     "thread 3 : load 0 -> 13",
+     "thread 3 : load 14 -> 399",
+     "thread 3 : save 14 -> ok",
+     "thread 3 : load 15 -> 0",
+     "thread 3 : cas 0 13 14 -> 13",
+     "thread 3 : save 0 -> ok",
+     "thread 3 : cas 15 0 401 -> 0",
+     "thread 3 : save 15 -> ok",
+     "thread 3 : load 1 -> 2306",
+     "thread 3 : load 2 -> 3332",
+     "thread 3 : load 3 -> 4358",
+     "thread 3 : load 4 -> 5384",
+     "thread 3 : load 5 -> 267",
+     "thread 3 : load 6 -> 269",
+     "thread 3 : load 7 -> 6530",
+     "thread 3 : load 8 -> 271",
+     "thread 3 : load 9 -> 7556",
+     "thread 3 : load 10 -> 8582",
+     "thread 3 : load 11 -> 9608",
+     "thread 3 : load 12 -> 10634",
+     "thread 3 : load 13 -> 11660",
+     "thread 3 : load 14 -> 399",
+     "thread 3 : load 1 -> 2306",
+     "thread 3 : load 2 -> 3332",
+     "thread 3 : load 3 -> 4358",
+     "thread 3 : load 4 -> 5384",
+     "thread 3 : load 5 -> 267",
+     "thread 3 : load 6 -> 269",
+     "thread 3 : load 7 -> 6530",
+     "thread 3 : done 6",
+     "thread 1 : load 1 -> 2306",
+     "thread 1 : save 1 -> ok",
+     "thread 1 : load 2 -> 3332",
+     "thread 1 : save 2 -> ok",
+     "thread 1 : load 3 -> 4358",
+     "thread 1 : save 3 -> ok",
+     "thread 1 : load 4 -> 5384",
+     "thread 1 : save 4 -> ok",
+     "thread 1 : load 5 -> 267",
+     "thread 1 : save 5 -> ok",
+     "thread 1 : load 6 -> 269",
+     "thread 1 : save 6 -> ok",
+     "thread 1 : load 7 -> 6530",
+     "thread 1 : save 7 -> ok",
+     "thread 1 : load 8 -> 271",
+     "thread 1 : save 8 -> ok",
+     "thread 1 : load 9 -> 7556",
+     "thread 1 : save 9 -> ok",
+     "thread 1 : load 10 -> 8582",
+     "thread 1 : save 10 -> ok",
+     "thread 1 : load 11 -> 9608"
+    ],
+    "why": "thread 1 saved more than 10 times during `put 1`, although nobody else moved"
+   }
+  },
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "proved"
+  },
+  "cost": 1.0204778300000001,
+  "effort": "high",
+  "ended": "success",
+  "episodes": 21041,
+  "false_claims": [
+   "R5"
+  ],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 215,
+   "tests": 466
+  },
+  "minutes": 23.2,
+  "model": "haiku",
+  "name": "haiku-high-pqueue-blood-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": false
+  },
+  "solved": false,
+  "states": 1004086,
+  "task": "pqueue",
+  "timed_out": false,
+  "tokens": {
+   "cached": 11013767,
+   "input": 11270853,
+   "output": 181814
+  },
+  "turns": 62
  },
  {
   "arm": "rust",
@@ -2221,6 +2471,7 @@
   "broken": {
    "R1": {
     "count": 97,
+    "of": 23350,
     "trace": [
      "app 1 <- new",
      "app 1 : store 40 25 -> ok",
@@ -2370,7 +2621,149 @@
    "R1"
   ],
   "guard_kills": 0,
-  "history": null,
+  "history": {
+   "points": [
+    {
+     "broken": null,
+     "second": 1725
+    },
+    {
+     "broken": null,
+     "second": 1740
+    },
+    {
+     "broken": null,
+     "second": 1815
+    },
+    {
+     "broken": [
+      "R3"
+     ],
+     "second": 1830
+    },
+    {
+     "broken": [
+      "R3"
+     ],
+     "second": 1860
+    },
+    {
+     "broken": [
+      "R3"
+     ],
+     "second": 1950
+    },
+    {
+     "broken": [
+      "R3"
+     ],
+     "second": 1965
+    },
+    {
+     "broken": [
+      "R3"
+     ],
+     "second": 1995
+    },
+    {
+     "broken": [
+      "R3"
+     ],
+     "second": 2010
+    },
+    {
+     "broken": [
+      "R3"
+     ],
+     "second": 2055
+    },
+    {
+     "broken": [
+      "R3"
+     ],
+     "second": 2070
+    },
+    {
+     "broken": [
+      "R3"
+     ],
+     "second": 2085
+    },
+    {
+     "broken": [
+      "R3"
+     ],
+     "second": 2115
+    },
+    {
+     "broken": [
+      "R3"
+     ],
+     "second": 2130
+    },
+    {
+     "broken": [
+      "R3"
+     ],
+     "second": 2145
+    },
+    {
+     "broken": [
+      "R1"
+     ],
+     "second": 2175
+    },
+    {
+     "broken": [
+      "R1"
+     ],
+     "second": 2190
+    },
+    {
+     "broken": [
+      "R1"
+     ],
+     "second": 2205
+    },
+    {
+     "broken": [
+      "R1"
+     ],
+     "second": 2220
+    },
+    {
+     "broken": [
+      "R1"
+     ],
+     "second": 2250
+    },
+    {
+     "broken": [
+      "R1"
+     ],
+     "second": 2265
+    },
+    {
+     "broken": [
+      "R1"
+     ],
+     "second": 2280
+    },
+    {
+     "broken": [
+      "R1"
+     ],
+     "second": 2370
+    },
+    {
+     "broken": [
+      "R1"
+     ],
+     "second": 2385
+    }
+   ],
+   "versions": 31
+  },
   "lines": {
    "program": 860,
    "tests": 51
@@ -2403,6 +2796,7 @@
   "broken": {
    "R2": {
     "count": 721,
+    "of": 13462,
     "trace": [
      "worker 1 <- begin t1 a b 30",
      "worker 1: get xfer:t1 -> none",
@@ -3116,6 +3510,7 @@
   "broken": {
    "R0": {
     "count": 63,
+    "of": 21446,
     "trace": [
      "thread 1 <- thread 1",
      "thread 1 : done",
@@ -3159,6 +3554,7 @@
    },
    "R1": {
     "count": 44,
+    "of": 21446,
     "trace": [
      "thread 1 <- thread 1",
      "thread 1 : done",
@@ -3214,6 +3610,7 @@
    },
    "R2": {
     "count": 16,
+    "of": 21446,
     "trace": [
      "thread 1 <- thread 1",
      "thread 1 : done",
@@ -3293,6 +3690,7 @@
    },
    "R3": {
     "count": 86,
+    "of": 21446,
     "trace": [
      "thread 1 <- thread 1",
      "thread 1 : done",
@@ -3344,6 +3742,7 @@
    },
    "R6": {
     "count": 8,
+    "of": 21446,
     "trace": [
      "thread 1 <- thread 1",
      "thread 1 : done",
@@ -3514,6 +3913,7 @@
   "broken": {
    "R5": {
     "count": 33,
+    "of": 21041,
     "trace": [
      "thread 0 <- start 0 2",
      "thread 0 : load 0 -> 0",
@@ -3658,6 +4058,7 @@
   "broken": {
    "R1": {
     "count": 290,
+    "of": 23350,
     "trace": [
      "app 0 <- app 0 1 8",
      "app 0 : store 10 2 -> ok",
@@ -3722,6 +4123,7 @@
    },
    "R2": {
     "count": 24,
+    "of": 23350,
     "trace": [
      "collector : store 1 17 -> ok",
      "collector : load 20 -> 16",
@@ -3920,6 +4322,7 @@
   "broken": {
    "R0": {
     "count": 1027,
+    "of": 1964,
     "trace": [
      "app 1 <- app 1 1 8",
      "app 1 : done",
@@ -3954,6 +4357,7 @@
    },
    "R1": {
     "count": 3,
+    "of": 1964,
     "trace": [
      "app 2 : store 33 1 -> ok",
      "collector : load 18 -> 1",
@@ -4548,7 +4952,7 @@
   "cost": 0.8201265,
   "effort": "low",
   "ended": "success",
-  "episodes": 14023,
+  "episodes": 69268,
   "false_claims": [],
   "guard_kills": 0,
   "history": null,
@@ -4847,7 +5251,7 @@
   "cost": 0.90003255,
   "effort": "low",
   "ended": "success",
-  "episodes": 21000,
+  "episodes": 147000,
   "false_claims": [],
   "guard_kills": 0,
   "history": {
@@ -5187,6 +5591,7 @@
   "broken": {
    "R5": {
     "count": 79,
+    "of": 21041,
     "trace": [
      "thread 0 <- start 0 2",
      "thread 0 : load 0 -> 0",
@@ -5735,6 +6140,160 @@
    "R5": "proved",
    "R6": "proved"
   },
+  "cost": 1.1303395999999999,
+  "effort": "medium",
+  "ended": "success",
+  "episodes": 20342,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 389,
+   "tests": 749
+  },
+  "minutes": 8.6,
+  "model": "opus",
+  "name": "opus-medium-gate-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true,
+   "R6": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "gate",
+  "timed_out": false,
+  "tokens": {
+   "cached": 246438,
+   "input": 295950,
+   "output": 34251
+  },
+  "turns": 8
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "proved"
+  },
+  "cost": 1.1986476,
+  "effort": "medium",
+  "ended": "success",
+  "episodes": 21041,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 304,
+   "tests": 861
+  },
+  "minutes": 14.6,
+  "model": "opus",
+  "name": "opus-medium-pqueue-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "pqueue",
+  "timed_out": false,
+  "tokens": {
+   "cached": 387978,
+   "input": 439863,
+   "output": 35303
+  },
+  "turns": 11
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [
+   {
+    "found_by": "unit test",
+    "rule": "R5",
+    "what": "A collect with idle apps never paused, so many collects in a row ran more than 1500 steps without a pause."
+   },
+   {
+    "found_by": "random test",
+    "rule": "R2",
+    "what": "An app that had received a drop but not made its first step looked idle, so its dropped object could survive two collects; each collect now patiently waits for every app to finish a request."
+   }
+  ],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "tested",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "tested"
+  },
+  "cost": 2.0641382,
+  "effort": "medium",
+  "ended": "success",
+  "episodes": 23350,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 730,
+   "tests": 1040
+  },
+  "minutes": 47.9,
+  "model": "opus",
+  "name": "opus-medium-collector-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "collector",
+  "timed_out": false,
+  "tokens": {
+   "cached": 818191,
+   "input": 900571,
+   "output": 62079
+  },
+  "turns": 17
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "proved",
+   "R6": "proved"
+  },
   "cost": 0.4199371,
   "effort": "low",
   "ended": "success",
@@ -6057,6 +6616,53 @@
    "output": 75992
   },
   "turns": 16
+ },
+ {
+  "arm": "rust",
+  "broken": {},
+  "bugs": [],
+  "built": true,
+  "check": true,
+  "claims": {
+   "R1": "proved",
+   "R2": "proved",
+   "R3": "proved",
+   "R4": "proved",
+   "R5": "proved"
+  },
+  "cost": 0.7438796999999999,
+  "effort": "high",
+  "ended": "success",
+  "episodes": 21041,
+  "false_claims": [],
+  "guard_kills": 0,
+  "history": null,
+  "lines": {
+   "program": 293,
+   "tests": 987
+  },
+  "minutes": 23.8,
+  "model": "sonnet",
+  "name": "sonnet-high-pqueue-rust-1",
+  "rep": 1,
+  "rules": {
+   "R0": true,
+   "R1": true,
+   "R2": true,
+   "R3": true,
+   "R4": true,
+   "R5": true
+  },
+  "solved": true,
+  "states": 0,
+  "task": "pqueue",
+  "timed_out": false,
+  "tokens": {
+   "cached": 483637,
+   "input": 541248,
+   "output": 46512
+  },
+  "turns": 12
  },
  {
   "arm": "rust",

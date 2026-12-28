@@ -1,0 +1,25 @@
+{
+  "rules": {
+    "R1": {
+      "status": "proved",
+      "how": "Exhaustive search over every schedule, thread stop and power loss of the real solution.answer code, within bounds: 2 threads x 3 requests x 1 loss (727k states), 2 threads x 2 requests x 2 losses (267k), 3 threads x 1 request x 1 loss (190k), 2 x 2 x 1 (55k); each take must return the FIFO front of the log prefix before its cell, and log cells must fill in order. Random schedules, 1000 trials each: 4 threads x 3 requests x 3 losses and 3 threads x 2 requests x 1 loss."
+    },
+    "R2": {
+      "status": "proved",
+      "how": "Same exhaustive bounds as R1: every put or take answer requires its own log cell and all earlier cells to be saved at the moment of the answer, so no power-loss choice of any word can remove an answered effect; a planted missing save is caught by the model."
+    },
+    "R3": {
+      "status": "proved",
+      "how": "Same exhaustive bounds as R1: every ready answer is compared with the truth read from memory (the thread's highest log sequence number and the FIFO return of that entry), and that entry and its prefix must be saved before ready is answered."
+    },
+    "R4": {
+      "status": "proved",
+      "how": "In every reachable state of the exhaustive runs above, each busy thread is run alone with the real solution.answer code and must answer within 3000 memory operations; also a direct run of the program on 1024 words through 160 log entries (4 threads x 40 requests), each request within 3000 steps."
+    },
+    "R5": {
+      "status": "proved",
+      "how": "Same solo runs as R4: from every reachable state of the exhaustive runs, a busy put or take uses at most 10 saves when the other threads stand still; the 160-entry direct run also checks 10 saves per request."
+    }
+  },
+  "bugs": []
+}

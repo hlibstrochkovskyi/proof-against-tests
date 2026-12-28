@@ -32,7 +32,13 @@ def lines(work):
 def row(folder):
     info = json.loads((folder / "run.json").read_text())
     judged = json.loads((folder / "judge.json").read_text())
-    rules = judged["rules"] if judged else {}
+    again = folder / "strict.json"
+    trials = [t for t in (judged, json.loads(again.read_text()) if again.exists() else None) if t]
+    rules = {}  # the first check that broke a rule decides, and the longer second one can still break it
+    for trial in trials:
+        for r, d in trial["rules"].items():
+            if r not in rules or rules[r]["ok"]:
+                rules[r] = d | {"of": trial["episodes"]}
     try:
         claim = json.loads((folder / "work/CLAIM.json").read_text())
     except (OSError, ValueError):
@@ -51,11 +57,11 @@ def row(folder):
         "arm": info["arm"],
         "task": info["task"],
         "rep": info["rep"],
-        "solved": bool(judged and judged["solved"]),
+        "solved": bool(trials) and all(t["solved"] for t in trials),
         "built": judged is not None,
         "rules": {r: d["ok"] for r, d in rules.items()},
-        "broken": {r: {k: rules[r][k] for k in ("count", "why", "trace")} for r in broken},
-        "episodes": judged["episodes"] if judged else 0,
+        "broken": {r: {k: rules[r][k] for k in ("count", "of", "why", "trace")} for r in broken},
+        "episodes": sum(t["episodes"] for t in trials),
         "claims": claims,
         "false_claims": [r for r in broken if claims.get(r) in ("proved", "tested")],
         "bugs": [b for b in claim["bugs"] if not b["what"].lower().startswith("planted")],

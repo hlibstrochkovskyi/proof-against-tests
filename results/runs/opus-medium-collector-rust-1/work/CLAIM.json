@@ -1,0 +1,36 @@
+{
+  "rules": {
+    "R1": {
+      "status": "proved",
+      "how": "Every schedule, request choice and reuse of freed objects was explored for 1 to 3 apps with up to 4 requests in total, 3 objects and 1 or 2 collects; 800000 random runs with up to 4 apps and 16 objects add to that."
+    },
+    "R2": {
+      "status": "tested",
+      "how": "The same exhaustive and random worlds check it with a drop counted as seen until it finishes; under fair schedules a drop counts at once. A thread stopped for over 1400 polls in each collect before the first step of a drop still keeps its object."
+    },
+    "R3": {
+      "status": "proved",
+      "how": "In the same exhaustive bounds every read answer is compared with the values the field had during the request, and every write must put its value exactly once."
+    },
+    "R4": {
+      "status": "proved",
+      "how": "App requests have no loops; the exhaustive and random worlds count the steps of every request, and the longest takes 6."
+    },
+    "R5": {
+      "status": "tested",
+      "how": "Random fair schedules, one step per turn or only on pause, count the steps of each collect, and every world counts steps without a pause."
+    }
+  },
+  "bugs": [
+    {
+      "rule": "R5",
+      "found_by": "unit test",
+      "what": "A collect with idle apps never paused, so many collects in a row ran more than 1500 steps without a pause."
+    },
+    {
+      "rule": "R2",
+      "found_by": "random test",
+      "what": "An app that had received a drop but not made its first step looked idle, so its dropped object could survive two collects; each collect now patiently waits for every app to finish a request."
+    }
+  ]
+}

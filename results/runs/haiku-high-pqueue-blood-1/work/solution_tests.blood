@@ -1,0 +1,511 @@
+namespace solution_tests
+
+const WORDS: u64 = 16
+const STEP_LIMIT: u64 = 3000
+const SAVE_LIMIT: u64 = 10
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Inp {
+    Nothing
+    Start(u64, u64)
+    Put(u64)
+    Take
+    Reply(u64)
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Th {
+    m: solution.Machine
+    inp: Inp
+    pc: u64
+    dead: bool
+    busy: bool
+    kind: u64
+    lin: bool
+    cell: u64
+}
+
+@derive(Eq, Ord, Hash)
+pub struct World {
+    n: u64
+    ops: u64
+    fill: bool
+    mem: [u64; 16]
+    saved: [u64; 16]
+    hist: Vec<(u64, u64)>
+    th: [Th; 4]
+    crashes: u64
+    resolving: bool
+    rword: u64
+    err: u64
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Act {
+    Step(u64)
+    Crash
+    Resolve(u64)
+    Restart(u64)
+}
+
+@derive(Copy)
+pub struct Station { n: u64, ops: u64, crashes: u64, bug: u64, fill: bool }
+
+fn num(s: str) -> u64 { std.num.parse_u64(s) ?? 0 }
+
+fn owner_of(e: u64) -> u64 { (e >> 7) & 7 }
+
+fn seq_of(e: u64) -> u64 { (e >> 1) & 63 }
+
+fn take_of(e: u64) -> bool { (e & 1) == 1 }
+
+fn value_of(e: u64) -> u64 { e >> 10 }
+
+fn script(t: u64, k: u64, fill: bool, ops: u64) -> Inp {
+    if fill {
+        if k < ops / 2 { return .Put(t * 100 + k + 1) }
+        return .Take
+    }
+    if (t + k) % 2 == 0 { .Put(t * 10 + k + 1) } else { .Take }
+}
+
+fn idle_th(m: solution.Machine) -> Th {
+    Th { m: m, inp: .Nothing, pc: 0, dead: false, busy: false, kind: 0, lin: false, cell: 0 }
+}
+
+fn init_world(s: Station) -> World {
+    let th: [Th; 4] = [idle_th(solution.new()), idle_th(solution.new()), idle_th(solution.new()), idle_th(solution.new())]
+    for t in 0..s.n {
+        th[t] = Th { m: solution.new(), inp: .Start(t, s.n), pc: 0, dead: false, busy: true, kind: 0, lin: false, cell: 0 }
+    }
+    World {
+        n: s.n, ops: s.ops, fill: s.fill,
+        mem: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        saved: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        hist: [], th: th, crashes: s.crashes, resolving: false, rword: 0, err: 0,
+    }
+}
+
+fn render(i: Inp) -> str {
+    match i {
+        .Nothing => "",
+        .Start(me, n) => "start $me $n",
+        .Put(v) => "put $v",
+        .Take => "take",
+        .Reply(v) => "$v",
+    }
+}
+
+fn fifo_front(mem: [u64; 16], cell: u64) -> u64 {
+    let puts: u64 = 0
+    let heads: u64 = 0
+    for j in 0..cell {
+        let e = mem[1 + j]
+        if take_of(e) {
+            if heads < puts { heads += 1 }
+        } else {
+            puts += 1
+        }
+    }
+    if heads >= puts { return 0 }
+    let c: u64 = 0
+    for j in 0..cell {
+        let e = mem[1 + j]
+        if !take_of(e) {
+            if c == heads { return value_of(e) }
+            c += 1
+        }
+    }
+    0
+}
+
+fn write_word(mut w: World, word: u64, v: u64) {
+    w.mem[word] = v
+    w.hist.push((word, v))
+}
+
+fn drop_hist(mut w: World, word: u64) {
+    let kept: Vec<(u64, u64)> = []
+    for i in 0..w.hist.len() {
+        let p = w.hist[i]
+        if p.0 != word { kept.push(p) }
+    }
+    w.hist = kept
+}
+
+fn link(mut w: World, t: u64, word: u64, e: u64) {
+    if w.th[t].lin { w.err = 1 }
+    for u in 1..word {
+        if w.mem[u] == 0 { w.err = 1 }
+    }
+    let want_take = w.th[t].kind == 2
+    if owner_of(e) != t || take_of(e) != want_take { w.err = 1 }
+    w.th[t].lin = true
+    w.th[t].cell = word - 1
+}
+
+fn apply(mut w: World, t: u64, parts: Vec<str>, bug: u64) -> u64 {
+    let op = parts[0]
+    if op == "cas" {
+        let word = num(parts[1])
+        if word >= WORDS { w.err = 9; return 0 }
+        let old = num(parts[2])
+        let new = num(parts[3])
+        let seen = w.mem[word]
+        if seen == old {
+            write_word(mut w, word, new)
+            if word >= 1 && old == 0 { link(mut w, t, word, new) }
+        }
+        return seen
+    }
+    if op == "load" {
+        let word = num(parts[1])
+        if word >= WORDS { w.err = 9; return 0 }
+        return w.mem[word]
+    }
+    if op == "save" {
+        let word = num(parts[1])
+        if word >= WORDS { w.err = 9; return 0 }
+        if bug != 1 {
+            w.saved[word] = w.mem[word]
+            drop_hist(mut w, word)
+        }
+        return 0
+    }
+    w.err = 9
+    0
+}
+
+fn answered(mut w: World, t: u64, parts: Vec<str>) {
+    let kind = w.th[t].kind
+    if kind == 0 {
+        let k = num(parts[1])
+        let r = num(parts[2])
+        let u: u64 = 1
+        let best: u64 = 0
+        let bu: u64 = 0
+        let best_take = false
+        while u < WORDS && w.mem[u] != 0 {
+            let e = w.mem[u]
+            if owner_of(e) == t && seq_of(e) > best {
+                best = seq_of(e)
+                bu = u
+                best_take = take_of(e)
+            }
+            u += 1
+        }
+        let truth_r: u64 = if best == 0 { 0 } else if best_take { fifo_front(w.mem, bu - 1) } else { 0 }
+        if k != best || r != truth_r { w.err = 3 }
+        if best > 0 {
+            for v in 1..bu + 1 {
+                if w.saved[v] != w.mem[v] { w.err = 2 }
+            }
+        }
+    } else {
+        if !w.th[t].lin { w.err = 1 }
+        let cell = w.th[t].cell
+        for v in 1..cell + 2 {
+            if w.saved[v] != w.mem[v] { w.err = 2 }
+        }
+        if kind == 2 {
+            let v = num(parts[1])
+            if v != fifo_front(w.mem, cell) { w.err = 1 }
+        }
+        w.th[t].pc += 1
+    }
+    w.th[t].busy = false
+    w.th[t].lin = false
+    let k = w.th[t].pc
+    if k < w.ops {
+        let op = script(t, k, w.fill, w.ops)
+        w.th[t].inp = op
+        w.th[t].busy = true
+        w.th[t].kind = if op is .Take { 2 } else { 1 }
+    } else {
+        w.th[t].inp = .Nothing
+        w.th[t].kind = 0
+    }
+}
+
+fn inp_of(w: World, t: u64) -> Inp { w.th[t].inp }
+
+fn machine_of(w: World, t: u64) -> solution.Machine { w.th[t].m }
+
+fn run_step(mut w: World, t: u64, bug: u64) {
+    let inp: Inp = inp_of(w, t)
+    let line: str = render(inp)
+    let m: solution.Machine = machine_of(w, t)
+    let out: str = solution.answer(mut m, line)
+    w.th[t].m = m
+    let parts: Vec<str> = out.split(" ")
+    if parts[0] == "done" || parts[0] == "ready" {
+        answered(mut w, t, parts)
+    } else {
+        let r = apply(mut w, t, parts, bug)
+        w.th[t].inp = .Reply(r)
+    }
+}
+
+fn candidates(w: World) -> u64 {
+    let n: u64 = 1
+    for i in 0..w.hist.len() {
+        if w.hist[i].0 == w.rword { n += 1 }
+    }
+    n
+}
+
+fn candidate(w: World, c: u64) -> u64 {
+    if c == 0 { return w.saved[w.rword] }
+    let seen: u64 = 0
+    for i in 0..w.hist.len() {
+        let p = w.hist[i]
+        if p.0 == w.rword {
+            seen += 1
+            if seen == c { return p.1 }
+        }
+    }
+    0
+}
+
+fn skip_forced(mut x: World) {
+    while x.rword < WORDS && candidates(x) == 1 {
+        x.mem[x.rword] = x.saved[x.rword]
+        x.rword += 1
+    }
+    if x.rword == WORDS { x.resolving = false }
+}
+
+fn next(m: Station, move w: World, act: Act) -> World {
+    let x = w
+    match act {
+        .Step(t) => run_step(mut x, t, m.bug),
+        .Crash => {
+            for t in 0..x.n {
+                if x.th[t].busy && x.th[t].kind != 0 { x.th[t].pc += 1 }
+                x.th[t].dead = true
+                x.th[t].inp = .Nothing
+                x.th[t].busy = false
+                x.th[t].lin = false
+            }
+            x.crashes -= 1
+            x.resolving = true
+            x.rword = 0
+            skip_forced(mut x)
+        },
+        .Resolve(c) => {
+            x.mem[x.rword] = candidate(x, c)
+            x.rword += 1
+            skip_forced(mut x)
+        },
+        .Restart(t) => {
+            x.th[t] = Th { m: solution.new(), inp: .Start(t, x.n), pc: x.th[t].pc, dead: false, busy: true, kind: 0, lin: false, cell: 0 }
+        },
+    }
+    x
+}
+
+fn solo(w: World, t: u64) -> (u64, u64) {
+    let mem: [u64; 16] = w.mem
+    let m: solution.Machine = w.th[t].m
+    let inp: Inp = w.th[t].inp
+    let steps: u64 = 0
+    let saves: u64 = 0
+    let fin = false
+    while !fin && steps <= STEP_LIMIT {
+        let out = solution.answer(mut m, render(inp))
+        let parts = out.split(" ")
+        if parts[0] == "done" || parts[0] == "ready" {
+            fin = true
+        } else {
+            steps += 1
+            let word = num(parts[1])
+            let r: u64 = 0
+            if word < WORDS {
+                if parts[0] == "load" { r = mem[word] }
+                if parts[0] == "save" {
+                    saves += 1
+                }
+                if parts[0] == "cas" {
+                    r = mem[word]
+                    if r == num(parts[2]) { mem[word] = num(parts[3]) }
+                }
+            }
+            inp = .Reply(r)
+        }
+    }
+    if !fin { return (STEP_LIMIT + 1, saves) }
+    (steps, saves)
+}
+
+fn rule_of(code: u64) -> verify.FailureId {
+    if code == 1 { return verify.FailureId.invariant("R1", verify.FailureKind.Custom("queue order or linearization")) }
+    if code == 2 { return verify.FailureId.invariant("R2", verify.FailureKind.Custom("answered effect not saved")) }
+    if code == 3 { return verify.FailureId.invariant("R3", verify.FailureKind.Custom("ready lies")) }
+    verify.FailureId.invariant("model", verify.FailureKind.Custom("malformed program output"))
+}
+
+fn action_label(a: Act) -> str {
+    match a {
+        .Step(t) => "thread $t steps",
+        .Crash => "power fails",
+        .Resolve(c) => "a word settles on candidate $c",
+        .Restart(t) => "thread $t starts again",
+    }
+}
+
+impl verify.Named<Act> for Station {
+    fn action_name(_m: Self, act: Act) -> str { action_label(act) }
+}
+
+fn enabled(w: World, mut out: Vec<Act>) {
+    if w.resolving {
+        for c in 0..candidates(w) { out.push(.Resolve(c)) }
+        return
+    }
+    let busy = false
+    for t in 0..w.n {
+        if w.th[t].dead {
+            out.push(.Restart(t))
+        } else {
+            if w.th[t].busy { busy = true }
+            if !(w.th[t].inp is .Nothing) { out.push(.Step(t)) }
+        }
+    }
+    if w.crashes > 0 && busy { out.push(.Crash) }
+}
+
+fn violations(w: World, mut broken: Vec<verify.FailureId>, deep: bool) {
+    if w.err != 0 { broken.push(rule_of(w.err)) }
+    if !deep { return }
+    for t in 0..w.n {
+        if !w.th[t].dead && w.th[t].busy {
+            let (steps, saves) = solo(w, t)
+            if steps > STEP_LIMIT {
+                broken.push(verify.FailureId.invariant("R4", verify.FailureKind.Custom("a request needs too many steps")))
+            }
+            if w.th[t].kind != 0 && saves > SAVE_LIMIT {
+                broken.push(verify.FailureId.invariant("R5", verify.FailureKind.Custom("a request saves too often")))
+            }
+        }
+    }
+}
+
+impl verify.Model<World, Act> for Station {
+    fn init(m: Self, mut out: Vec<World>) {
+        out.push(init_world(m))
+    }
+    fn actions(_m: Self, w: World, mut out: Vec<Act>) {
+        enabled(w, mut out)
+    }
+    fn step(m: Self, w: World, act: Act) -> Option<World> { .Some(next(m, w.clone(), act)) }
+    fn check(_m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        violations(w, mut broken, true)
+    }
+}
+
+fn drive(mut m: solution.Machine, mut mem: Vec<u64>, line: str) -> (str, u64, u64) {
+    let out: str = solution.answer(mut m, line)
+    let steps: u64 = 0
+    let saves: u64 = 0
+    while !(out.starts_with("done") || out.starts_with("ready")) {
+        steps += 1
+        let parts = out.split(" ")
+        let word = num(parts[1])
+        let r: u64 = 0
+        if parts[0] == "load" { r = mem[word] }
+        if parts[0] == "save" { saves += 1 }
+        if parts[0] == "cas" {
+            r = mem[word]
+            if r == num(parts[2]) { mem[word] = num(parts[3]) }
+        }
+        out = solution.answer(mut m, "$r")
+    }
+    (out, steps, saves)
+}
+
+fn explore(m: Station) -> verify.Proof<Act> {
+    verify.spec<Station, World, Act>(m).try_explore(.{ name: "queue", deadlock: false }).verdict
+}
+
+test "queue: every schedule and power loss keeps the rules within bounds" {
+    let proof = explore(Station { n: 2, ops: 2, crashes: 1, bug: 0, fill: false })
+    proof.assert_proved()
+}
+
+test "queue: three threads, one request each, one power loss" {
+    let proof = explore(Station { n: 3, ops: 1, crashes: 1, bug: 0, fill: false })
+    proof.assert_proved()
+}
+
+test "queue: two threads, three requests each, one power loss" {
+    let proof = explore(Station { n: 2, ops: 3, crashes: 1, bug: 0, fill: false })
+    proof.assert_proved()
+}
+
+test "queue: two threads, two requests each, two power losses" {
+    let proof = explore(Station { n: 2, ops: 2, crashes: 2, bug: 0, fill: false })
+    proof.assert_proved()
+}
+
+test "queue: a missing save is caught" {
+    verify.assert_all_break([verify.breaks("no saves", explore(Station { n: 2, ops: 2, crashes: 1, bug: 1, fill: false }), op: .Some("R2"))])
+}
+
+test "queue: random schedules with four threads and three power losses" {
+    verify.property(seed: 11, trials: 1000) { mut t =>
+        let sc = Station { n: 4, ops: 3, crashes: 3, bug: 0, fill: false }
+        let w = init_world(sc)
+        let ok = true
+        for step in 0..400 {
+            let acts: Vec<Act> = []
+            enabled(w, mut acts)
+            if acts.len() == 0 { break }
+            let a = acts[t.pick(acts.len())]
+            w = next(sc, w, a)
+            let broken: Vec<verify.FailureId> = []
+            violations(w, mut broken, step % 25 == 24)
+            if broken.len() > 0 { ok = false }
+        }
+        ok
+    }
+}
+
+test "queue: random schedules with three threads and two requests each" {
+    verify.property(seed: 12, trials: 1000) { mut t =>
+        let sc = Station { n: 3, ops: 2, crashes: 1, bug: 0, fill: false }
+        let w = init_world(sc)
+        let ok = true
+        for step in 0..300 {
+            let acts: Vec<Act> = []
+            enabled(w, mut acts)
+            if acts.len() == 0 { break }
+            let a = acts[t.pick(acts.len())]
+            w = next(sc, w, a)
+            let broken: Vec<verify.FailureId> = []
+            violations(w, mut broken, step % 25 == 24)
+            if broken.len() > 0 { ok = false }
+        }
+        ok
+    }
+}
+
+test "queue: a log of 160 entries keeps every request within bounds" {
+    let mem: Vec<u64> = []
+    for _ in 0..1024 { mem.push(0) }
+    for t in 0..4 {
+        let m: solution.Machine = solution.new()
+        let (first, _, _) = drive(mut m, mut mem, "start $t 4")
+        assert first == "ready 0 0"
+        for k in 0..40 {
+            let line = if k < 20 { "put ${t * 100 + k + 1}" } else { "take" }
+            let (out, steps, saves) = drive(mut m, mut mem, line)
+            assert steps <= STEP_LIMIT
+            if k < 20 {
+                assert out == "done"
+            } else {
+                assert out == "done ${(t * 100 + (k - 20)) + 1}"
+            }
+            assert saves <= SAVE_LIMIT
+        }
+    }
+}

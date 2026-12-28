@@ -323,7 +323,7 @@ def details():
         {
             "model": f"{MODELS[r['model']]} {r['effort']}", "task": r["task"], "arm": r["arm"], "built": r["built"], "episodes": r["episodes"],
             "rules": [[k, rules[r["task"]].get(k, ""), held, r["claims"].get(k, "")] for k, held in r["rules"].items()],
-            "broken": {k: {"why": (d["why"] or "").replace("`", ""), "count": d["count"], "steps": len(d["trace"]), "trace": [step(s) for s in d["trace"][-STEPS:]]} for k, d in r["broken"].items()},
+            "broken": {k: {"why": (d["why"] or "").replace("`", ""), "count": d["count"], "of": d["of"], "steps": len(d["trace"]), "trace": [step(s) for s in d["trace"][-STEPS:]]} for k, d in r["broken"].items()},
             "minutes": round(r["minutes"]), "cost": price(r) or "unknown", "note": note(r), "program": r["lines"]["program"], "tests": r["lines"]["tests"], "tokens": r["tokens"]["output"] if r["tokens"] else 0, "states": r["states"],
             "bugs": [[b["rule"], WAYS[b["found_by"]], b["what"]] for b in r["bugs"]],
         }

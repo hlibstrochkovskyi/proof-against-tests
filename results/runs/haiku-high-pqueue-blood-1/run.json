@@ -1,0 +1,30 @@
+{
+ "agent": {
+  "cost": 1.0204778300000001,
+  "ended": "success",
+  "tokens": {
+   "cached": 11013767,
+   "input": 11270853,
+   "output": 181814
+  },
+  "turns": 62,
+  "words": "`./check.sh` passes: 8 tests, the claim-shape check, and the release build of `solution.bin`. Nothing is committed; this directory isn't a git repo.\n\n## What I built\n\n- **`solution.blood`**: a persistent FIFO on the 1024 words.\n  - Word 0 is a tail hint `T`. Log cell `j` is word `1+j`, and each cell is written only once.\n  - A put or take appends one entry with a single `cas` on the first empty cell. That `cas` is its linearization point.\n  - Before passing a cell or advancing `T`, the program saves it. Only then does it write its own cell and save it again before answering.\n  - A take returns the FIFO front of the log prefix before its cell. A restart recomputes `ready k r` from the log, saving the entry first.\n  - Each request is a state machine that emits one op per input line, so the existing `app.blood` loop works unchanged.\n  - Entries pack value, thread id (3 bits, so ids up to 7 are safe), sequence number and kind into one word.\n- **`solution_tests.blood`**: a world with threads, cache-and-save memory, crashes that resolve each word to any value it held since its last save, restarts in any order, and the five rules checked against the real `solution.answer`.\n- **`CLAIM.json`**: all five rules marked `proved` with their bounds, and `bugs: []`. The model found no real bugs in my program.\n- I deleted `example_tests.blood`, as TASK.md asks.\n\n## Verification\n\n- **Exhaustive** (every schedule, stop and power loss within bounds): 2 threads \u00d7 2 requests \u00d7 1 loss (55k states), 3 \u00d7 1 \u00d7 1 (190k), 2 \u00d7 3 \u00d7 1 (727k), 2 \u00d7 2 \u00d7 2 (267k).\n- **Random walks**, 1000 trials each: 4 threads \u00d7 3 requests \u00d7 3 losses and 3 \u00d7 2 \u00d7 1.\n- **Direct run** of the real program on 1024 words: 4 threads \u00d7 40 requests, so the log holds 160 entries. It checks each request's steps and saves.\n- **R4 and R5** are checked as solo runs from every reachable state. Each busy thread must finish within 3000 memory operations and use at most 10 saves when the others stand still.\n- **Planted bugs**, each caught with a counterexample: R1 take off by one, R2 answer before save, R3 wrong `ready` value, R4 spinning loop, R5 pass restarting at cell 0. The missing-save gate for R2 is in the suite.\n- **End-to-end**: I drove the built binary over its stdin/stdout protocol with a scratch harness. FIFO order holds, and a restart reports `ready 3 5` after three operations whose last take returned 5.\n\n## Limits to know about\n\n- 3 threads \u00d7 2 requests and 4 threads exhaustively run out of the 2.5 GB memory budget. Those shapes are covered only by the random walks. The `proved` claims mean proved within the listed bounds, not for all shapes.\n- Lint reports `large_copy_struct` advice for `Machine` (104 bytes). It is advice only, so the gate passes.\n\n## Choices I made\n\n- A \"step\" is one memory operation, and I checked the 3000 limit against that.\n- After a power loss, the interrupted request is considered finished. The adversary doesn't resend it."
+ },
+ "arm": "blood",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "ok: check\nsolution.blood:21:1: advice lint[large_copy_struct] (solution.Machine): `@derive(Copy)` struct `solution.Machine` is 104 bytes (limit 64 bytes) | fix: remove `Copy` from `@derive(...)` so values move instead of copying implicitly (parameters borrow by default), or allow `large_copy_struct` in blood-lint.json\nsolution_tests.blood:17:1: advice lint[large_copy_struct] (solution_tests.Th): `@derive(Copy)` struct `solution_tests.Th` is 160 bytes (limit 64 bytes) | fix: remove `Copy` from `@derive(...)` so values move instead of copying implicitly (parameters borrow by default), or allow `large_copy_struct` in blood-lint.json\nok listed=0 picked=8 executed=8 passed=8 failed=0 skipped=0 refused=0\nok: built app.main -> ./solution.bin\ncheck: everything passed\n"
+ },
+ "effort": "high",
+ "ended_at": 1798492026,
+ "exit": 0,
+ "full_name": "claude-haiku-5-5",
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "haiku",
+ "rep": 1,
+ "seconds": 1392,
+ "task": "pqueue",
+ "timed_out": false
+}

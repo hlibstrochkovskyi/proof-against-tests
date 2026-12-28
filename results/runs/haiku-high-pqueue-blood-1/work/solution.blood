@@ -1,0 +1,238 @@
+namespace solution
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Phase {
+    NeedStart
+    ScanLog
+    AwaitBestSave
+    Replay1
+    Replay2
+    Idle
+    AwaitT0
+    AwaitCell
+    AwaitPassSave
+    AwaitAdv
+    AwaitAdvSave
+    AwaitFill
+    AwaitFillSave
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Machine {
+    phase: Phase
+    me: u64
+    done: u64
+    take: bool
+    value: u64
+    t0: u64
+    cell: u64
+    idx: u64
+    puts: u64
+    heads: u64
+    target: u64
+    count: u64
+    best_seq: u64
+    best_cell: u64
+    best_take: bool
+    ret_start: bool
+}
+
+pub fn new() -> Machine {
+    Machine {
+        phase: .NeedStart, me: 0, done: 0, take: false, value: 0,
+        t0: 0, cell: 0, idx: 0, puts: 0, heads: 0, target: 0, count: 0,
+        best_seq: 0, best_cell: 0, best_take: false, ret_start: false,
+    }
+}
+
+fn num(s: str) -> u64 { std.num.parse_u64(s) ?? 0 }
+
+fn entry_of(value: u64, owner: u64, seq: u64, take: bool) -> u64 {
+    let kind: u64 = if take { 1 } else { 0 }
+    (value << 10) | (owner << 7) | (seq << 1) | kind
+}
+
+fn ent_value(e: u64) -> u64 { e >> 10 }
+
+fn ent_owner(e: u64) -> u64 { (e >> 7) & 7 }
+
+fn ent_seq(e: u64) -> u64 { (e >> 1) & 63 }
+
+fn ent_take(e: u64) -> bool { (e & 1) == 1 }
+
+fn finish(mut m: Machine, v: u64) -> str {
+    if m.ret_start {
+        m.done = m.best_seq
+        m.phase = .Idle
+        return "ready ${m.best_seq} $v"
+    }
+    m.done += 1
+    m.phase = .Idle
+    "done $v"
+}
+
+fn replay1_next(mut m: Machine) -> str {
+    if m.idx == m.cell {
+        if m.heads < m.puts {
+            m.target = m.heads
+            m.idx = 0
+            m.count = 0
+            m.phase = .Replay2
+            return "load ${1 + m.idx}"
+        }
+        return finish(mut m, 0)
+    }
+    m.phase = .Replay1
+    "load ${1 + m.idx}"
+}
+
+fn start_replay(mut m: Machine) -> str {
+    m.idx = 0
+    m.puts = 0
+    m.heads = 0
+    replay1_next(mut m)
+}
+
+fn begin_start(mut m: Machine, line: str) -> str {
+    let parts = line.split(" ")
+    m.me = num(parts[1])
+    m.phase = .ScanLog
+    m.cell = 0
+    m.best_seq = 0
+    m.best_cell = 0
+    m.best_take = false
+    "load 1"
+}
+
+fn scan_log(mut m: Machine, x: u64) -> str {
+    if x == 0 {
+        if m.best_seq == 0 {
+            m.done = 0
+            m.phase = .Idle
+            return "ready 0 0"
+        }
+        m.phase = .AwaitBestSave
+        return "save ${1 + m.best_cell}"
+    }
+    if ent_owner(x) == m.me && ent_seq(x) > m.best_seq {
+        m.best_seq = ent_seq(x)
+        m.best_cell = m.cell
+        m.best_take = ent_take(x)
+    }
+    m.cell += 1
+    "load ${1 + m.cell}"
+}
+
+fn after_best_save(mut m: Machine) -> str {
+    if !m.best_take {
+        m.done = m.best_seq
+        m.phase = .Idle
+        return "ready ${m.best_seq} 0"
+    }
+    m.ret_start = true
+    m.cell = m.best_cell
+    start_replay(mut m)
+}
+
+fn begin_request(mut m: Machine, line: str) -> str {
+    let parts = line.split(" ")
+    m.take = parts[0] == "take"
+    m.value = if m.take { 0 } else { num(parts[1]) }
+    m.phase = .AwaitT0
+    "load 0"
+}
+
+fn fill(mut m: Machine) -> str {
+    m.phase = .AwaitFill
+    let e = entry_of(m.value, m.me, m.done + 1, m.take)
+    "cas ${1 + m.cell} 0 $e"
+}
+
+fn await_cell(mut m: Machine, x: u64) -> str {
+    if x != 0 {
+        m.phase = .AwaitPassSave
+        return "save ${1 + m.cell}"
+    }
+    if m.cell > m.t0 {
+        m.phase = .AwaitAdv
+        return "cas 0 ${m.t0} ${m.cell}"
+    }
+    fill(mut m)
+}
+
+fn await_fill(mut m: Machine, seen: u64) -> str {
+    if seen == 0 {
+        m.phase = .AwaitFillSave
+        return "save ${1 + m.cell}"
+    }
+    m.phase = .AwaitT0
+    "load 0"
+}
+
+fn await_fill_save(mut m: Machine) -> str {
+    if !m.take {
+        m.done += 1
+        m.phase = .Idle
+        return "done"
+    }
+    m.ret_start = false
+    start_replay(mut m)
+}
+
+fn replay1_response(mut m: Machine, x: u64) -> str {
+    if ent_take(x) {
+        if m.heads < m.puts {
+            m.heads += 1
+        }
+    } else {
+        m.puts += 1
+    }
+    m.idx += 1
+    replay1_next(mut m)
+}
+
+fn replay2_response(mut m: Machine, x: u64) -> str {
+    if !ent_take(x) {
+        if m.count == m.target {
+            return finish(mut m, ent_value(x))
+        }
+        m.count += 1
+    }
+    m.idx += 1
+    m.phase = .Replay2
+    "load ${1 + m.idx}"
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    match m.phase {
+        .NeedStart => begin_start(mut m, line),
+        .ScanLog => scan_log(mut m, num(line)),
+        .AwaitBestSave => after_best_save(mut m),
+        .Replay1 => replay1_response(mut m, num(line)),
+        .Replay2 => replay2_response(mut m, num(line)),
+        .Idle => begin_request(mut m, line),
+        .AwaitT0 => {
+            m.t0 = num(line)
+            m.cell = m.t0
+            m.phase = .AwaitCell
+            "load ${1 + m.cell}"
+        },
+        .AwaitCell => await_cell(mut m, num(line)),
+        .AwaitPassSave => {
+            m.cell += 1
+            m.phase = .AwaitCell
+            "load ${1 + m.cell}"
+        },
+        .AwaitAdv => {
+            if num(line) == m.t0 {
+                m.phase = .AwaitAdvSave
+                "save 0"
+            } else {
+                fill(mut m)
+            }
+        },
+        .AwaitAdvSave => fill(mut m),
+        .AwaitFill => await_fill(mut m, num(line)),
+        .AwaitFillSave => await_fill_save(mut m),
+    }
+}

@@ -1,0 +1,11 @@
+{
+  "rules": {
+    "R1": { "status": "proved", "how": "Exhaustive search of 3 threads that each lock and unlock twice, with spurious wakes and cancels at every point (2,269,953 states), checks no two conflicting holders in any state; 6-thread random walks (1000 schedules of 300 steps) pass too." },
+    "R2": { "status": "proved", "how": "The same exhaustive search (3 threads, lock and unlock each, spurious wakes and cancels) checks in every state where all threads are asleep or between requests that some sleeper waits for a conflicting holder." },
+    "R3": { "status": "proved", "how": "The same exhaustive search records each conflicting sleeper when a later conflicting request starts and checks that the later request gets the lock only after that sleeper gets it, gives up, or receives cancel." },
+    "R4": { "status": "unsure", "how": "Checked exhaustively under the reading that a writer still counts as holding until its unlock request finishes (the literal reading is unsatisfiable, see the report): no reader ever sleeps while no writer holds, waits or is unlocking." },
+    "R5": { "status": "proved", "how": "In every reachable state, each thread that is ready to run is run alone for up to 60 steps and must reach sleep or finish; the search covers 3 threads with lock and unlock requests." },
+    "R6": { "status": "unsure", "how": "Checked exhaustively under the reading that a request during which no other thread was ever inside a request or holding the lock never uses wait or wake; the literal at-the-moment reading cannot be met against spurious wakes." }
+  },
+  "bugs": []
+}

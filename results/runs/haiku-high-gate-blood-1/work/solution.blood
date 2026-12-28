@@ -1,0 +1,264 @@
+namespace solution
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Kind { Reader, Writer }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Waiter { id: u64, kind: Kind }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Lock { readers: u64, writer: bool, len: u64, queue: [Waiter; 6] }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Hold { Free, Held(Kind) }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Mode { Acquire(Kind), Cancelled(Kind), Release }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum After { Admit(Kind), Enqueue, Dequeue, Release }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Stage { Idle, Load, Cas(After), Wait, Wake(After) }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Machine { id: u64, hold: Hold, mode: Mode, stage: Stage, seen: u32 }
+
+pub fn new() -> Machine {
+    Machine { id: 0, hold: .Free, mode: .Acquire(.Reader), stage: .Idle, seen: 0 }
+}
+
+fn kind_bit(kind: Kind) -> u64 {
+    match kind {
+        .Reader => 0,
+        .Writer => 1,
+    }
+}
+
+fn slot(s: u64, k: u64) -> Waiter {
+    let e = (s >> (7 + 4 * k)) & 15
+    let kind = if e & 1 == 1 { Kind.Writer } else { Kind.Reader }
+    Waiter { id: e >> 1, kind: kind }
+}
+
+fn decode(word: u32) -> Lock {
+    let s = word.to_u64()
+    Lock {
+        readers: s & 7,
+        writer: ((s >> 3) & 1) == 1,
+        len: (s >> 4) & 7,
+        queue: [slot(s, 0), slot(s, 1), slot(s, 2), slot(s, 3), slot(s, 4), slot(s, 5)],
+    }
+}
+
+fn encode(l: Lock) -> u32 {
+    let s: u64 = l.readers + l.len * 16
+    let w: u64 = if l.writer { 8 } else { 0 }
+    let bits: u64 = s + w
+    let total = loop (k: u64 = 0, acc: u64 = bits) {
+        if k == l.len { break acc }
+        continue(k + 1, acc + ((l.queue[k].id * 2 + kind_bit(l.queue[k].kind)) << (7 + 4 * k)))
+    }
+    total.to_u32()
+}
+
+fn position(l: Lock, id: u64) -> Option<u64> {
+    for k in 0..l.len {
+        if l.queue[k].id == id { return .Some(k) }
+    }
+    .None
+}
+
+fn others_queued(l: Lock, me: u64) -> bool {
+    for k in 0..l.len {
+        if l.queue[k].id != me { return true }
+    }
+    false
+}
+
+fn writer_before(l: Lock, p: u64) -> bool {
+    for k in 0..p {
+        if l.queue[k].kind == Kind.Writer { return true }
+    }
+    false
+}
+
+fn can_admit_now(l: Lock, kind: Kind) -> bool {
+    match kind {
+        .Reader => !l.writer && !writer_before(l, l.len),
+        .Writer => l.readers == 0 && !l.writer && l.len == 0,
+    }
+}
+
+fn can_admit_queued(l: Lock, p: u64, kind: Kind) -> bool {
+    match kind {
+        .Reader => !l.writer && !writer_before(l, p),
+        .Writer => p == 0 && l.readers == 0 && !l.writer,
+    }
+}
+
+fn admitted(mut l: Lock, kind: Kind) -> Lock {
+    match kind {
+        .Reader => { l.readers += 1 },
+        .Writer => { l.writer = true },
+    }
+    l
+}
+
+fn released(mut l: Lock, kind: Kind) -> Lock {
+    match kind {
+        .Reader => { l.readers -= 1 },
+        .Writer => { l.writer = false },
+    }
+    l
+}
+
+fn dequeue(mut l: Lock, p: u64) -> Lock {
+    for k in p..(l.len - 1) {
+        l.queue[k] = l.queue[k + 1]
+    }
+    l.len -= 1
+    l
+}
+
+fn enqueue(mut l: Lock, w: Waiter) -> Lock {
+    l.queue[l.len] = w
+    l.len += 1
+    l
+}
+
+fn held_kind(h: Hold) -> Kind {
+    match h {
+        .Free => Kind.Reader,
+        .Held(k) => k,
+    }
+}
+
+fn word_reply(line: str) -> u32 {
+    let v = std.num.parse_u64(line) ?? 0
+    v.to_u32()
+}
+
+fn cas_to(mut m: Machine, next: Lock, after: After) -> str {
+    m.stage = .Cas(after)
+    "cas 0 ${m.seen} ${encode(next)}"
+}
+
+fn finish(mut m: Machine, after: After) -> str {
+    match after {
+        .Enqueue => {
+            m.stage = .Load
+            "load 0"
+        },
+        .Dequeue => {
+            m.stage = .Idle
+            "gave_up"
+        },
+        _ => {
+            m.stage = .Idle
+            "done"
+        },
+    }
+}
+
+fn settle(mut m: Machine, after: After) -> str {
+    let old = decode(m.seen)
+    match after {
+        .Admit(k) => { m.hold = .Held(k) },
+        .Release => { m.hold = .Free },
+        _ => {},
+    }
+    if others_queued(old, m.id) {
+        m.stage = .Wake(after)
+        "wake 0 6"
+    } else {
+        finish(mut m, after)
+    }
+}
+
+fn start(mut m: Machine, line: str) -> str {
+    let parts = line.split(" ")
+    if parts[0] == "thread" {
+        m.id = std.num.parse_u64(parts[1]) ?? 0
+        return "done"
+    }
+    if parts[0] == "lock_read" {
+        m.mode = .Acquire(.Reader)
+    } else if parts[0] == "lock_write" {
+        m.mode = .Acquire(.Writer)
+    } else {
+        m.mode = .Release
+    }
+    m.stage = .Load
+    "load 0"
+}
+
+fn loaded(mut m: Machine, v: u32) -> str {
+    m.seen = v
+    let lock = decode(v)
+    match m.mode {
+        .Release => {
+            let next = released(mut lock, held_kind(m.hold))
+            cas_to(mut m, next, .Release)
+        },
+        .Cancelled(k) => {
+            match position(lock, m.id) {
+                .Some(p) => cas_to(mut m, dequeue(mut lock, p), .Dequeue),
+                .None => {
+                    m.hold = .Held(k)
+                    m.stage = .Idle
+                    "done"
+                },
+            }
+        },
+        .Acquire(k) => {
+            match position(lock, m.id) {
+                .None => {
+                    if can_admit_now(lock, k) {
+                        cas_to(mut m, admitted(mut lock, k), .Admit(k))
+                    } else {
+                        cas_to(mut m, enqueue(mut lock, Waiter { id: m.id, kind: k }), .Enqueue)
+                    }
+                },
+                .Some(p) => {
+                    if can_admit_queued(lock, p, k) {
+                        cas_to(mut m, admitted(mut dequeue(mut lock, p), k), .Admit(k))
+                    } else {
+                        m.stage = .Wait
+                        "wait 0 $v"
+                    }
+                },
+            }
+        },
+    }
+}
+
+fn swapped(mut m: Machine, after: After, seen: u32) -> str {
+    if seen != m.seen {
+        m.stage = .Load
+        return "load 0"
+    }
+    settle(mut m, after)
+}
+
+fn waited(mut m: Machine, line: str) -> str {
+    if line == "cancel" {
+        match m.mode {
+            .Acquire(k) => { m.mode = .Cancelled(k) },
+            _ => {},
+        }
+    }
+    m.stage = .Load
+    "load 0"
+}
+
+pub fn answer(mut m: Machine, line: str) -> str {
+    let stage = m.stage
+    match stage {
+        .Idle => start(mut m, line),
+        .Load => loaded(mut m, word_reply(line)),
+        .Cas(after) => swapped(mut m, after, word_reply(line)),
+        .Wait => waited(mut m, line),
+        .Wake(after) => finish(mut m, after),
+    }
+}

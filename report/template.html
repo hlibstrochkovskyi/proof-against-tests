@@ -290,7 +290,7 @@ function rule(run, [id, name, held, claim]) {
     const see = make("button", { type: "button", className: "see", textContent: "Show the steps" });
     see.setAttribute("aria-expanded", "false");
     see.onclick = () => { steps.hidden = !steps.hidden; see.textContent = steps.hidden ? "Show the steps" : "Hide the steps"; see.setAttribute("aria-expanded", !steps.hidden); };
-    item.append(make("div", { className: "why", textContent: `${why}. In ${broken.count.toLocaleString("en")} of ${run.episodes.toLocaleString("en")} simulations.` }), see, steps);
+    item.append(make("div", { className: "why", textContent: `${why}. In ${broken.count.toLocaleString("en")} of ${broken.of.toLocaleString("en")} simulations.` }), see, steps);
   }
   return item;
 }

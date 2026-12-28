@@ -1,0 +1,10 @@
+{
+  "rules": {
+    "R1": { "status": "proved", "how": "Every schedule and every surviving-value choice was searched for 2 threads x 2 requests with 2 crashes, 1 thread x 4 requests with 4 crashes, 3 threads x 1 request with 2 crashes and 4 threads x 1 request with no crash, checked by an online linearizability monitor, and larger cases were only tested at random." },
+    "R2": { "status": "proved", "how": "The same bounded exhaustive searches check that no answered request is missing from ready or from a final drain, with random tests beyond those bounds." },
+    "R3": { "status": "proved", "how": "The same bounded exhaustive searches check every ready answer against the answered and interrupted requests, with random tests beyond those bounds." },
+    "R4": { "status": "proved", "how": "In every state of the same bounded searches each thread was run alone and finished within 3000 steps, and by reading the code one scan of at most 160 filled slots bounds it in general." },
+    "R5": { "status": "proved", "how": "In every state of the same bounded searches a lone put or take used at most 10 saves, and by reading the code an uncontended one uses at most 2." }
+  },
+  "bugs": []
+}

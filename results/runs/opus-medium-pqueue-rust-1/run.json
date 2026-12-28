@@ -1,0 +1,30 @@
+{
+ "agent": {
+  "cost": 1.1986476,
+  "ended": "success",
+  "tokens": {
+   "cached": 387978,
+   "input": 439863,
+   "output": 35303
+  },
+  "turns": 11,
+  "words": "The queue is written, `./check.sh` passes, and testing found no bugs in the program itself.\n\n**How it works**\n- **Log:** The shared memory is an append-only log. Each word holds one whole request (thread, put or take, value) and is written once, by a `cas` from 0. The order of the log is the order of the queue, and `take` and `ready` get their answers by replaying it.\n- **Power loss:** Before adding to word `j`, a thread saves word `j-1`, so a power loss can never leave a hole. It then saves its own word before answering.\n- **Restart:** `start` saves the last used word and the first empty one before it reports. An interrupted request therefore can't disappear or come back after `ready`.\n- **Limits:** A request that runs alone needs at most 2 saves. The log can't exceed 160 of the 1024 words, so a request takes at most a few hundred steps.\n\n**How it was checked**\n- **World:** `tests/world` drives the real `Machine` with any schedule, repeated crashes (also during `start`), and each word surviving independently. It uses the harshest reading of the crash rule, where a value lost in one crash can reappear in a later one.\n- **Exhaustive search:** Every schedule and crash was tried for every put/take mix in these sizes:\n\n| Threads | Requests per thread | Crashes |\n|---|---|---|\n| 1 | 4 | up to 4 |\n| 2 | 2 and 1 | up to 4 |\n| 2 | 2 and 2 | up to 2 |\n| 3 | 1 each | up to 2 |\n| 4 | 1 each | none |\n\n- **Random tests:** There are 3000 short runs and 3000 full-length runs of 4 threads with 40 requests each.\n- **Planted bugs:** Eight bugs, at least one per rule, are all caught by both the exhaustive search and the full-length random runs. They are planted in the test world, which misperforms the program's operations or misreports its answers, not in the source code.\n\nIn `CLAIM.json` all five rules are marked `proved`, with the sizes above written next to each. Anything larger, including four threads with crashes and full 40-request lives, is only randomly tested."
+ },
+ "arm": "rust",
+ "budget": 15,
+ "check": {
+  "ok": true,
+  "tail": "\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 17 tests\n................test tests::all_schedules_of_three_threads has been running for over 60 seconds\n.\ntest result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 81.65s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\ncheck: everything passed\n"
+ },
+ "effort": "medium",
+ "ended_at": 1798490271,
+ "exit": 0,
+ "full_name": "claude-opus-5-6",
+ "guard_kills": 0,
+ "minutes": 75,
+ "model": "opus",
+ "rep": 1,
+ "seconds": 874,
+ "task": "pqueue",
+ "timed_out": false
+}
